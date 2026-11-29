@@ -1,6 +1,7 @@
 package app.norppa.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -18,7 +18,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.material3.Icon
-import androidx.compose.foundation.Image
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,7 +33,7 @@ import app.norppa.R
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.EmptyState
-import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.ExpressiveSpinner
 import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.ArtistShelf
 import app.norppa.ui.components.PlaylistShelf
@@ -107,8 +106,19 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
             }
         }
 
-        if (state.loading) {
-            item { LoadingBox() }
+        if (state.loading && state.shelves.isEmpty()) {
+            // Nothing to show yet: one clear indicator instead of the empty-state text that used to
+            // flash here before the first request answered.
+            item {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .fillParentMaxHeight(0.72f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ExpressiveSpinner()
+                }
+            }
         }
         if (!state.loading && state.shelves.isEmpty()) {
             item { EmptyState(state.message ?: "Nothing here yet") }

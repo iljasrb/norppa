@@ -42,6 +42,13 @@ class HomeViewModel @Inject constructor(
     private var serverShelves: List<Shelf> = emptyList()
     private var localRecents: List<Track> = emptyList()
 
+    /**
+     * Room emits its (still empty) recents as soon as the screen subscribes, which used to end the
+     * loading state and print "nothing loaded" before the first request had even answered. The
+     * screen stays in its loading state until a fetch has actually finished.
+     */
+    private var fetchedOnce = false
+
     init {
         refresh()
         viewModelScope.launch {
@@ -83,6 +90,7 @@ class HomeViewModel @Inject constructor(
                         )
                     }
                 }
+            fetchedOnce = true
             rebuild()
         }
     }
@@ -111,9 +119,13 @@ class HomeViewModel @Inject constructor(
         }
         _state.update {
             it.copy(
-                loading = false,
+                loading = !fetchedOnce,
                 shelves = shelves,
-                message = if (shelves.isEmpty()) "Nothing loaded — check the connection and pull to retry" else null,
+                message = if (fetchedOnce && shelves.isEmpty()) {
+                    "Nothing loaded — check the connection and pull to retry"
+                } else {
+                    null
+                },
             )
         }
     }
