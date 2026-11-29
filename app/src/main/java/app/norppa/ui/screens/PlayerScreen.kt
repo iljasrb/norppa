@@ -99,7 +99,14 @@ import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.formatDuration
+import app.norppa.ui.components.trackCountLabel
 import app.norppa.ui.theme.Dimens
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.heightIn
+import app.norppa.data.model.Playlist
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,12 +119,14 @@ fun PlayerScreen(
     val actions = LocalAppActions.current
     val state by playback.state.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
+    val myPlaylists by viewModel.playlists.collectAsStateWithLifecycle()
     val downloadStatuses by viewModel.downloadStatuses.collectAsStateWithLifecycle()
     val pendingDownloads by viewModel.pendingDownloads.collectAsStateWithLifecycle()
     val track = state.current
 
     var showComments by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
+    var showAddToPlaylist by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
     // A seek is asynchronous; until the player reports a position near the target, show the target
@@ -135,6 +144,22 @@ fun PlayerScreen(
         ModalBottomSheet(onDismissRequest = { showDetails = false }, sheetState = detailsState) {
             StreamDetailsSheet(state.audio, track)
         }
+    }
+
+    if (showAddToPlaylist && track != null) {
+        LaunchedEffect(Unit) { viewModel.loadPlaylists() }
+        AddToPlaylistDialog(
+            playlists = myPlaylists,
+            onDismiss = { showAddToPlaylist = false },
+            onPick = { playlist ->
+                showAddToPlaylist = false
+                viewModel.addToPlaylist(playlist.id, playlist.title, track)
+            },
+            onCreate = { title ->
+                showAddToPlaylist = false
+                viewModel.createPlaylistWith(title, track)
+            },
+        )
     }
 
     if (showComments && track != null) {
@@ -492,6 +517,13 @@ fun PlayerScreen(
                         }
                     }
                 }
+                IconButton(onClick = { showAddToPlaylist = true }) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = "Add to playlist",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 // A plain IconButton cannot host this: it clips its content to the 48dp circle, and
                 // it would put the badge on the circle's corner rather than on the icon's. So the
                 // touch target is a 48dp box with an unbounded ripple, and the badge hugs the glyph.
@@ -654,6 +686,85 @@ private fun StreamDetailsSheet(audio: AudioStats?, track: Track) {
         StreamDetailRow("Permalink", track.permalink_url ?: "—")
         StreamDetailRow("Track id", track.id.toString())
     }
+}
+
+/**
+ * Two states in one dialog: the list of your playlists, and the name field for a new one. Both act
+ * on the track that was open when the sheet was dismissed.
+ */
+@Composable
+private fun AddToPlaylistDialog(
+    playlists: List<Playlist>?,
+    onDismiss: () -> Unit,
+    onPick: (Playlist) -> Unit,
+    onCreate: (String) -> Unit,
+) {
+    var creating by remember { mutableStateOf(false) }
+    var title by remember { mutableStateOf("") }
+
+    if (creating) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("New playlist") },
+            text = {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Name") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { onCreate(title) }, enabled = title.isNotBlank()) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add to playlist") },
+        text = {
+            when {
+                playlists == null -> LoadingBox()
+                else -> Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    if (playlists.isEmpty()) {
+                        Text(
+                            "You have no playlists yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    playlists.forEach { playlist ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onPick(playlist) }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(playlist.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                                Text(
+                                    buildString {
+                                        append(trackCountLabel(playlist.track_count))
+                                        if (playlist.isPrivate) append("  ·  private")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { creating = true }) { Text("New playlist") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

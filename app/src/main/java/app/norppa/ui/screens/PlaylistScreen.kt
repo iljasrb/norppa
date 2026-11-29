@@ -37,7 +37,19 @@ import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LoadingBox
 import app.norppa.ui.components.TrackRow
+import app.norppa.ui.components.trackCountLabel
 import app.norppa.ui.theme.Dimens
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 
 @Composable
 fun PlaylistScreen(
@@ -50,6 +62,48 @@ fun PlaylistScreen(
     val playbackState by playback.state.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
     val playlist = state.playlist
+    var editMenu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.deleted) { if (state.deleted) onBack() }
+
+    if (renaming) {
+        RenamePlaylistDialog(
+            current = playlist?.title.orEmpty(),
+            onDismiss = { renaming = false },
+            onRename = { title ->
+                renaming = false
+                viewModel.rename(title)
+            },
+        )
+    }
+    if (confirmingDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmingDelete = false },
+            title = { Text("Delete this playlist?") },
+            text = { Text("It is removed from your SoundCloud account. The tracks themselves stay.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingDelete = false
+                        viewModel.delete()
+                    },
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmingDelete = false }) { Text("Cancel") } },
+        )
+    }
+    if (state.failed) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissFailure() },
+            title = { Text("SoundCloud refused that change") },
+            text = { Text("Nothing was modified. Try again in a moment.") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.dismissFailure() }) { Text("OK") }
+            },
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -58,8 +112,46 @@ fun PlaylistScreen(
         contentPadding = PaddingValues(bottom = bottom + 24.dp),
     ) {
         item {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                }
+                Spacer(Modifier.weight(1f))
+                if (state.owned) {
+                    Box {
+                        IconButton(onClick = { editMenu = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "Playlist options")
+                        }
+                        DropdownMenu(expanded = editMenu, onDismissRequest = { editMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                onClick = {
+                                    editMenu = false
+                                    renaming = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (playlist?.isPrivate == true) "Make public" else "Make private") },
+                                onClick = {
+                                    editMenu = false
+                                    viewModel.setPrivate(playlist?.isPrivate != true)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete playlist") },
+                                onClick = {
+                                    editMenu = false
+                                    confirmingDelete = true
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
         item {
@@ -75,9 +167,11 @@ fun PlaylistScreen(
                     )
                     Text(
                         buildString {
-                            append(
-                                playlist?.track_count?.takeIf { it > 0 } ?: state.tracks.size,
-                            ).append(" tracks")
+                            // Your own playlist is read from the list you can edit, so a removal
+                            // shows up immediately instead of leaving the fetched count stale.
+                            val count = if (state.owned) state.tracks.size
+                            else playlist?.track_count?.takeIf { it > 0 } ?: state.tracks.size
+                            append(trackCountLabel(count))
                             playlist?.user?.username?.let { append("  ·  ").append(it) }
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -101,8 +195,65 @@ fun PlaylistScreen(
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { actions.play(state.tracks, state.tracks.indexOf(track), false) },
+                    trailing = if (state.owned) {
+                        { RowMenu(onRemove = { viewModel.removeTrack(track) }) }
+                    } else {
+                        null
+                    },
                 )
             }
         }
     }
+}
+
+/** The per-row menu of an owned playlist: one action, but it needs a confirmable place to live. */
+@Composable
+private fun RowMenu(onRemove: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(
+                Icons.Filled.MoreVert,
+                contentDescription = "Track options",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("Remove from playlist") },
+                onClick = {
+                    open = false
+                    onRemove()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RenamePlaylistDialog(
+    current: String,
+    onDismiss: () -> Unit,
+    onRename: (String) -> Unit,
+) {
+    var title by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename playlist") },
+        text = {
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Name") },
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onRename(title) },
+                enabled = title.isNotBlank() && title.trim() != current,
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

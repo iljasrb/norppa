@@ -81,7 +81,13 @@ class LibraryRepository @Inject constructor(
             val at = likeTime(item.created_at) ?: known[trackId] ?: now
             db.setLiked(trackId, true, at)
         }
-        db.likedIdsOnce().filter { it !in ids }.forEach { db.setLiked(it, false, 0L) }
+        // The like list lags the write by seconds to minutes, so a track liked while this pull was
+        // in flight would otherwise be un-liked locally by a snapshot that predates it. Only drop
+        // likes that are old enough to have shown up in a server-side list by now.
+        val staleBefore = startedAt - LIKE_SYNC_GRACE_MS
+        db.likedStamps()
+            .filter { it.id !in ids && it.likedAt < staleBefore }
+            .forEach { db.setLiked(it.id, false, 0L) }
     }
 
     /** `"2024-05-31T09:12:47Z"` → epoch millis. */
@@ -100,17 +106,27 @@ class LibraryRepository @Inject constructor(
 
         val path = "https://api-v2.soundcloud.com/users/$me/track_likes/${track.id}"
         val method = if (liked) "PUT" else "DELETE"
+        // A DELETE that finds nothing is the state we wanted, so 404 counts as done for un-likes.
+        fun accepted(code: Int): Boolean = code in 200..299 || (!liked && code == 404)
+
         val viaBridge = runCatching { webBridge.request(method, path) }.getOrNull()
         val ok = when {
-            viaBridge != null && (viaBridge.ok || (!liked && viaBridge.code == 404)) -> true
-            else -> runCatching {
-                val response = if (liked) api.likeTrack(me, track.id) else api.unlikeTrack(me, track.id)
-                response.isSuccessful || (!liked && response.code() == 404)
-            }.getOrDefault(false)
+            viaBridge == null -> okHttpWrite(me, track.id, liked)
+            accepted(viaBridge.code) -> true
+            // The bridge could not run (no WebView, page never became usable). A plain client is
+            // usually refused by the edge, but it costs one request and sometimes lands.
+            viaBridge.transport -> okHttpWrite(me, track.id, liked)
+            else -> false
         }
         if (!ok) db.setLiked(track.id, !liked, System.currentTimeMillis())
         ok
     }
+
+    private suspend fun okHttpWrite(me: Long, trackId: Long, liked: Boolean): Boolean =
+        runCatching {
+            val response = if (liked) api.likeTrack(me, trackId) else api.unlikeTrack(me, trackId)
+            response.isSuccessful || (!liked && response.code() == 404)
+        }.getOrDefault(false)
 
     suspend fun toggleLike(track: Track): Boolean = setLiked(track, !isLiked(track.id))
 
@@ -187,6 +203,41 @@ class LibraryRepository @Inject constructor(
             }.getOrDefault(false)
         }
 
+    /** Rename a playlist and/or flip it between public and private. */
+    suspend fun updatePlaylist(
+        playlistId: Long,
+        title: String? = null,
+        isPrivate: Boolean? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val meta = JSONObject()
+        title?.trim()?.takeIf { it.isNotEmpty() }?.let { meta.put("title", it) }
+        isPrivate?.let { meta.put("sharing", if (it) "private" else "public") }
+        if (meta.length() == 0) return@withContext true
+        val payload = JSONObject().put("playlist", meta).toString()
+        runCatching {
+            webBridge.request("PUT", "https://api-v2.soundcloud.com/playlists/$playlistId", payload).ok
+        }.getOrDefault(false)
+    }
+
+    suspend fun deletePlaylist(playlistId: Long): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = webBridge.request(
+                "DELETE",
+                "https://api-v2.soundcloud.com/playlists/$playlistId",
+            )
+            response.ok || response.code == 404
+        }.getOrDefault(false)
+    }
+
+    suspend fun removeFromPlaylist(playlistId: Long, trackId: Long): Boolean =
+        withContext(Dispatchers.IO) {
+            val current = runCatching { api.playlist(playlistId).tracks.orEmpty().map { it.id } }
+                .getOrNull() ?: return@withContext false
+            val remaining = current.filter { it != trackId }
+            if (remaining.size == current.size) return@withContext true
+            setPlaylistTracks(playlistId, remaining)
+        }
+
     suspend fun addToPlaylist(playlistId: Long, trackIds: List<Long>): Boolean =
         withContext(Dispatchers.IO) {
             val current = runCatching { api.playlist(playlistId).tracks.orEmpty().map { it.id } }
@@ -202,4 +253,9 @@ class LibraryRepository @Inject constructor(
 
     suspend fun refreshProfile(): app.norppa.data.model.User? =
         runCatching { music.me() }.getOrNull()
+
+    private companion object {
+        /** How long a locally stored like survives a server list that does not mention it yet. */
+        const val LIKE_SYNC_GRACE_MS = 10 * 60_000L
+    }
 }
