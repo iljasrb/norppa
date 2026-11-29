@@ -62,7 +62,6 @@ data class PlaybackUiState(
     val autoExtend: Boolean = false,
 ) {
     val current: Track? get() = queue.getOrNull(index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
-    val upcoming: List<Track> get() = queue.drop((index + 1).coerceAtLeast(0))
 }
 
 /**
