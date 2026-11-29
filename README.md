@@ -22,15 +22,9 @@ Needs JDK 17+ and the Android SDK 36.
 
 ## Caution
 
-* **Not affiliated with SoundCloud.** norppa is an unofficial client and is not endorsed by them.
-* It talks to SoundCloud's **private** `api-v2`, the same one the web player uses — not the public
-  API. That is a moving target: playback and likes can break, or be rate-limited, whenever SoundCloud
-  changes something. SoundCloud's Terms of Use do not cover clients like this one; you use it at your
-  own risk, with your own account.
-* Signing in happens on `soundcloud.com` inside a WebView, so norppa never sees your password. It
-  does keep the resulting session token and cookies on the device, in unencrypted shared preferences
-  (nothing a rooted-phone attacker would not already have, but worth knowing).
-* No uploads, no reposts, no comment writing, no casting.
+Unofficial and not affiliated with SoundCloud. It talks to their **private** `api-v2`, not the public
+API, so playback can break or be throttled at any time — and SoundCloud's Terms of Use don't cover
+apps like this. Your account, your risk. No uploads, reposts, comment writing or casting.
 
 ## Credits
 
