@@ -6,6 +6,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -104,6 +105,33 @@ class WebBridge @Inject constructor(
         pageGeneration++
     }
 
+    /**
+     * Signs the bridge page out: cookies, DOM storage and the caches the site keeps. Without it the
+     * WebView stays authenticated after the app's session is gone, and the next page load would hand
+     * the session straight back through [syncSessionFromCookies].
+     */
+    suspend fun clearSession() = withContext(Dispatchers.Main) {
+        runCatching {
+            CookieManager.getInstance().apply {
+                removeAllCookies(null)
+                flush()
+            }
+            WebStorage.getInstance().deleteAllData()
+        }
+        webView?.let { wv ->
+            runCatching {
+                wv.clearCache(true)
+                wv.clearHistory()
+                wv.clearFormData()
+            }
+            pageGeneration++
+            // Reload so the document and its scripts run signed out instead of on the old session.
+            wv.loadUrl(BRIDGE_PAGE)
+        }
+        versionForGeneration = -1
+        appVersion = null
+    }
+
     fun detach() {
         webView?.let { wv ->
             (wv.parent as? ViewGroup)?.removeView(wv)
@@ -119,6 +147,9 @@ class WebBridge @Inject constructor(
      * Reading the cookie back after each load keeps the stored session in step with the browser.
      */
     private fun syncSessionFromCookies() {
+        // Signing out clears cookies asynchronously; a page that finishes loading in between must
+        // not write a token back into a session the user just ended.
+        if (session.accessToken == null) return
         val cookie = CookieManager.getInstance().getCookie("https://soundcloud.com") ?: return
         if (cookie.isBlank()) return
         val token = cookie.split(';')
