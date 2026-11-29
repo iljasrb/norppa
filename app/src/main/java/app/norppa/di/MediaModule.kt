@@ -72,6 +72,9 @@ object MediaModule {
     @Singleton
     fun mediaSourceFactory(cacheDataSourceFactory: CacheDataSource.Factory): MediaSource.Factory =
         DefaultMediaSourceFactory(cacheDataSourceFactory)
+            // Lives on the media source factory, not the player: a refused URL is retried in
+            // place, so recovery looks like buffering instead of a stop.
+            .setLoadErrorHandlingPolicy(app.norppa.playback.StreamRetryPolicy())
 
     @Provides
     @Singleton
