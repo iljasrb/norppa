@@ -146,11 +146,20 @@ Limits page) are per registered application:
 | Downloads | 1 minute | 10 requests |
 
 A 429 carries `X-Ratelimit-Limit`, `X-Ratelimit-Remaining`, `X-Ratelimit-Reset` (epoch seconds) and
-sometimes `Retry-After`. The app respects them instead of guessing:
+sometimes `Retry-After`. When they are there the app reads them; api-v2 does not currently send them,
+so Settings also shows what the app can measure itself — lookups this session and how many the cache
+answered. What keeps the count down:
 
 * only a window of eight tracks is resolved per play (see **The queue**), three at a time;
-* a signed stream URL is cached for twenty minutes, so a replay, a re-queue or two callers wanting the
-  same track cost nothing — one in-flight fetch per track, shared;
+* a signed stream URL is cached for twenty minutes in memory *and in Room* (`stream_cache`, migration
+  `1 → 2`), so a replay, a re-queue, or the same window after a restart costs nothing. Two callers
+  wanting the same track share one in-flight fetch;
+* the transcoding order is learned: the preset that actually resolved is tried first next time, the
+  one that 404s moves down. SoundCloud ships four candidates per track, so this is the difference
+  between one request and two per track;
+* stream lookups go out **anonymously**: they are a public read, and a site-rotated OAuth token would
+  otherwise cost a 401 plus a retry for every track. A private or Go+ track still gets its retry with
+  the session it needs;
 * the first 429 stops that track's other transcodings instead of multiplying the mistake, and arms a
   cool-down read from `Retry-After` / `X-Ratelimit-Reset` (capped at an hour). While it runs,
   `resolveStream` returns without a request and playback says so instead of failing silently;

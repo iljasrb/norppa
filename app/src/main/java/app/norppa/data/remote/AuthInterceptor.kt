@@ -44,7 +44,13 @@ class AuthInterceptor @Inject constructor(
                 }
                 .build()
 
-        var response = chain.proceed(build(clientId, token))
+        // Stream lookups are a public read and a stale OAuth token turns each of them into two
+        // requests (401, then the anonymous retry). Ask anonymously from the start; a private track
+        // still gets its retry with the token below.
+        val serverSidePublic = original.url.encodedPath.startsWith("/media/")
+        var response = chain.proceed(
+            if (serverSidePublic) build(clientId, null, withCookies = false) else build(clientId, token),
+        )
 
         if (response.code == 401 || response.code == 403) {
             val fresh = runBlocking { clientIdProvider.refresh(force = true) }
@@ -61,6 +67,11 @@ class AuthInterceptor @Inject constructor(
         if (response.code == 401 && isPublicRead(original.url) && (token != null || session.cookies != null)) {
             response.close()
             response = chain.proceed(build(clientId, null, withCookies = false))
+        }
+        if (response.code == 401 && serverSidePublic && token != null) {
+            // Private or Go+ track: this one does need the session it was asked for.
+            response.close()
+            response = chain.proceed(build(clientId, token))
         }
         return response
     }

@@ -1,6 +1,7 @@
 package app.norppa.data.repo
 
 import app.norppa.data.local.NorppaDb
+import app.norppa.data.local.StreamEntity
 import app.norppa.data.local.TrackEntity
 import app.norppa.data.model.Comment
 import app.norppa.data.model.Playlist
@@ -14,7 +15,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
@@ -28,6 +34,12 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 data class PlayableStream(val url: String, val hls: Boolean)
+
+/** What SoundCloud says is left of the stream quota, read from the headers of the last stream call. */
+data class StreamQuota(val limit: Int, val remaining: Int, val resetEpochSeconds: Long)
+
+/** Stream traffic since the app started: what was asked for, and what the cache answered. */
+data class StreamUsage(val lookups: Int = 0, val cacheHits: Int = 0)
 
 /**
  * Everything read-only: browsing, searching, and turning a track into a playable URL.
@@ -56,6 +68,27 @@ class MusicRepository @Inject constructor(
      */
     private val streams = ConcurrentHashMap<Long, CachedStream>()
     private val resolving = ConcurrentHashMap<Long, Deferred<PlayableStream?>>()
+
+    /**
+     * Which transcoding actually works, learned from what resolved. SoundCloud often answers the
+     * first candidate with a 404 while the second plays, and trying the dead one again for every
+     * track is one wasted request each time.
+     */
+    private val presetScore = ConcurrentHashMap<String, Int>()
+
+    private val _quota = MutableStateFlow<StreamQuota?>(null)
+
+    /**
+     * Latest `X-Ratelimit-*` from the stream endpoint; null until the first response carries them.
+     * api-v2 does not currently send them (they belong to the public API's documented routes), so the
+     * app measures its own traffic instead of pretending to know the server's count.
+     */
+    val streamQuota: StateFlow<StreamQuota?> = _quota.asStateFlow()
+
+    private val _usage = MutableStateFlow(StreamUsage())
+    val streamUsage: StateFlow<StreamUsage> = _usage.asStateFlow()
+
+    private var writes = 0
 
     /** Set when SoundCloud answers 429; while it is in the future, no stream call is attempted. */
     @Volatile private var rateLimitedUntil = 0L
@@ -226,9 +259,20 @@ class MusicRepository @Inject constructor(
      */
     suspend fun resolveStream(track: Track): PlayableStream? = withContext(Dispatchers.IO) {
         if (track.isDrm) return@withContext null
+        val now = System.currentTimeMillis()
         streams[track.id]?.let { cached ->
-            if (cached.expiresAt > System.currentTimeMillis()) return@withContext cached.stream
+            if (cached.expiresAt > now) {
+                _usage.update { it.copy(cacheHits = it.cacheHits + 1) }
+                return@withContext cached.stream
+            }
             streams.remove(track.id)
+        }
+        // The database copy is what makes a restart free: the URL is signed, not tied to the process.
+        db.stream(track.id)?.takeIf { it.expiresAt > now }?.let { cached ->
+            val stream = PlayableStream(cached.url, cached.hls)
+            streams[track.id] = CachedStream(stream, cached.expiresAt)
+            _usage.update { it.copy(cacheHits = it.cacheHits + 1) }
+            return@withContext stream
         }
         if (rateLimitedForMs() > 0) return@withContext null
         // Two callers can want the same track at the same moment (the queue window and the
@@ -245,20 +289,19 @@ class MusicRepository @Inject constructor(
     private suspend fun fetchStream(track: Track): PlayableStream? {
         val candidates = track.media?.transcodings.orEmpty()
             .filter { it.format.protocol == "progressive" || it.format.protocol == "hls" }
-            .sortedBy { candidate ->
-                // Progressive is effectively gone from SoundCloud now; AAC HLS is what actually
-                // plays. `abr_sq` is known-broken, so 160k AAC is the best of the working set.
-                when {
-                    candidate.preset == "aac_160k" -> 0
-                    candidate.format.protocol == "hls" && candidate.format.mimeType?.contains("mp4") == true -> 1
-                    candidate.format.protocol == "progressive" -> 2
-                    else -> 3
-                }
-            }
+            .sortedWith(
+                compareBy(
+                    // Whatever failed before goes last; whatever played goes first.
+                    { candidate -> presetScore[candidate.preset.orEmpty()] ?: 0 },
+                    { candidate -> presetRank(candidate) },
+                ),
+            )
         for (candidate in candidates) {
             if (rateLimitedForMs() > 0) return null
+            _usage.update { it.copy(lookups = it.lookups + 1) }
             val response = runCatching { api.streamUrl(candidate.url, track.track_authorization) }
                 .getOrNull() ?: continue
+            readQuota(response)
             if (response.code() == 429) {
                 // Trying the other transcodings now would only deepen the hole.
                 noteRateLimited(response)
@@ -266,21 +309,56 @@ class MusicRepository @Inject constructor(
             }
             val url = response.body()?.url
             if (!url.isNullOrBlank()) {
+                score(candidate.preset.orEmpty(), -1)
                 val stream = PlayableStream(url, hls = candidate.format.protocol == "hls")
                 rememberStream(track.id, stream)
                 return stream
             }
+            score(candidate.preset.orEmpty(), +1)
         }
         return null
+    }
+
+    /**
+     * Progressive is effectively gone from SoundCloud now; AAC HLS is what actually plays. `abr_sq`
+     * is known-broken, so 160k AAC is the best of the working set.
+     */
+    private fun presetRank(candidate: app.norppa.data.model.Transcoding): Int = when {
+        candidate.preset == "aac_160k" -> 0
+        candidate.format.protocol == "hls" && candidate.format.mimeType?.contains("mp4") == true -> 1
+        candidate.format.protocol == "progressive" -> 2
+        else -> 3
+    }
+
+    private fun score(preset: String, delta: Int) {
+        presetScore.merge(preset, delta) { old, change -> (old + change).coerceIn(-5, 5) }
+    }
+
+    /** Rate-limit headers ride on both the 200 and the 429; either way they say what is left. */
+    private fun readQuota(response: retrofit2.Response<*>) {
+        val headers = response.headers()
+        val limit = headers["X-Ratelimit-Limit"]?.toIntOrNull()
+        val remaining = headers["X-Ratelimit-Remaining"]?.toIntOrNull()
+        val reset = headers["X-Ratelimit-Reset"]?.toLongOrNull()
+        if (limit != null && remaining != null && reset != null) {
+            _quota.value = StreamQuota(limit, remaining, reset)
+        }
     }
 
     private fun rememberStream(trackId: Long, stream: PlayableStream) {
         val now = System.currentTimeMillis()
         // Signed URLs carry a short-lived token; twenty minutes is comfortably inside it.
-        streams[trackId] = CachedStream(stream, now + 20 * 60_000L)
+        val expiresAt = now + 20 * 60_000L
+        streams[trackId] = CachedStream(stream, expiresAt)
         if (streams.size > 400) {
             streams.entries.removeAll { (_, cached) -> cached.expiresAt <= now }
             if (streams.size > 400) streams.clear()
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                db.putStream(StreamEntity(trackId, stream.url, stream.hls, expiresAt))
+                if (++writes % 25 == 0) db.pruneStreams(now)
+            }
         }
     }
 

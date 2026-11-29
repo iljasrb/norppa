@@ -8,6 +8,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "track_cache")
@@ -25,6 +27,18 @@ data class TrackEntity(
 
 /** Just the like timestamp of a cached track, for keeping order stable across syncs. */
 data class LikedStamp(val id: Long, val likedAt: Long)
+
+/**
+ * A signed stream URL, so a track played again after a restart does not cost another request. The
+ * token inside the URL expires, hence [expiresAt].
+ */
+@Entity(tableName = "stream_cache")
+data class StreamEntity(
+    @PrimaryKey val id: Long,
+    val url: String,
+    val hls: Boolean,
+    val expiresAt: Long,
+)
 
 @Entity(tableName = "playlist_cache")
 data class PlaylistEntity(
@@ -83,13 +97,38 @@ interface NorppaDb {
 
     @Query("DELETE FROM track_cache WHERE liked = 0 AND playedAt = 0")
     suspend fun prune()
+
+    @Query("SELECT * FROM stream_cache WHERE id = :id")
+    suspend fun stream(id: Long): StreamEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putStream(entry: StreamEntity)
+
+    @Query("DELETE FROM stream_cache WHERE expiresAt < :now")
+    suspend fun pruneStreams(now: Long)
 }
 
 @Database(
-    entities = [TrackEntity::class, PlaylistEntity::class],
-    version = 1,
+    entities = [TrackEntity::class, PlaylistEntity::class, StreamEntity::class],
+    version = 2,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
     abstract fun db(): NorppaDb
+
+    companion object {
+        /**
+         * Adds the signed-URL cache. Written by hand rather than letting the destructive fallback run:
+         * this database also holds your likes and play history, which a wipe would throw away.
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `stream_cache` (" +
+                        "`id` INTEGER NOT NULL, `url` TEXT NOT NULL, `hls` INTEGER NOT NULL, " +
+                        "`expiresAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+            }
+        }
+    }
 }

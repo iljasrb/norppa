@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.norppa.ui.components.formatCount
 import app.norppa.ui.theme.Dimens
 
 @Composable
@@ -35,6 +36,8 @@ fun SettingsScreen(
     val stationMode by viewModel.stationMode.collectAsStateWithLifecycle()
     val continueAfterQueue by viewModel.continueAfterQueue.collectAsStateWithLifecycle()
     val deviceRecents by viewModel.deviceRecents.collectAsStateWithLifecycle()
+    val quota by viewModel.streamQuota.collectAsStateWithLifecycle()
+    val usage by viewModel.streamUsage.collectAsStateWithLifecycle()
 
     Column(
         Modifier
@@ -94,8 +97,39 @@ fun SettingsScreen(
             checked = continueAfterQueue,
             onCheckedChange = viewModel::setContinueAfterQueue,
         )
+
+        // SoundCloud allows 1,500 stream lookups per 24 h for a client id. Showing what is left beats
+        // finding out through a 429.
+        Text(
+            "STREAM QUOTA",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = Dimens.screenPadding, top = 16.dp, bottom = 4.dp),
+        )
+        Column(Modifier.padding(horizontal = Dimens.screenPadding, vertical = 4.dp)) {
+            Text(
+                quota?.let { "${formatCount(it.remaining.toLong())} of ${formatCount(it.limit.toLong())} lookups left" }
+                    ?: "${usage.lookups} lookups · ${usage.cacheHits} answered from cache",
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (quota?.remaining == 0) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                quota?.let { "Resets at ${resetClock(it.resetEpochSeconds)}" }
+                    ?: "This session. Signed URLs are reused for 20 minutes, so replays are free.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
     }
 }
+
+/** The quota window resets at an epoch second; show it as a wall clock time. */
+private fun resetClock(epochSeconds: Long): String = runCatching {
+    java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+        .format(java.time.Instant.ofEpochSecond(epochSeconds).atZone(java.time.ZoneId.systemDefault()))
+}.getOrDefault("soon")
 
 @Composable
 private fun SettingSwitch(
