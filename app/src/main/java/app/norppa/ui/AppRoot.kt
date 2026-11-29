@@ -3,8 +3,8 @@ package app.norppa.ui
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -164,8 +164,21 @@ fun AppRoot(
                 navController = nav,
                 startDestination = start,
                 modifier = Modifier.fillMaxSize(),
-                enterTransition = { fadeIn(tween(150)) },
-                exitTransition = { fadeOut(tween(150)) },
+                // Predictive back feeds the live gesture progress into these same transitions, so a
+                // page follows your finger and then settles. Small offsets on purpose: a full-width
+                // push reads as sluggish next to the system's own app-open animation.
+                enterTransition = {
+                    slideInHorizontally(tween(220)) { it / 8 } + fadeIn(tween(220))
+                },
+                exitTransition = {
+                    slideOutHorizontally(tween(220)) { -it / 24 } + fadeOut(tween(160))
+                },
+                popEnterTransition = {
+                    slideInHorizontally(tween(220)) { -it / 24 } + fadeIn(tween(220))
+                },
+                popExitTransition = {
+                    slideOutHorizontally(tween(220)) { it / 8 } + fadeOut(tween(160))
+                },
             ) {
                 composable("login") {
                     LoginScreen(

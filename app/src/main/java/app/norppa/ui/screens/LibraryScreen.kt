@@ -1,8 +1,12 @@
 package app.norppa.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -69,7 +74,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
             .fillMaxSize()
             .statusBarsPadding(),
         contentPadding = PaddingValues(top = 8.dp, bottom = bottom + 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
             Row(
@@ -144,6 +149,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                 else "${countLabel(downloadsReady, "track")} ready",
                 covers = emptyList(),
                 icon = Icons.Filled.Download,
+                accent = true,
                 onClick = actions.openDownloads,
             )
         }
@@ -153,44 +159,67 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
 private fun countLabel(count: Int, noun: String): String =
     if (count == 1) "1 $noun" else "$count ${noun}s"
 
-/** One row of the hub: a cover stack, what is inside, and where it goes. */
+/**
+ * One row of the hub: a cover stack, what is inside, and where it goes.
+ *
+ * Big type, a 28dp corner and a whole finger's worth of card — the expressive side of Material 3,
+ * built from what this Compose version actually ships (a tonal surface, a large shape, a press that
+ * gives slightly). The count is the loudest thing on the card because it is what you come here to
+ * check before opening a list.
+ */
 @Composable
 private fun CollectionCard(
     title: String,
     subtitle: String,
     covers: List<String?>,
     icon: ImageVector,
+    accent: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 900f),
+        label = "card-press",
+    )
     Card(
         onClick = onClick,
+        interactionSource = interaction,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = Dimens.screenPadding),
+            .padding(horizontal = Dimens.screenPadding)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CoverStack(covers, icon)
-            Spacer(Modifier.width(14.dp))
+            CoverStack(covers, icon, accent = accent)
+            Spacer(Modifier.width(18.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(title, style = MaterialTheme.typography.headlineSmall)
                 Text(
                     subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
             Icon(
                 Icons.Filled.ChevronRight,
                 contentDescription = null,
+                modifier = Modifier.size(26.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -202,29 +231,38 @@ private fun CollectionCard(
  * tile; none falls back to the collection's icon.
  */
 @Composable
-private fun CoverStack(covers: List<String?>, icon: ImageVector, size: Dp = 60.dp) {
+private fun CoverStack(
+    covers: List<String?>,
+    icon: ImageVector,
+    size: Dp = 96.dp,
+    accent: Boolean = false,
+) {
     val urls = remember(covers) { covers.filterNotNull().distinct().take(4) }
     val cellPx = with(LocalDensity.current) { (size / 2).toPx().toInt() }
     when {
         urls.isEmpty() -> Box(
             Modifier
                 .size(size)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                .clip(RoundedCornerShape(22.dp))
+                .background(
+                    if (accent) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHighest
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 icon,
                 contentDescription = null,
-                modifier = Modifier.size(size * 0.42f),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(size * 0.4f),
+                tint = if (accent) MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        urls.size == 1 -> Artwork(urls.first(), size, radius = 12.dp, icon = icon)
+        urls.size == 1 -> Artwork(urls.first(), size, radius = 22.dp, icon = icon)
         else -> Column(
             Modifier
                 .size(size)
-                .clip(RoundedCornerShape(12.dp)),
+                .clip(RoundedCornerShape(22.dp)),
         ) {
             repeat(2) { row ->
                 Row(Modifier.weight(1f)) {

@@ -113,6 +113,22 @@ Liked tracks lives at its own route with the sort menu (newest, oldest, title, a
 playlists open the existing playlist screen. Both keep the tab bar, and both scroll clear of it and the
 mini player through `LocalBottomInset`.
 
+## Navigation
+
+The player is an overlay, not a destination, and the collection pages (playlist, artist, liked tracks,
+playlists, downloads, settings) are pushed onto the same `NavHost` that holds the four tabs, so the tab
+bar never blinks out. Pages push with a 1/8-width slide and a cross-fade over 220 ms, and
+`android:enableOnBackInvokedCallback` hands the predictive back gesture to those same transitions: a
+pop follows your finger and settles when you let go, instead of snapping at the end of the gesture.
+
+## Search
+
+One query fans out to the three private search endpoints (tracks, users, playlists) after a 320 ms
+debounce; the tabs are just views onto that one result set, so switching tabs costs no request. The
+last twelve queries live in `SearchHistoryStore` (one SharedPreferences key, newest first, duplicates
+moved rather than repeated): pressing search on the keyboard or tapping a history row records a query,
+the X removes one, and Clear all empties the list. History is what the page shows before you type.
+
 ## Artwork
 
 api-v2 always returns covers as `…-large.jpg`, which is **100×100**. The same asset is published at
