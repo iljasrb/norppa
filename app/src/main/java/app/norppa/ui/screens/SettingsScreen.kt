@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +28,21 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.ui.components.formatCount
 import app.norppa.ui.theme.Dimens
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import app.norppa.BuildConfig
+import app.norppa.R
 
 @Composable
 fun SettingsScreen(
@@ -43,7 +59,8 @@ fun SettingsScreen(
         Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState()),
     ) {
         Row(
             Modifier
@@ -62,12 +79,6 @@ fun SettingsScreen(
         }
 
         Spacer(Modifier.height(8.dp))
-        Text(
-            "HOME",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = Dimens.screenPadding, top = 8.dp, bottom = 4.dp),
-        )
 
         Text(
             "PLAYBACK",
@@ -77,23 +88,23 @@ fun SettingsScreen(
         )
 
         SettingSwitch(
-            title = "Taps start a station",
-            description = "A track tapped in a shelf, search or the feed is followed by SoundCloud's " +
-                "similar sounds. Off: the whole visible list is queued instead, in its own order.",
+            title = "Continue with similar tracks",
+            description = "When you tap a track, similar tracks play after it. Off: the rest of the " +
+                "list you tapped in plays instead.",
             checked = stationMode,
             onCheckedChange = viewModel::setStationMode,
         )
         SettingSwitch(
-            title = "Recently played from this device",
-            description = "Off: the history SoundCloud keeps for your account. On: this phone's own " +
-                "history, which also works offline and while signed out.",
+            title = "Recent history from this phone",
+            description = "Show what you played on this phone. Off: use the history from your " +
+                "SoundCloud account.",
             checked = deviceRecents,
             onCheckedChange = viewModel::setDeviceRecents,
         )
         SettingSwitch(
-            title = "Keep playing after a playlist",
-            description = "When a playlist, a mix or your liked tracks run out, continue with similar " +
-                "sounds of the last track instead of stopping.",
+            title = "Keep playing when a list ends",
+            description = "When a playlist, a mix or your liked tracks end, keep going with similar " +
+                "tracks. Off: playback stops.",
             checked = continueAfterQueue,
             onCheckedChange = viewModel::setContinueAfterQueue,
         )
@@ -122,6 +133,119 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
+
+        AboutSection()
+    }
+}
+
+@Composable
+private fun AboutSection() {
+    val context = LocalContext.current
+    var showLicences by remember { mutableStateOf(false) }
+    val repo = "https://github.com/iljasrb/norppa"
+    var unbrowsable by remember { mutableStateOf<String?>(null) }
+    fun open(url: String) {
+        // A phone without a browser should still get the address instead of a dead tap.
+        val launched = runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.isSuccess
+        if (!launched) unbrowsable = url
+    }
+
+    unbrowsable?.let { url ->
+        AlertDialog(
+            onDismissRequest = { unbrowsable = null },
+            title = { Text("No browser on this phone") },
+            text = { Text(url, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = { TextButton(onClick = { unbrowsable = null }) { Text("Close") } },
+        )
+    }
+
+    if (showLicences) {
+        AlertDialog(
+            onDismissRequest = { showLicences = false },
+            title = { Text("Licenses") },
+            text = {
+                Column {
+                    AboutLicenceRow("norppa", "MIT")
+                    AboutLicenceRow("Android Jetpack, Compose, Media3, Room", "Apache 2.0")
+                    AboutLicenceRow("Hilt, Dagger", "Apache 2.0")
+                    AboutLicenceRow("Retrofit, OkHttp, Coil", "Apache 2.0")
+                    AboutLicenceRow("Kotlin, kotlinx.coroutines, kotlinx.serialization", "Apache 2.0")
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLicences = false }) { Text("Close") } },
+        )
+    }
+
+    Text(
+        "ABOUT",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = Dimens.screenPadding, top = 24.dp, bottom = 4.dp),
+    )
+    Row(
+        Modifier.padding(horizontal = Dimens.screenPadding, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painterResource(R.drawable.ic_norppa_logo),
+            contentDescription = null,
+            modifier = Modifier.size(48.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text("norppa", style = MaterialTheme.typography.titleMedium)
+            Text(
+                buildString {
+                    append("Version ").append(BuildConfig.VERSION_NAME)
+                    append(" (").append(BuildConfig.VERSION_CODE).append(")")
+                    if (BuildConfig.DEBUG) append(" · debug")
+                    append(" · MIT")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "Unofficial client, not affiliated with SoundCloud.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    AboutLinkRow("Contributors") { open("$repo/graphs/contributors") }
+    AboutLinkRow("Source code") { open(repo) }
+    AboutLinkRow("Licenses") { showLicences = true }
+    Spacer(Modifier.height(24.dp))
+}
+
+@Composable
+private fun AboutLinkRow(label: String, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = Dimens.screenPadding, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Icon(
+            Icons.Filled.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun AboutLicenceRow(name: String, licence: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(name, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+        Text(
+            licence,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
