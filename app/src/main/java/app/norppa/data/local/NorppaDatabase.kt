@@ -28,18 +28,6 @@ data class TrackEntity(
 /** Just the like timestamp of a cached track, for keeping order stable across syncs. */
 data class LikedStamp(val id: Long, val likedAt: Long)
 
-/**
- * A signed stream URL, so a track played again after a restart does not cost another request. The
- * token inside the URL expires, hence [expiresAt].
- */
-@Entity(tableName = "stream_cache")
-data class StreamEntity(
-    @PrimaryKey val id: Long,
-    val url: String,
-    val hls: Boolean,
-    val expiresAt: Long,
-)
-
 @Entity(tableName = "playlist_cache")
 data class PlaylistEntity(
     @PrimaryKey val id: Long,
@@ -98,22 +86,11 @@ interface NorppaDb {
     @Query("DELETE FROM track_cache WHERE liked = 0 AND playedAt = 0")
     suspend fun prune()
 
-    @Query("SELECT * FROM stream_cache WHERE id = :id")
-    suspend fun stream(id: Long): StreamEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun putStream(entry: StreamEntity)
-
-    @Query("DELETE FROM stream_cache WHERE id = :id")
-    suspend fun forgetStream(id: Long)
-
-    @Query("DELETE FROM stream_cache WHERE expiresAt < :now")
-    suspend fun pruneStreams(now: Long)
 }
 
 @Database(
-    entities = [TrackEntity::class, PlaylistEntity::class, StreamEntity::class],
-    version = 2,
+    entities = [TrackEntity::class, PlaylistEntity::class],
+    version = 3,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -131,6 +108,17 @@ abstract class NorppaDatabase : RoomDatabase() {
                         "`id` INTEGER NOT NULL, `url` TEXT NOT NULL, `hls` INTEGER NOT NULL, " +
                         "`expiresAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
                 )
+            }
+        }
+
+        /**
+         * Drops the signed-URL cache. SoundCloud re-signs the same stream path on every resolve, so a
+         * stored URL is only ever a way to serve a signature that has since been replaced — which is
+         * exactly the 403 the player used to sit on. Likes and play history are untouched.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `stream_cache`")
             }
         }
     }
