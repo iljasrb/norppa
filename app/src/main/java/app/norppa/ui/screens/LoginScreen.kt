@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.util.Log
 import android.webkit.ConsoleMessage
+import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -257,7 +258,7 @@ private fun SoundCloudLoginWeb(
                 error: WebResourceError,
             ) {
                 super.onReceivedError(view, request, error)
-                Log.w("NorppaLogin", "error ${error.errorCode} ${error.description} ${request.url}")
+                Log.w("NorppaLogin", "error ${error.errorCode} ${error.description} ${stripQuery(request.url)}")
                 if (request.isForMainFrame && view === main.get()) {
                     pageError = "${error.description} (${error.errorCode})"
                 }
@@ -269,7 +270,7 @@ private fun SoundCloudLoginWeb(
                 errorResponse: WebResourceResponse,
             ) {
                 super.onReceivedHttpError(view, request, errorResponse)
-                Log.w("NorppaLogin", "http ${errorResponse.statusCode} ${request.url}")
+                Log.w("NorppaLogin", "http ${errorResponse.statusCode} ${stripQuery(request.url)}")
                 if (request.isForMainFrame && errorResponse.statusCode >= 500) {
                     pageError = "Server error ${errorResponse.statusCode}"
                 }
@@ -437,8 +438,14 @@ private fun buildLoginWebView(
     webChromeClient = chrome
 }
 
+/** Scheme, host and path only: a redirect's query can carry an OAuth code or state. */
+private fun stripQuery(url: Uri?): String {
+    if (url == null) return "-"
+    return "${url.scheme}://${url.host}${url.path.orEmpty()}"
+}
+
 /**
- * `Mozilla/5.0 (Linux; Android 16; CPH2747) AppleWebKit/537.36 (KHTML, like Gecko)
+ * `Mozilla/5.0 (Linux; Android 16; <model>) AppleWebKit/537.36 (KHTML, like Gecko)
  * Chrome/<webview major>.0.0.0 Mobile Safari/537.36` — what Chrome for Android sends.
  */
 private fun chromeLikeUserAgent(context: Context): String {
