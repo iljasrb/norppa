@@ -20,7 +20,7 @@ data class User(
 ) {
     val displayName: String get() = full_name?.takeIf { it.isNotBlank() } ?: username
     val avatarBig: String?
-        get() = avatar_url?.replace("-large.", "-t500x500.")?.replace("-crop.", "-crop.")
+        get() = ArtworkUrls.at(avatar_url, 500)
 }
 
 @Serializable
@@ -71,7 +71,7 @@ data class Track(
     val publisher_metadata: PublisherMetadata? = null,
 ) {
     val artworkBig: String?
-        get() = artwork_url?.replace("-large.", "-t500x500.")
+        get() = ArtworkUrls.at(artwork_url, 500)
 
     val isGoPlusLocked: Boolean get() = policy.equals("SNIP", true) || policy.equals("BLOCK", true)
     val isDrm: Boolean
@@ -105,7 +105,7 @@ data class Playlist(
     val genre: String? = null,
 ) {
     val artworkBig: String?
-        get() = artwork_url?.replace("-large.", "-t500x500.")
+        get() = ArtworkUrls.at(artwork_url, 500)
 }
 
 @Serializable

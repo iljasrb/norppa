@@ -46,6 +46,14 @@ actually plays, with progressive preferred when a track still has it. Tracks gat
 back as `policy: "SNIP"` (30-second preview) or DRM-encrypted transcodings; those are reported as
 unplayable instead of being retried forever.
 
+## Artwork
+
+api-v2 always returns covers as `…-large.jpg`, which is **100×100**. The same asset is published at
+several fixed suffixes, so `ArtworkUrls` picks the smallest one that still covers the pixels a layout
+actually needs: 48dp rows get `-t200x200`, 148dp cards `-t500x500`, the full-screen player
+`-t1080x1080`. Measured over 35 distinct covers, `-t500x500` and `-t1080x1080` resolve 35/35 while
+`-original` (barely bigger) 404s for 6 of them, so it is not used.
+
 ## Offline
 
 Downloads fill the same Media3 disk cache playback reads from, so a downloaded track plays with no
