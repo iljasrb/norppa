@@ -100,6 +100,19 @@ run dry. One wrinkle: SoundCloud answers a lot of monetised seeds with nothing b
 tracks, which norppa refuses to play — so the station builder pages past them (up to three pages)
 instead of handing you a one-song "station".
 
+## The library
+
+The Library tab is a hub, not a list: your account, then one card per collection — Liked tracks,
+Playlists, Downloads — each of which opens its own page. The hub itself loads no tracks. It reads the
+like count straight out of Room (which the sync already keeps newest-first) and asks api-v2 for the
+playlist list, so opening the tab costs one request instead of a full like-list download. User
+playlists rarely have a cover of their own, so the card borrows the first tracks' artwork; the four
+covers are drawn as a 2×2 tile.
+
+Liked tracks lives at its own route with the sort menu (newest, oldest, title, artist) and Play all;
+playlists open the existing playlist screen. Both keep the tab bar, and both scroll clear of it and the
+mini player through `LocalBottomInset`.
+
 ## Artwork
 
 api-v2 always returns covers as `…-large.jpg`, which is **100×100**. The same asset is published at

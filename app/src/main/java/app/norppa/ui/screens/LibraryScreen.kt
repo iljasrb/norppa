@@ -1,5 +1,6 @@
 package app.norppa.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,95 +9,84 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.norppa.data.model.ArtworkUrls
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
-import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.Artwork
-import app.norppa.ui.components.EmptyState
-import app.norppa.ui.components.LikeButton
-import app.norppa.ui.components.LoadingBox
-import app.norppa.ui.components.PlaylistRow
-import app.norppa.ui.components.SectionHeader
-import app.norppa.ui.components.TrackRow
-import app.norppa.ui.components.formatCount
 import app.norppa.ui.theme.Dimens
+import coil.compose.AsyncImage
 
+/**
+ * The Library tab is a hub: your account, then one card per collection. Each card opens its own
+ * page, so the lists (and their sort state) live where they are read instead of being stacked into
+ * one long scroll.
+ */
 @Composable
-fun LibraryScreen(
-    onOpenDownloads: () -> Unit,
-    onSignedOut: () -> Unit,
-    onSignIn: () -> Unit,
-    viewModel: LibraryViewModel = hiltViewModel(),
-) {
+fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val downloadsReady by viewModel.downloadsReady.collectAsStateWithLifecycle()
     val actions = LocalAppActions.current
-    val playback = LocalPlayback.current
-    val playbackState by playback.state.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
-    var sortMenu by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = bottom + 24.dp, top = 8.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottom + 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .then(if (state.signedIn) Modifier else Modifier.clickable(onClick = onSignIn))
+                    .then(if (state.signedIn) Modifier else Modifier.clickable { actions.openLogin() })
                     .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Artwork(
-                    state.avatarUrl,
-                    56.dp,
-                    radius = 50.dp,
-                    icon = Icons.Filled.Person,
-                )
+                Artwork(state.avatarUrl, 56.dp, radius = 50.dp, icon = Icons.Filled.Person)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         state.username ?: "Not signed in",
                         style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         if (state.signedIn) "SoundCloud account" else "Browsing as a guest · tap to sign in",
@@ -106,7 +96,7 @@ fun LibraryScreen(
                     )
                 }
                 if (state.signedIn) {
-                    IconButton(onClick = { viewModel.logout(onSignedOut) }) {
+                    IconButton(onClick = { viewModel.logout { actions.openLogin() } }) {
                         Icon(Icons.Filled.Logout, contentDescription = "Sign out")
                     }
                 } else {
@@ -120,92 +110,137 @@ fun LibraryScreen(
         }
 
         item {
-            Row(Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp)) {
-                FilledTonalButton(
-                    onClick = {
-                        if (state.liked.isNotEmpty()) actions.play(state.liked, 0, false)
-                    },
-                    enabled = state.liked.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Play liked")
-                }
-                Spacer(Modifier.width(8.dp))
-                FilledTonalButton(onClick = onOpenDownloads, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Downloads")
-                }
-            }
-        }
-
-        if (state.playlists.isNotEmpty()) {
-            item {
-                Spacer(Modifier.height(8.dp))
-                SectionHeader("Your playlists")
-            }
-            items(state.playlists, key = { it.id }) { playlist ->
-                PlaylistRow(playlist) { actions.openPlaylist(playlist.routeKey) }
-            }
+            CollectionCard(
+                title = "Liked tracks",
+                subtitle = when {
+                    !state.signedIn -> "Sign in to see your likes"
+                    state.likedCount == 0 -> "Tracks you like show up here"
+                    else -> countLabel(state.likedCount, "track")
+                },
+                covers = state.likedCovers,
+                icon = Icons.Filled.Favorite,
+                onClick = { if (state.signedIn) actions.openLiked() else actions.openLogin() },
+            )
         }
 
         item {
-            Spacer(Modifier.height(8.dp))
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = Dimens.screenPadding, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f)) {
-                    SectionHeader("Liked tracks", subtitle = "${state.liked.size} tracks · ${state.sort.label}")
-                }
-                Box {
-                    IconButton(onClick = { sortMenu = true }) {
-                        Icon(
-                            Icons.Filled.FilterList,
-                            contentDescription = "Sort liked tracks",
-                            tint = if (state.sort == LikedSort.NEWEST) MaterialTheme.colorScheme.onSurfaceVariant
-                            else MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                        LikedSort.entries.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.label) },
-                                onClick = {
-                                    viewModel.setSort(option)
-                                    sortMenu = false
-                                },
-                                trailingIcon = {
-                                    if (option == state.sort) {
-                                        Icon(Icons.Filled.Check, contentDescription = null)
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
+            CollectionCard(
+                title = "Playlists",
+                subtitle = when {
+                    !state.signedIn -> "Sign in to see your playlists"
+                    state.playlistCount == 0 -> "Playlists you create are listed here"
+                    else -> countLabel(state.playlistCount, "playlist")
+                },
+                covers = state.playlistCovers,
+                icon = Icons.Filled.QueueMusic,
+                onClick = { if (state.signedIn) actions.openPlaylists() else actions.openLogin() },
+            )
         }
 
-        if (state.loading && state.liked.isEmpty()) {
-            item { LoadingBox() }
-        } else if (state.liked.isEmpty()) {
-            item { EmptyState("Tracks you like show up here") }
-        } else {
-            items(state.liked, key = { it.id }) { track ->
-                TrackRow(
-                    track = track,
-                    isCurrent = playbackState.current?.id == track.id,
-                    isPlaying = playbackState.isPlaying,
-                    onClick = { actions.play(state.liked, state.liked.indexOf(track), false) },
-                    trailing = {
-                        LikeButton(liked = true) { viewModel.onLike(track) }
-                    },
+        item {
+            CollectionCard(
+                title = "Downloads",
+                subtitle = if (downloadsReady == 0) "Music that plays offline"
+                else "${countLabel(downloadsReady, "track")} ready",
+                covers = emptyList(),
+                icon = Icons.Filled.Download,
+                onClick = actions.openDownloads,
+            )
+        }
+    }
+}
+
+private fun countLabel(count: Int, noun: String): String =
+    if (count == 1) "1 $noun" else "$count ${noun}s"
+
+/** One row of the hub: a cover stack, what is inside, and where it goes. */
+@Composable
+private fun CollectionCard(
+    title: String,
+    subtitle: String,
+    covers: List<String?>,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Dimens.screenPadding),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CoverStack(covers, icon)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+            }
+            Icon(
+                Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * Up to four covers in a 2×2 tile, the way the official app brands a collection. One cover fills the
+ * tile; none falls back to the collection's icon.
+ */
+@Composable
+private fun CoverStack(covers: List<String?>, icon: ImageVector, size: Dp = 60.dp) {
+    val urls = remember(covers) { covers.filterNotNull().distinct().take(4) }
+    val cellPx = with(LocalDensity.current) { (size / 2).toPx().toInt() }
+    when {
+        urls.isEmpty() -> Box(
+            Modifier
+                .size(size)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(size * 0.42f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        urls.size == 1 -> Artwork(urls.first(), size, radius = 12.dp, icon = icon)
+        else -> Column(
+            Modifier
+                .size(size)
+                .clip(RoundedCornerShape(12.dp)),
+        ) {
+            repeat(2) { row ->
+                Row(Modifier.weight(1f)) {
+                    repeat(2) { column ->
+                        val index = row * 2 + column
+                        val url = urls.getOrNull(index) ?: urls[index % urls.size]
+                        AsyncImage(
+                            model = ArtworkUrls.at(url, cellPx),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        )
+                    }
+                }
             }
         }
     }
