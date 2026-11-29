@@ -604,6 +604,7 @@ private fun StreamDetailsSheet(audio: AudioStats?, track: Track) {
         )
         StreamDetailRow("Bitrate", audio?.bitrateKbps?.let { "$it kbps" } ?: "—")
         StreamDetailRow("Delivery", audio?.protocol ?: "—")
+        if (track.isDrm) StreamDetailRow("Encryption", "CENC · Widevine L3")
         if (audio == null) {
             Text(
                 "Waiting for the decoder to report the stream.",
@@ -627,8 +628,8 @@ private fun StreamDetailsSheet(audio: AudioStats?, track: Track) {
         StreamDetailRow(
             "Playable",
             when {
-                track.isGoPlusLocked -> "Go+ only"
-                track.isDrm -> "DRM-locked"
+                track.isGoPlusLocked -> "Go+ only · 30 s preview"
+                track.isDrm -> "Yes · Widevine"
                 !track.streamable -> "No"
                 else -> "Yes"
             },
