@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,8 @@ fun Artwork(
     radius: Dp = Dimens.thumbnailRadius,
     icon: ImageVector = Icons.Filled.Album,
 ) {
+    val pixels = with(LocalDensity.current) { size.toPx().toInt() }
+    val model = app.norppa.data.model.ArtworkUrls.at(url, pixels)
     Box(
         modifier
             .size(size)
@@ -73,7 +76,7 @@ fun Artwork(
             )
         } else {
             AsyncImage(
-                model = url,
+                model = model,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
