@@ -324,13 +324,17 @@ class PlaybackConnection @Inject constructor(
         endless: Boolean = false,
     ) {
         if (tracks.isEmpty()) return
-        val c = controller
-        if (c == null) {
-            _state.update { it.copy(message = "Player is still starting") }
-            return
-        }
         mainScope.launch {
             _state.update { it.copy(preparing = true, message = null) }
+            // The session is bound asynchronously at startup, so the very first tap after a cold
+            // launch used to be thrown away. Wait for it instead.
+            val c = awaitController()
+            if (c == null) {
+                _state.update {
+                    it.copy(preparing = false, message = "Player did not start — try again")
+                }
+                return@launch
+            }
             recommenderExhausted = false
             val seed = tracks.getOrNull(startIndex)
             val station = asStation && settings.stationMode.value && seed != null
@@ -392,6 +396,18 @@ class PlaybackConnection @Inject constructor(
             }
             if (queue.size == 1) extendQueue()
         }
+    }
+
+    /** Waits for the media session to be bound; null if it never comes up. */
+    private suspend fun awaitController(timeoutMs: Long = 10_000): MediaController? {
+        controller?.let { return it }
+        connect()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            controller?.let { return it }
+            delay(100)
+        }
+        return controller
     }
 
     /** Why the track you tapped did not start, in words a listener can act on. */
