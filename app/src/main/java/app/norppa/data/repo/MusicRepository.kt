@@ -399,6 +399,17 @@ class MusicRepository @Inject constructor(
     }
 
     /**
+     * Re-resolves a track the CDN refused, starting from a fresh copy of the track: the transcodings
+     * carry a short-lived `track_authorization`, and api-v2 hands out the same signed URL for the
+     * same transcoding otherwise.
+     */
+    suspend fun refreshStream(track: Track): PlayableStream? = withContext(Dispatchers.IO) {
+        forgetStream(track.id)
+        val fresh = runCatching { api.track(track.id) }.getOrNull()
+        fetchStream(fresh ?: track)?.also { if (!it.isDrm) rememberStream(track.id, it) }
+    }
+
+    /**
      * Drops a URL that stopped working. The CDN signs URLs to a device and a moment in time, so one
      * that played an hour ago can answer 403 today; the cure is to ask for a new one.
      */
@@ -409,8 +420,10 @@ class MusicRepository @Inject constructor(
 
     private fun rememberStream(trackId: Long, stream: PlayableStream) {
         val now = System.currentTimeMillis()
-        // Signed URLs carry a short-lived token; twenty minutes is comfortably inside it.
-        val expiresAt = now + 20 * 60_000L
+        // These URLs stop working within a few minutes — the CDN answers 403 well before the
+        // signature in the URL claims to expire — so the cache exists only to stop the queue
+        // prefetch from resolving the same track twice, not to survive a coffee break.
+        val expiresAt = now + STREAM_TTL_MS
         streams[trackId] = CachedStream(stream, expiresAt)
         if (streams.size > 400) {
             streams.entries.removeAll { (_, cached) -> cached.expiresAt <= now }
@@ -465,5 +478,8 @@ class MusicRepository @Inject constructor(
     private companion object {
         /** Where the web player sends its Widevine challenges; the ticket goes on the query string. */
         const val LICENSE_HOST = "https://license.media-streaming.soundcloud.cloud"
+
+        /** Short enough that a URL the CDN has started refusing is never served from the cache. */
+        const val STREAM_TTL_MS = 90_000L
     }
 }
