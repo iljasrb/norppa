@@ -1,5 +1,6 @@
 package app.norppa.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.data.model.Track
 import app.norppa.playback.AudioStats
@@ -165,7 +167,28 @@ fun PlayerScreen(
     }
     // A fifth of the screen: far enough that scrolling the queue can never reach it by accident.
     val dismissThresholdPx = screenHeightPx * 0.18f
-    var dragOffset by remember { mutableFloatStateOf(0f) }
+    // Starts off-screen and slides up on first frame: the player is an overlay now, so it owns its
+    // own enter/exit animation instead of the nav graph.
+    var dragOffset by remember { mutableFloatStateOf(screenHeightPx) }
+    var closing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        animate(dragOffset, 0f, animationSpec = tween(240)) { value, _ -> dragOffset = value }
+    }
+
+    // Every way out goes through here so the player always slides away over the screen underneath,
+    // never blinking to black.
+    fun requestClose() {
+        if (closing) return
+        closing = true
+        scope.launch {
+            animate(dragOffset, screenHeightPx, animationSpec = tween(200)) { value, _ ->
+                dragOffset = value
+            }
+            onBack()
+        }
+    }
+
+    BackHandler { requestClose() }
 
     // Swipe the whole player down to close it. The drag only starts once the list itself can no
     // longer scroll up, otherwise it would fight the queue underneath.
@@ -199,6 +222,7 @@ fun PlayerScreen(
                     // Distance only: a fling still fires when the gesture mostly scrolled the queue
                     // back to the top, and that must not throw the player away.
                     if (dragOffset > dismissThresholdPx) {
+                        closing = true
                         animate(dragOffset, screenHeightPx, animationSpec = tween(180)) { v, _ ->
                             dragOffset = v
                         }
@@ -216,7 +240,10 @@ fun PlayerScreen(
         Modifier
             .fillMaxSize()
             .offset { IntOffset(0, dragOffset.roundToInt()) }
-            .nestedScroll(swipeToDismiss),
+            .nestedScroll(swipeToDismiss)
+            // It sits over the screen underneath now, so it has to paint itself — otherwise the
+            // screen behind reads through the player.
+            .background(MaterialTheme.colorScheme.background),
     ) {
     LazyColumn(
         state = listState,
@@ -233,7 +260,7 @@ fun PlayerScreen(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = { requestClose() }) {
                     Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Close player", modifier = Modifier.size(28.dp))
                 }
                 Spacer(Modifier.weight(1f))

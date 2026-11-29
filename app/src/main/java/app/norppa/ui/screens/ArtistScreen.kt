@@ -110,7 +110,7 @@ fun ArtistScreen(
                     track = track,
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
-                    onClick = { actions.play(state.topTracks, state.topTracks.indexOf(track)) },
+                    onClick = { actions.play(state.topTracks, state.topTracks.indexOf(track), false) },
                 )
             }
         }
@@ -135,7 +135,7 @@ fun ArtistScreen(
                     track = track,
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
-                    onClick = { actions.play(state.latest, state.latest.indexOf(track)) },
+                    onClick = { actions.play(state.latest, state.latest.indexOf(track), false) },
                 )
             }
         }

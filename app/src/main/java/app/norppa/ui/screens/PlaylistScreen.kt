@@ -83,7 +83,7 @@ fun PlaylistScreen(
                     )
                     Spacer(Modifier.height(12.dp))
                     ExtendedFloatingActionButton(
-                        onClick = { actions.play(state.tracks, 0) },
+                        onClick = { actions.play(state.tracks, 0, false) },
                         icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
                         text = { Text("Play") },
                     )
@@ -98,7 +98,7 @@ fun PlaylistScreen(
                     track = track,
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
-                    onClick = { actions.play(state.tracks, state.tracks.indexOf(track)) },
+                    onClick = { actions.play(state.tracks, state.tracks.indexOf(track), false) },
                 )
             }
         }

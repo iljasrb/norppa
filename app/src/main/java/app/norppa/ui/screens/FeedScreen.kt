@@ -80,7 +80,7 @@ fun FeedScreen(viewModel: FeedViewModel = hiltViewModel()) {
                     track = track,
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
-                    onClick = { actions.play(state.tracks, state.tracks.indexOf(track)) },
+                    onClick = { actions.play(state.tracks, state.tracks.indexOf(track), true) },
                 )
             }
         }

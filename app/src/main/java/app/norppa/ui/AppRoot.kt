@@ -42,6 +42,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -70,6 +73,7 @@ import app.norppa.ui.screens.LoginScreen
 import app.norppa.ui.screens.PlayerScreen
 import app.norppa.ui.screens.PlaylistScreen
 import app.norppa.ui.screens.SearchScreen
+import app.norppa.ui.screens.SettingsScreen
 import app.norppa.ui.theme.Dimens
 
 val LocalPlayback = staticCompositionLocalOf<PlaybackConnection> { error("no PlaybackConnection") }
@@ -79,11 +83,13 @@ val LocalSession = staticCompositionLocalOf<SessionStore> { error("no SessionSto
 val LocalBottomInset = staticCompositionLocalOf { 0.dp }
 
 class AppActions(
-    val play: (List<Track>, Int) -> Unit,
+    /** tracks, start index, and whether the list is ad-hoc (a shelf, results) rather than a collection. */
+    val play: (List<Track>, Int, Boolean) -> Unit,
     val openPlayer: () -> Unit,
     val openPlaylist: (Long) -> Unit,
     val openArtist: (Long) -> Unit,
     val openDownloads: () -> Unit,
+    val openSettings: () -> Unit,
 )
 
 val LocalAppActions = staticCompositionLocalOf<AppActions> { error("no AppActions") }
@@ -113,14 +119,18 @@ fun AppRoot(
     val route = backStack?.destination?.route
     val topLevel = tabs.any { it.route == route }
     val showingPlayer = playbackState.current != null
+    // The player is an overlay rather than a nav destination: Home (or whichever screen you came
+    // from) stays composed underneath, so pulling the player down reveals it instead of black.
+    var playerOpen by rememberSaveable { mutableStateOf(false) }
 
     val actions = remember(nav) {
         AppActions(
-            play = { tracks, index -> playback.play(tracks, index) },
-            openPlayer = { nav.navigate("player") },
+            play = { tracks, index, station -> playback.play(tracks, index, station) },
+            openPlayer = { playerOpen = true },
             openPlaylist = { id -> nav.navigate("playlist/$id") },
             openArtist = { id -> nav.navigate("artist/$id") },
             openDownloads = { nav.navigate("downloads") },
+            openSettings = { nav.navigate("settings") },
         )
     }
 
@@ -148,15 +158,6 @@ fun AppRoot(
                 enterTransition = { fadeIn(tween(150)) },
                 exitTransition = { fadeOut(tween(150)) },
             ) {
-                composable(
-                    "player",
-                    enterTransition = { slideInVertically(tween(260)) { it } },
-                    exitTransition = { slideOutVertically(tween(240)) { it } },
-                    popEnterTransition = { slideInVertically(tween(260)) { it } },
-                    popExitTransition = { slideOutVertically(tween(240)) { it } },
-                ) {
-                    PlayerScreen(onBack = { nav.popBackStack() })
-                }
                 composable("login") {
                     LoginScreen(
                         onSignedIn = {
@@ -181,6 +182,7 @@ fun AppRoot(
                     )
                 }
                 composable("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
+                composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
                 composable("playlist/{playlistId}") { PlaylistScreen(onBack = { nav.popBackStack() }) }
                 composable("artist/{artistId}") { ArtistScreen(onBack = { nav.popBackStack() }) }
             }
@@ -197,10 +199,10 @@ fun AppRoot(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(),
             ) {
-                if (showingPlayer && route != "player") {
+                if (showingPlayer && !playerOpen) {
                     MiniPlayer(
                         state = playbackState,
-                        onExpand = { nav.navigate("player") },
+                        onExpand = { playerOpen = true },
                         onToggle = playback::togglePlayPause,
                         onNext = playback::next,
                     )
@@ -214,6 +216,10 @@ fun AppRoot(
                         }
                     }
                 }
+            }
+
+            if (playerOpen) {
+                PlayerScreen(onBack = { playerOpen = false })
             }
         }
         }

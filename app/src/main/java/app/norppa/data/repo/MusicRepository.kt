@@ -78,10 +78,12 @@ class MusicRepository @Inject constructor(
         runCatching { api.track(id) }.getOrNull()
     }
 
-    suspend fun related(trackId: Long, limit: Int = 20): List<Track> = withContext(Dispatchers.IO) {
-        runCatching { api.relatedTracks(trackId, limit).collection }.getOrDefault(emptyList())
-            .filter { it.id != trackId }
-    }
+    suspend fun related(trackId: Long, limit: Int = 20, offset: Int = 0): List<Track> =
+        withContext(Dispatchers.IO) {
+            runCatching { api.relatedTracks(trackId, limit, offset).collection }
+                .getOrDefault(emptyList())
+                .filter { it.id != trackId }
+        }
 
     suspend fun comments(trackId: Long): List<Comment> = withContext(Dispatchers.IO) {
         runCatching { api.trackComments(trackId).collection }.getOrDefault(emptyList())

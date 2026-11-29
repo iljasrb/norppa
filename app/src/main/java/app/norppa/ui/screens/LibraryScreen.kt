@@ -123,7 +123,7 @@ fun LibraryScreen(
             Row(Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp)) {
                 FilledTonalButton(
                     onClick = {
-                        if (state.liked.isNotEmpty()) actions.play(state.liked, 0)
+                        if (state.liked.isNotEmpty()) actions.play(state.liked, 0, false)
                     },
                     enabled = state.liked.isNotEmpty(),
                     modifier = Modifier.weight(1f),
@@ -201,7 +201,7 @@ fun LibraryScreen(
                     track = track,
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
-                    onClick = { actions.play(state.liked, state.liked.indexOf(track)) },
+                    onClick = { actions.play(state.liked, state.liked.indexOf(track), false) },
                     trailing = {
                         LikeButton(liked = true) { viewModel.onLike(track) }
                     },

@@ -12,6 +12,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import app.norppa.data.SettingsStore
 import app.norppa.data.model.Track
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.repo.PlayableStream
@@ -59,6 +60,8 @@ data class PlaybackUiState(
     val repeatAll: Boolean = false,
     val message: String? = null,
     val audio: AudioStats? = null,
+    /** The queue keeps growing with similar sounds instead of ending at its last item. */
+    val autoExtend: Boolean = false,
 ) {
     val current: Track? get() = queue.getOrNull(index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
 }
@@ -72,6 +75,7 @@ data class PlaybackUiState(
 class PlaybackConnection @Inject constructor(
     @ApplicationContext private val context: Context,
     private val music: MusicRepository,
+    private val settings: SettingsStore,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -80,6 +84,8 @@ class PlaybackConnection @Inject constructor(
 
     private var controller: MediaController? = null
     private var queue: List<Track> = emptyList()
+    private var extending = false
+    private var recommenderExhausted = false
 
     // MediaController (like any Player) may only be touched from the thread its application runs on,
     // which for us is the main thread. Everything that talks to it goes through this scope.
@@ -106,6 +112,7 @@ class PlaybackConnection @Inject constructor(
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             _state.update { it.copy(audio = null) }
             sync()
+            if (controller?.currentMediaItemIndex == queue.lastIndex) extendQueue()
             mediaItem?.mediaId?.toLongOrNull()?.let { id ->
                 queue.firstOrNull { it.id == id }?.let { track ->
                     scope.launch(Dispatchers.IO) { music.markPlayed(track) }
@@ -143,6 +150,12 @@ class PlaybackConnection @Inject constructor(
                 delay(500)
                 val c = controller ?: continue
                 if (c.isPlaying) {
+                    // Top the queue up before the last track runs out rather than at its last second.
+                    if (c.currentMediaItemIndex == queue.lastIndex &&
+                        c.duration > 0 && c.duration - c.currentPosition < 20_000
+                    ) {
+                        extendQueue()
+                    }
                     _state.update {
                         it.copy(
                             positionMs = c.currentPosition.coerceAtLeast(0L),
@@ -196,8 +209,78 @@ class PlaybackConnection @Inject constructor(
         }
     }
 
-    /** Resolve every track's stream URL, then hand the whole queue to ExoPlayer. */
-    fun play(tracks: List<Track>, startIndex: Int = 0) {
+    /**
+     * Tracks the recommender puts after [seedId], skipping anything this app will not play. SoundCloud
+     * answers a lot of monetised seeds with nothing but Widevine-locked tracks; taking its first page
+     * verbatim would leave a "station" of one song, so keep paging until enough streamable ones are
+     * found.
+     */
+    private suspend fun similarCandidates(seedId: Long, want: Int, exclude: Set<Long>): List<Track> {
+        val out = mutableListOf<Track>()
+        val seen = exclude.toMutableSet()
+        var offset = 0
+        var pages = 0
+        while (out.size < want && pages < 3) {
+            val batch = withContext(Dispatchers.IO) {
+                runCatching { music.related(seedId, limit = 20, offset = offset) }.getOrDefault(emptyList())
+            }
+            if (batch.isEmpty()) break
+            batch.forEach { track ->
+                if (track.id != seedId && !track.isDrm && seen.add(track.id)) out += track
+            }
+            offset += batch.size
+            pages++
+            if (batch.size < 20) break
+        }
+        return out.take(want)
+    }
+
+    /**
+     * Ask the recommender what follows the track that is playing and append it. Called when the last
+     * item of the queue starts, and again shortly before it ends, so a station never runs dry.
+     */
+    private fun extendQueue() {
+        val c = controller ?: return
+        if (!_state.value.autoExtend || extending || recommenderExhausted) return
+        if (queue.isEmpty() || c.currentMediaItemIndex != queue.lastIndex) return
+        extending = true
+        mainScope.launch {
+            val seed = queue.getOrNull(c.currentMediaItemIndex)
+            val known = queue.mapTo(mutableSetOf()) { it.id }
+            val more = seed?.let { similarCandidates(it.id, want = 6, exclude = known) }
+                ?: emptyList()
+            if (more.isEmpty()) {
+                recommenderExhausted = true
+                extending = false
+                return@launch
+            }
+            val resolved = withContext(Dispatchers.IO) {
+                coroutineScope {
+                    more.map { track -> async { music.resolveStream(track)?.let { track to it } } }.awaitAll()
+                }
+            }.filterNotNull()
+            if (resolved.isEmpty()) {
+                recommenderExhausted = true
+                extending = false
+                return@launch
+            }
+            queue = queue + resolved.map { it.first }
+            c.addMediaItems(resolved.map { (track, stream) -> track.toMediaItem(stream) })
+            _state.update { it.copy(queue = queue) }
+            extending = false
+        }
+    }
+
+    /**
+     * Resolve every track's stream URL, then hand the whole queue to ExoPlayer.
+     *
+     * [asStation] marks the lists that are not really a collection — a shelf, a page of search
+     * results, the feed. With the station setting on, such a tap queues only the track you pressed,
+     * followed by the tracks SoundCloud's Similar Sounds recommender puts after it, which is how the
+     * official player decides what comes next. Playlists, mixes and the liked list always queue as
+     * themselves.
+     */
+    fun play(tracks: List<Track>, startIndex: Int = 0, asStation: Boolean = false) {
         if (tracks.isEmpty()) return
         val c = controller
         if (c == null) {
@@ -206,10 +289,18 @@ class PlaybackConnection @Inject constructor(
         }
         mainScope.launch {
             _state.update { it.copy(preparing = true, message = null) }
+            recommenderExhausted = false
+            val seed = tracks.getOrNull(startIndex)
+            val station = asStation && settings.stationMode.value && seed != null
+            val source = if (station) {
+                listOf(seed!!) + similarCandidates(seed.id, want = 12, exclude = setOf(seed.id))
+            } else {
+                tracks
+            }
             val gate = Semaphore(6)
             val resolved = withContext(Dispatchers.IO) {
                 coroutineScope {
-                    tracks.map { track ->
+                    source.map { track ->
                         async { gate.withPermit { music.resolveStream(track)?.let { stream -> track to stream } } }
                     }.awaitAll()
                 }
@@ -219,7 +310,7 @@ class PlaybackConnection @Inject constructor(
                 _state.update { it.copy(preparing = false, message = "Couldn't find a playable stream") }
                 return@launch
             }
-            val tapped = tracks.getOrNull(startIndex)
+            val tapped = seed
             val wanted = tapped?.id
             val newIndex = resolved.indexOfFirst { it.first.id == wanted }
             if (newIndex < 0) {
@@ -241,8 +332,16 @@ class PlaybackConnection @Inject constructor(
             c.prepare()
             c.play()
             _state.update {
-                it.copy(preparing = false, queue = queue, index = newIndex, message = null)
+                it.copy(
+                    preparing = false,
+                    queue = queue,
+                    index = newIndex,
+                    message = null,
+                    // A station follows the recommender; a collection only does so when asked to.
+                    autoExtend = station || settings.continueAfterQueue.value,
+                )
             }
+            if (newIndex == queue.lastIndex) extendQueue()
         }
     }
 
