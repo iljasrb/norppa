@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1000 1000">
+  <defs>
+    <style>
+      .cls-1{fill:#ffffff;stroke:#000000;stroke-width:50;stroke-linecap:round;stroke-linejoin:round}
+      .cls-2{fill:#000000}
+      .cls-3{fill:#ffffff;stroke:#000000;stroke-width:50;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Artboard 1</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M243.656 393.516 C305.208 344.251 388.207 309.93 500 309.93 C896.028 309.93 930.703 740.632 930.703 740.632 L69.297 740.632 C69.297 740.632 77.539 638.257 131.88 533.33 C157.536 483.793 193.466 433.686 243.656 393.516 Z" class="cls-1"/>
+    <path d="M500 565.307 C500 565.307 500.169 637.628 581.105 637.628 C662.041 637.628 657.233 590.048 657.233 590.048" class="cls-1"/>
+    <path d="M500 563.679 C500 563.679 499.824 639.256 415.243 639.256 C330.663 639.256 335.688 589.534 335.688 589.534" class="cls-1"/>
+    <ellipse cx="500" cy="536.036" rx="34.861" ry="36.036" class="cls-2"/>
+    <circle cx="323.952" cy="385.708" r="114.292" class="cls-3"/>
+    <circle cx="676.048" cy="385.708" r="114.292" class="cls-3"/>
+    <ellipse cx="347.542" cy="385.708" rx="23.59" ry="49.451" class="cls-3"/>
+    <ellipse cx="699.638" cy="385.708" rx="23.59" ry="49.451" class="cls-3"/>
+  </g>
+</svg>
