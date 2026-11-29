@@ -62,6 +62,19 @@ a `DownloadService`, nothing bespoke.
 Requires JDK 17+ and Android SDK 36. Toolchain: AGP 8.13.2, Kotlin 2.0.21, Compose BOM 2024.12.01,
 Media3 1.5.0, Room 2.6.1, Hilt 2.52 — deliberately boring versions that are known to build together.
 
+## Status
+
+Verified on an Android 15 emulator (API 35): the app launches, loads live api-v2 charts and genre
+shelves, plays HLS streams through Media3 (session state → PLAYING, position advancing), records
+recently played, searches tracks/artists/playlists, and builds in both debug and release (R8 keeps
+the `kotlinx.serialization` serialisers).
+
+**Not verified:** the signed-in half of the app — login capture, likes, playlists, follows, comments
+and the download service — because that needs a real SoundCloud account. The code paths are written
+against the endpoints resona and the web player use, but they are unexercised. The write bridge
+(`WebBridge`) is also the component most likely to need adjusting: SoundCloud's bot protection is the
+one thing you cannot test without an account.
+
 ## What it does not do
 
 * No uploads, no reposts, no comment writing, no Chromecast, no casting.
