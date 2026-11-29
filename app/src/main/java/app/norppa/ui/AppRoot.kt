@@ -90,6 +90,8 @@ class AppActions(
     val openArtist: (Long) -> Unit,
     val openDownloads: () -> Unit,
     val openSettings: () -> Unit,
+    /** Start an endless station from one of SoundCloud's "Discover with Stations" playlists. */
+    val openStation: (String) -> Unit,
 )
 
 val LocalAppActions = staticCompositionLocalOf<AppActions> { error("no AppActions") }
@@ -117,7 +119,9 @@ fun AppRoot(
     val start = if (startSignedIn || startAsGuest) "home" else "login"
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
-    val topLevel = tabs.any { it.route == route }
+    // Tabs stay visible on detail screens too (album, playlist, artist, downloads, settings); only
+    // the sign-in flow is chromeless.
+    val showTabs = route != null && route != "login"
     val showingPlayer = playbackState.current != null
     // The player is an overlay rather than a nav destination: Home (or whichever screen you came
     // from) stays composed underneath, so pulling the player down reveals it instead of black.
@@ -131,6 +135,7 @@ fun AppRoot(
             openArtist = { id -> nav.navigate("artist/$id") },
             openDownloads = { nav.navigate("downloads") },
             openSettings = { nav.navigate("settings") },
+            openStation = { key -> playback.startStation(key) },
         )
     }
 
@@ -141,12 +146,8 @@ fun AppRoot(
         playback.consumeMessage()
     }
 
-    val bottomInset: Dp = when {
-        topLevel && showingPlayer -> Dimens.miniPlayerHeight + Dimens.navBarHeight
-        topLevel -> Dimens.navBarHeight
-        showingPlayer -> Dimens.miniPlayerHeight
-        else -> 0.dp
-    }
+    val bottomInset: Dp = (if (showTabs) Dimens.navBarHeight else 0.dp) +
+        if (showingPlayer && !playerOpen) Dimens.miniPlayerHeight else 0.dp
 
     CompositionLocalProvider(LocalAppActions provides actions, LocalBottomInset provides bottomInset) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -207,7 +208,7 @@ fun AppRoot(
                         onNext = playback::next,
                     )
                 }
-                if (topLevel) {
+                if (showTabs) {
                     BottomTabs(current = route) { target ->
                         nav.navigate(target) {
                             popUpTo("home") { saveState = true }

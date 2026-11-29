@@ -236,6 +236,25 @@ class PlaybackConnection @Inject constructor(
     }
 
     /**
+     * SoundCloud's "Discover with Stations" cards are `system-playlists` that stand for an artist
+     * station. The official app starts an endless mix when one is tapped, so play the station's own
+     * first tracks and let [extendQueue] keep feeding it similar sounds.
+     */
+    fun startStation(playlistKey: String) {
+        mainScope.launch {
+            _state.update { it.copy(preparing = true, message = null) }
+            val tracks = withContext(Dispatchers.IO) { music.playlist(playlistKey) }?.tracks.orEmpty()
+            if (tracks.isEmpty()) {
+                _state.update {
+                    it.copy(preparing = false, message = "This station has nothing to play")
+                }
+                return@launch
+            }
+            play(tracks, 0, asStation = false, endless = true)
+        }
+    }
+
+    /**
      * Ask the recommender what follows the track that is playing and append it. Called when the last
      * item of the queue starts, and again shortly before it ends, so a station never runs dry.
      */
@@ -278,9 +297,15 @@ class PlaybackConnection @Inject constructor(
      * results, the feed. With the station setting on, such a tap queues only the track you pressed,
      * followed by the tracks SoundCloud's Similar Sounds recommender puts after it, which is how the
      * official player decides what comes next. Playlists, mixes and the liked list always queue as
-     * themselves.
+     * themselves. [endless] keeps the given list but lets it grow, which is what an artist station
+     * ("Discover with Stations") is.
      */
-    fun play(tracks: List<Track>, startIndex: Int = 0, asStation: Boolean = false) {
+    fun play(
+        tracks: List<Track>,
+        startIndex: Int = 0,
+        asStation: Boolean = false,
+        endless: Boolean = false,
+    ) {
         if (tracks.isEmpty()) return
         val c = controller
         if (c == null) {
@@ -338,7 +363,7 @@ class PlaybackConnection @Inject constructor(
                     index = newIndex,
                     message = null,
                     // A station follows the recommender; a collection only does so when asked to.
-                    autoExtend = station || settings.continueAfterQueue.value,
+                    autoExtend = station || endless || settings.continueAfterQueue.value,
                 )
             }
             if (newIndex == queue.lastIndex) extendQueue()

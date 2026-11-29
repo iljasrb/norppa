@@ -83,7 +83,13 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
                     )
                     shelf.playlists.isNotEmpty() -> PlaylistShelf(
                         playlists = shelf.playlists,
-                        onOpen = actions.openPlaylist,
+                        // "Discover with Stations" cards are stations in the official app: tapping
+                        // one starts an endless mix, it does not open a fixed track list.
+                        onOpen = if (shelf.key.startsWith(URN_ARTIST_STATIONS)) {
+                            { key -> actions.openStation(key) }
+                        } else {
+                            actions.openPlaylist
+                        },
                     )
                     else -> ArtistShelf(
                         artists = shelf.artists,
@@ -101,3 +107,5 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
         }
     }
 }
+
+private const val URN_ARTIST_STATIONS = "soundcloud:selections:artist-stations"
