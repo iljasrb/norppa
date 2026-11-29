@@ -358,6 +358,9 @@ private fun ShelfCard(
     }
 }
 
+/** "1 track", "12 tracks". */
+fun trackCountLabel(count: Int): String = if (count == 1) "1 track" else "$count tracks"
+
 @Composable
 fun PlaylistRow(playlist: Playlist, onClick: () -> Unit) {
     Row(
@@ -374,7 +377,7 @@ fun PlaylistRow(playlist: Playlist, onClick: () -> Unit) {
             Text(playlist.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 buildString {
-                    append(playlist.track_count).append(" tracks")
+                    append(trackCountLabel(playlist.track_count))
                     playlist.user?.username?.let { append("  ·  ").append(it) }
                 },
                 style = MaterialTheme.typography.bodySmall,

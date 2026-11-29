@@ -59,9 +59,6 @@ interface NorppaDb {
     @Query("SELECT id FROM track_cache WHERE liked = 1")
     fun likedIds(): Flow<List<Long>>
 
-    @Query("SELECT id FROM track_cache WHERE liked = 1")
-    suspend fun likedIdsOnce(): List<Long>
-
     @Query("UPDATE track_cache SET liked = :liked, likedAt = :at WHERE id = :id")
     suspend fun setLiked(id: Long, liked: Boolean, at: Long)
 

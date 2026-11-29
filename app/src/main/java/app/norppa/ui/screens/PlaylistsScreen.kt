@@ -3,23 +3,39 @@ package app.norppa.ui.screens
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -35,12 +51,17 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class PlaylistsUiState(
     val loading: Boolean = true,
     val playlists: List<Playlist> = emptyList(),
+    val creating: Boolean = false,
+    val createFailed: Boolean = false,
+    /** Set once a playlist exists, so the screen can open it. */
+    val created: Playlist? = null,
 )
 
 @HiltViewModel
@@ -58,9 +79,24 @@ class PlaylistsViewModel @Inject constructor(
     fun load() {
         viewModelScope.launch {
             val playlists = runCatching { library.myPlaylists() }.getOrDefault(emptyList())
-            _state.value = PlaylistsUiState(loading = false, playlists = playlists)
+            _state.update { it.copy(loading = false, playlists = playlists) }
         }
     }
+
+    fun create(title: String, isPrivate: Boolean) {
+        if (title.isBlank() || _state.value.creating) return
+        _state.update { it.copy(creating = true, createFailed = false) }
+        viewModelScope.launch {
+            val created = library.createPlaylist(title, emptyList(), isPrivate)
+            _state.update {
+                it.copy(creating = false, createFailed = created == null, created = created)
+            }
+        }
+    }
+
+    fun consumeCreated() = _state.update { it.copy(created = null) }
+
+    fun dismissFailure() = _state.update { it.copy(createFailed = false) }
 }
 
 @Composable
@@ -71,6 +107,51 @@ fun PlaylistsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val actions = LocalAppActions.current
     val bottom = LocalBottomInset.current
+    var creating by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf(false) }
+
+    // Returning from a playlist must not show the list as it was before that playlist was edited
+    // or deleted, so reload whenever this screen is resumed.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.load()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(state.created) {
+        val created = state.created ?: return@LaunchedEffect
+        viewModel.consumeCreated()
+        viewModel.load()
+        actions.openPlaylist(created.routeKey)
+    }
+    LaunchedEffect(state.createFailed) {
+        if (state.createFailed) {
+            failure = true
+            viewModel.dismissFailure()
+        }
+    }
+
+    if (creating) {
+        NewPlaylistDialog(
+            busy = state.creating,
+            onDismiss = { creating = false },
+            onCreate = { title, isPrivate ->
+                creating = false
+                viewModel.create(title, isPrivate)
+            },
+        )
+    }
+    if (failure) {
+        AlertDialog(
+            onDismissRequest = { failure = false },
+            title = { Text("Could not create the playlist") },
+            text = { Text("SoundCloud refused the request. Try again in a moment.") },
+            confirmButton = { TextButton(onClick = { failure = false }) { Text("OK") } },
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -99,6 +180,17 @@ fun PlaylistsScreen(
             }
         }
 
+        item {
+            FilledTonalButton(
+                onClick = { creating = true },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("New playlist")
+            }
+        }
+
         when {
             state.loading && state.playlists.isEmpty() -> item { LoadingBox() }
             state.playlists.isEmpty() -> item { EmptyState("Playlists you create show up here") }
@@ -107,4 +199,43 @@ fun PlaylistsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun NewPlaylistDialog(
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onCreate: (String, Boolean) -> Unit,
+) {
+    var title by remember { mutableStateOf("") }
+    var isPrivate by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New playlist") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Name") },
+                    singleLine = true,
+                )
+                Row(
+                    Modifier.padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Switch(checked = isPrivate, onCheckedChange = { isPrivate = it })
+                    Spacer(Modifier.width(12.dp))
+                    Text("Private", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onCreate(title, isPrivate) },
+                enabled = title.isNotBlank() && !busy,
+            ) { Text(if (busy) "Creating…" else "Create") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

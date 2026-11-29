@@ -11,6 +11,7 @@ import app.norppa.data.model.Track
 import app.norppa.data.model.User
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.MusicRepository
+import app.norppa.data.remote.SessionStore
 import app.norppa.playback.DownloadRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,12 +28,19 @@ data class PlaylistUiState(
     val loading: Boolean = true,
     val playlist: Playlist? = null,
     val tracks: List<Track> = emptyList(),
+    val owned: Boolean = false,
+    val busy: Boolean = false,
+    val failed: Boolean = false,
+    /** The playlist no longer exists on the server; the screen should go back. */
+    val deleted: Boolean = false,
 )
 
 @HiltViewModel
 class PlaylistViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val music: MusicRepository,
+    private val library: LibraryRepository,
+    private val session: SessionStore,
 ) : ViewModel() {
 
     // Urns carry ':' and the nav route may hand them back percent-encoded.
@@ -45,8 +53,58 @@ class PlaylistViewModel @Inject constructor(
         viewModelScope.launch {
             val playlist = music.playlist(playlistKey)
             val tracks = playlist?.tracks.orEmpty()
-            _state.value = PlaylistUiState(loading = false, playlist = playlist, tracks = tracks)
+            _state.value = PlaylistUiState(
+                loading = false,
+                playlist = playlist,
+                tracks = tracks,
+                // Only your own playlists accept edits; system mixes and someone else's are read-only.
+                owned = playlist != null && playlist.user?.id == session.userId.value,
+            )
             music.cacheTracks(tracks)
+        }
+    }
+
+    fun rename(title: String) = write {
+        library.updatePlaylist(playlistId, title = title)
+            .also { ok -> if (ok) _state.update { it.copy(playlist = it.playlist?.copy(title = title.trim())) } }
+    }
+
+    fun setPrivate(isPrivate: Boolean) = write {
+        library.updatePlaylist(playlistId, isPrivate = isPrivate)
+            .also { ok ->
+                if (ok) {
+                    _state.update {
+                        it.copy(playlist = it.playlist?.copy(sharing = if (isPrivate) "private" else "public"))
+                    }
+                }
+            }
+    }
+
+    fun delete() = write {
+        library.deletePlaylist(playlistId)
+            .also { ok -> if (ok) _state.update { it.copy(deleted = true) } }
+    }
+
+    /** Optimistic: the row disappears at once and comes back if the write is refused. */
+    fun removeTrack(track: Track) = write {
+        val before = _state.value.tracks
+        _state.update { it.copy(tracks = before.filter { t -> t.id != track.id }) }
+        library.removeFromPlaylist(playlistId, track.id).also { ok ->
+            if (!ok) _state.update { it.copy(tracks = before) }
+        }
+    }
+
+    fun dismissFailure() = _state.update { it.copy(failed = false) }
+
+    private val playlistId: Long get() = _state.value.playlist?.id ?: 0L
+
+    /** Runs one edit, tracking the busy flag and reporting a refusal through [PlaylistUiState.failed]. */
+    private fun write(block: suspend () -> Boolean) {
+        if (_state.value.busy || playlistId == 0L) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            val ok = runCatching { block() }.getOrDefault(false)
+            _state.update { it.copy(busy = false, failed = it.failed || !ok) }
         }
     }
 }

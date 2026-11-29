@@ -106,7 +106,11 @@ data class Playlist(
     val created_at: String? = null,
     val release_date: String? = null,
     val genre: String? = null,
+    /** "public" or "private"; owned playlists only. */
+    val sharing: String? = null,
 ) {
+    val isPrivate: Boolean get() = sharing == "private"
+
     val artworkBig: String?
         get() = ArtworkUrls.at(artwork_url, 500)
 

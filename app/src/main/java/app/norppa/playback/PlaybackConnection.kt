@@ -701,6 +701,9 @@ class PlaybackConnection @Inject constructor(
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
+    /** Surfaces a one-off notice in the app's snackbar (library edits use it too). */
+    fun showMessage(text: String) = _state.update { it.copy(message = text) }
+
     fun release() {
         runCatching { controller?.release() }
         controller = null
