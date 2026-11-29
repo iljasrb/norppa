@@ -119,7 +119,7 @@ class LibraryRepository @Inject constructor(
             val response = if (follow) api.follow("soundcloud:users:$targetUserId")
             else api.unfollow("soundcloud:users:$targetUserId")
             response.isSuccessful || response.code() == 404
-        }.getOrDefault(false)
+        }.getOrDefault(false).also { ok -> if (ok) music.forgetFollowings() }
     }
 
     suspend fun likedTracks(): List<Track> = withContext(Dispatchers.IO) {

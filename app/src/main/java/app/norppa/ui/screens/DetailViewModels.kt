@@ -115,13 +115,14 @@ class FeedViewModel @Inject constructor(
     val state: StateFlow<FeedUiState> = _state.asStateFlow()
 
     init {
-        refresh()
+        refresh(force = false)
     }
 
-    fun refresh() {
+    /** [force] is the refresh button; opening the tab again reuses a recent answer. */
+    fun refresh(force: Boolean = true) {
         viewModelScope.launch {
-            _state.update { it.copy(loading = true) }
-            val tracks = runCatching { music.followingFeed() }.getOrDefault(emptyList())
+            _state.update { it.copy(loading = it.tracks.isEmpty()) }
+            val tracks = runCatching { music.followingFeed(force) }.getOrDefault(emptyList())
             _state.value = FeedUiState(loading = false, tracks = tracks, empty = tracks.isEmpty())
             runCatching { music.cacheTracks(tracks) }
         }
@@ -141,8 +142,12 @@ class CommentsViewModel @Inject constructor(
     private val _state = MutableStateFlow(CommentsUiState())
     val state: StateFlow<CommentsUiState> = _state.asStateFlow()
 
+    /** The track the current list belongs to; a track with no comments still must not re-ask. */
+    private var loadedFor = 0L
+
     fun load(trackId: Long) {
-        if (!_state.value.loading && _state.value.comments.isNotEmpty()) return
+        if (trackId == loadedFor) return
+        loadedFor = trackId
         viewModelScope.launch {
             val comments = music.comments(trackId)
             _state.value = CommentsUiState(loading = false, comments = comments)
