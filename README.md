@@ -6,7 +6,7 @@
 
 <p align="center">
   A small Material 3 SoundCloud client for Android. Feed, search, likes, playlists and offline
-  downloads.
+  downloads. This is seriously a fucking beta, you can get your precious account banned!
 </p>
 
 <p align="center">
