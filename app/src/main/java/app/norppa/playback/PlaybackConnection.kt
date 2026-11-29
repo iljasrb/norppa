@@ -134,8 +134,14 @@ class PlaybackConnection @Inject constructor(
         override fun onPlayerError(error: PlaybackException) {
             val index = controller?.currentMediaItemIndex ?: return
             val track = queue.getOrNull(index) ?: return
-            val http = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-            android.util.Log.w("NorppaPlayback", "${track.id} failed (${http ?: error.errorCodeName})")
+            val dataError = error.cause as? HttpDataSource.HttpDataSourceException
+            val http = (dataError as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+            // The URI says whether the manifest or a segment was refused, and with which signature.
+            android.util.Log.w(
+                "NorppaPlayback",
+                "${track.id} failed (${http ?: error.errorCodeName}) " +
+                    (dataError?.dataSpec?.uri?.toString() ?: ""),
+            )
             if (http != null && http in RETRYABLE_HTTP && retried.add(track.id)) {
                 // A signed URL that has gone stale answers 401/403/404/410. Ask for a new one once.
                 refreshItem(track, index)
@@ -427,8 +433,7 @@ class PlaybackConnection @Inject constructor(
 
     private fun refreshItem(track: Track, index: Int) {
         mainScope.launch {
-            music.forgetStream(track.id)
-            val stream = music.resolveStream(track)
+            val stream = music.refreshStream(track)
             val c = controller ?: return@launch
             if (stream == null) {
                 _state.update { it.copy(message = "“${track.title}” did not play — skipped") }
