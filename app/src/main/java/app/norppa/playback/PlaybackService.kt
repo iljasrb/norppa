@@ -4,6 +4,8 @@ import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -17,6 +19,7 @@ import javax.inject.Inject
 class PlaybackService : MediaSessionService() {
 
     @Inject lateinit var mediaSourceFactory: MediaSource.Factory
+    @Inject lateinit var commands: QueueCommands
 
     private var mediaSession: MediaSession? = null
 
@@ -45,7 +48,7 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        mediaSession = MediaSession.Builder(this, player)
+        mediaSession = MediaSession.Builder(this, QueuePlayer(player, commands))
             .setSessionActivity(sessionActivity)
             .build()
 
@@ -68,5 +71,39 @@ class PlaybackService : MediaSessionService() {
         }
         mediaSession = null
         super.onDestroy()
+    }
+}
+
+/**
+ * Answers the notification's and a headset's next/previous from the app's queue instead of from the
+ * player's playlist. The player only holds the track that is playing (and the next one once it is
+ * nearly over), so its own "next" would be a dead button most of the time.
+ */
+private class QueuePlayer(
+    player: Player,
+    private val commands: QueueCommands,
+) : ForwardingPlayer(player) {
+
+    override fun seekToNext() = commands.next()
+
+    override fun seekToNextMediaItem() = commands.next()
+
+    override fun seekToPrevious() = commands.previous()
+
+    override fun seekToPreviousMediaItem() = commands.previous()
+
+    override fun hasNextMediaItem(): Boolean = commands.canNext()
+
+    override fun hasPreviousMediaItem(): Boolean = commands.canPrevious()
+
+    override fun getAvailableCommands(): Player.Commands {
+        val builder = super.getAvailableCommands().buildUpon()
+        if (commands.canNext()) {
+            builder.addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+        }
+        if (commands.canPrevious()) {
+            builder.addAll(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+        }
+        return builder.build()
     }
 }
