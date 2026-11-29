@@ -7,6 +7,14 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+// CI passes these from the tag: `-PnorppaVersionName=0.0.1 -PnorppaVersionCode=1`.
+val appVersionName = (findProperty("norppaVersionName") as String?) ?: "1.0"
+val appVersionCode = (findProperty("norppaVersionCode") as String?)?.toInt() ?: 1
+
+// The release keystore only exists in CI (or on the maintainer's machine); without it the release
+// build stays unsigned instead of silently picking up the debug key.
+val releaseStore = System.getenv("NORPPA_KEYSTORE")
+
 android {
     namespace = "app.norppa"
     compileSdk = 36
@@ -15,8 +23,19 @@ android {
         applicationId = "app.norppa"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
+    }
+
+    signingConfigs {
+        if (releaseStore != null) {
+            create("release") {
+                storeFile = file(releaseStore)
+                storePassword = System.getenv("NORPPA_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("NORPPA_KEY_ALIAS")
+                keyPassword = System.getenv("NORPPA_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -24,6 +43,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
         }
         debug {
             applicationIdSuffix = ".debug"
