@@ -357,38 +357,48 @@ class PlaybackConnection @Inject constructor(
                 return@launch
             }
             val tapped = seed
-            if (tapped != null && resolved.first().first.id != tapped.id) {
-                // The tapped track was dropped (DRM-only, deleted, or 404 on every transcoding).
-                // Refuse rather than quietly starting a different song from the queue.
-                _state.update {
-                    it.copy(
-                        preparing = false,
-                        message = if (tapped.isDrm) {
-                            "“${tapped.title}” is DRM-protected on SoundCloud — it can't be streamed"
-                        } else {
-                            "“${tapped.title}” has no playable stream"
-                        },
-                    )
-                }
-                return@launch
+            val startedAt = if (tapped != null) {
+                resolved.indexOfFirst { it.first.id == tapped.id }
+            } else {
+                0
+            }
+            // SoundCloud's feed is full of tracks that only exist as Widevine or Go+ streams. Playing
+            // nothing and showing an error made the app feel broken; say why, then play the next
+            // track that does work — named, so it is never a silent substitution.
+            val notice = if (tapped != null && startedAt < 0) {
+                unavailableNotice(tapped, resolved.first().first.title)
+            } else {
+                null
             }
             pendingTail = source.drop(startIndex + window.size)
             queue = resolved.map { it.first }
-            c.setMediaItems(resolved.map { (track, stream) -> track.toMediaItem(stream) }, 0, 0L)
+            c.setMediaItems(resolved.map { (track, stream) -> track.toMediaItem(stream) }, startedAt.coerceAtLeast(0), 0L)
             c.prepare()
             c.play()
             _state.update {
                 it.copy(
                     preparing = false,
                     queue = queue,
-                    index = 0,
-                    message = null,
+                    index = startedAt.coerceAtLeast(0),
+                    message = notice,
                     // A station follows the recommender; a collection only does so when asked to.
                     autoExtend = station || endless || settings.continueAfterQueue.value,
                 )
             }
             if (queue.size == 1) extendQueue()
         }
+    }
+
+    /** Why the track you tapped did not start, in words a listener can act on. */
+    private fun unavailableNotice(tapped: Track, next: String): String = when {
+        music.rateLimitedForMs() > 0 ->
+            "SoundCloud is rate-limiting playback — playing another track first"
+        tapped.isGoPlusLocked ->
+            "“${tapped.title}” is Go+ only — playing “$next”"
+        tapped.isDrm ->
+            "“${tapped.title}” is DRM-protected — playing “$next”"
+        else ->
+            "“${tapped.title}” has no stream — playing “$next”"
     }
 
     /**

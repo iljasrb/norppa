@@ -258,7 +258,10 @@ class MusicRepository @Inject constructor(
      * tracks only have HLS at all.
      */
     suspend fun resolveStream(track: Track): PlayableStream? = withContext(Dispatchers.IO) {
-        if (track.isDrm) return@withContext null
+        if (track.isDrm) {
+            android.util.Log.d("NorppaStream", "drm-skip ${track.id}")
+            return@withContext null
+        }
         val now = System.currentTimeMillis()
         streams[track.id]?.let { cached ->
             if (cached.expiresAt > now) {
@@ -274,7 +277,10 @@ class MusicRepository @Inject constructor(
             _usage.update { it.copy(cacheHits = it.cacheHits + 1) }
             return@withContext stream
         }
-        if (rateLimitedForMs() > 0) return@withContext null
+        if (rateLimitedForMs() > 0) {
+            android.util.Log.d("NorppaStream", "blocked ${track.id} for ${rateLimitedForMs()} ms")
+            return@withContext null
+        }
         // Two callers can want the same track at the same moment (the queue window and the
         // recommender). One fetch, both waiting on it.
         val mine = scope.async(start = CoroutineStart.LAZY) { fetchStream(track) }
@@ -316,6 +322,7 @@ class MusicRepository @Inject constructor(
             }
             score(candidate.preset.orEmpty(), +1)
         }
+        android.util.Log.w("NorppaStream", "no playable candidate for ${track.id}")
         return null
     }
 

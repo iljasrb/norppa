@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
@@ -76,6 +78,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -555,17 +558,38 @@ fun PlayerScreen(
 
 @Composable
 private fun StreamDetailsSheet(audio: AudioStats?, track: Track) {
+    // The one place a title is never cut off, and where everything api-v2 handed us is written out.
     Column(
         Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = Dimens.screenPadding)
             .padding(bottom = 32.dp),
     ) {
         Text(
             "Stream details",
             style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(vertical = 8.dp),
+            modifier = Modifier.padding(top = 8.dp),
         )
+        Text(
+            track.title,
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        val subtitle = listOfNotNull(
+            track.artist.takeIf { it.isNotBlank() },
+            track.publisher_metadata?.album_title?.takeIf { it.isNotBlank() },
+        ).joinToString("  ·  ")
+        if (subtitle.isNotEmpty()) {
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+
+        DetailSection("Stream")
         StreamDetailRow("Codec", audio?.codec ?: "—")
         StreamDetailRow("Sample rate", audio?.sampleRateHz?.let { "$it Hz" } ?: "—")
         StreamDetailRow(
@@ -580,7 +604,6 @@ private fun StreamDetailsSheet(audio: AudioStats?, track: Track) {
         )
         StreamDetailRow("Bitrate", audio?.bitrateKbps?.let { "$it kbps" } ?: "—")
         StreamDetailRow("Delivery", audio?.protocol ?: "—")
-        StreamDetailRow("Track id", track.id.toString())
         if (audio == null) {
             Text(
                 "Waiting for the decoder to report the stream.",
@@ -589,8 +612,52 @@ private fun StreamDetailsSheet(audio: AudioStats?, track: Track) {
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
+
+        DetailSection("Track")
+        StreamDetailRow("Album", track.publisher_metadata?.album_title ?: "—")
+        StreamDetailRow("Label", track.label_name ?: "—")
+        StreamDetailRow("Genre", track.genre?.takeIf { it.isNotBlank() } ?: "—")
+        StreamDetailRow("Released", dateOf(track.release_date) ?: "—")
+        StreamDetailRow("Uploaded", dateOf(track.created_at) ?: "—")
+        StreamDetailRow("Duration", durationOf(track))
+        track.playback_count?.let { StreamDetailRow("Plays", grouped(it)) }
+        track.likes_count?.let { StreamDetailRow("Likes", grouped(it)) }
+        track.comment_count?.let { StreamDetailRow("Comments", grouped(it)) }
+        StreamDetailRow("Policy", track.policy ?: "—")
+        StreamDetailRow(
+            "Playable",
+            when {
+                track.isGoPlusLocked -> "Go+ only"
+                track.isDrm -> "DRM-locked"
+                !track.streamable -> "No"
+                else -> "Yes"
+            },
+        )
+        StreamDetailRow("ISRC", track.isrc ?: track.publisher_metadata?.isrc ?: "—")
+        StreamDetailRow("Permalink", track.permalink_url ?: "—")
+        StreamDetailRow("Track id", track.id.toString())
     }
 }
+
+@Composable
+private fun DetailSection(title: String) {
+    Text(
+        title,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 16.dp, bottom = 2.dp),
+    )
+}
+
+/** `2024-05-31T09:12:47Z` → `2024-05-31`. */
+private fun dateOf(timestamp: String?): String? =
+    timestamp?.substringBefore('T')?.takeIf { it.length >= 10 } ?: timestamp
+
+private fun durationOf(track: Track): String =
+    formatDuration(track.full_duration ?: track.duration).ifEmpty { "—" }
+
+/** Exact digits: "21,267", not "21.3K" — this panel is meant to be read, not skimmed. */
+private fun grouped(value: Long): String = "%,d".format(value)
 
 @Composable
 private fun StreamDetailRow(label: String, value: String) {
@@ -603,11 +670,13 @@ private fun StreamDetailRow(label: String, value: String) {
             label,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(0.42f),
         )
         Text(
             value,
             style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(0.58f),
         )
     }
 }
