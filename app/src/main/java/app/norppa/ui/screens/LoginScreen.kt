@@ -2,6 +2,7 @@ package app.norppa.ui.screens
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -385,6 +387,19 @@ private fun SoundCloudLoginWeb(
                 }
             }
         }
+        // Google sometimes still refuses an in-app browser; say what to do instead of leaving the
+        // user staring at "This browser or app may not be secure".
+        Text(
+            "Google can refuse sign-in inside apps — your SoundCloud email and password always works.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        )
         IconButton(
             onClick = {
                 CookieManager.getInstance().flush()
@@ -412,9 +427,24 @@ private fun buildLoginWebView(
     settings.javaScriptCanOpenWindowsAutomatically = true
     settings.setSupportMultipleWindows(true)
     settings.mediaPlaybackRequiresUserGesture = false
-    settings.userAgentString = settings.userAgentString?.replace("; wv)", ")")
+    // Google refuses its OAuth flow in an embedded browser. The system UA gives that away twice
+    // (`; wv` and `Version/4.0`), so present a plain Chrome-for-Android UA instead — SoundCloud's
+    // own sign-in form does not care either way.
+    settings.userAgentString = chromeLikeUserAgent(context)
     CookieManager.getInstance().setAcceptCookie(true)
     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
     webViewClient = client
     webChromeClient = chrome
+}
+
+/**
+ * `Mozilla/5.0 (Linux; Android 16; CPH2747) AppleWebKit/537.36 (KHTML, like Gecko)
+ * Chrome/<webview major>.0.0.0 Mobile Safari/537.36` — what Chrome for Android sends.
+ */
+private fun chromeLikeUserAgent(context: Context): String {
+    val major = runCatching {
+        WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.')
+    }.getOrNull() ?: "131"
+    return "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; ${Build.MODEL}) " +
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Mobile Safari/537.36"
 }
