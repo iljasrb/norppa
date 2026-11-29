@@ -208,6 +208,8 @@ data class Collection<T>(
 @Serializable
 data class StreamUrlResponse(
     val url: String = "",
+    /** Only sent for DRM content: the ticket the Widevine licence server wants in `license_token`. */
+    val licenseAuthToken: String? = null,
 )
 
 /** /stream (the "for you" feed) mixes track objects with wrapped items, so it is decoded by hand. */

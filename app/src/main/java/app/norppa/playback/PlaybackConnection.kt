@@ -232,7 +232,7 @@ class PlaybackConnection @Inject constructor(
             }
             if (batch.isEmpty()) break
             batch.forEach { track ->
-                if (track.id != seedId && !track.isDrm && seen.add(track.id)) out += track
+                if (track.id != seedId && !track.isGoPlusLocked && seen.add(track.id)) out += track
             }
             offset += batch.size
             pages++
@@ -339,18 +339,23 @@ class PlaybackConnection @Inject constructor(
             } else {
                 tracks
             }
+            // A station is a fresh list that already starts at the tapped track, so its offset is 0;
+            // a collection keeps the offset it was tapped at.
+            val from = if (station) 0 else startIndex
             // Resolve only the window that is about to play; the rest of [source] follows through
             // [pendingTail] as the queue advances.
-            val window = source.drop(startIndex).take(WINDOW)
+            val window = source.drop(from).take(WINDOW)
             val resolved = resolvePlayable(window)
             if (resolved.isEmpty()) {
                 _state.update {
                     it.copy(
                         preparing = false,
-                        message = if (music.rateLimitedForMs() > 0) {
-                            "SoundCloud is rate-limiting playback — try again in a minute"
-                        } else {
-                            "Couldn't find a playable stream"
+                        message = when {
+                            music.rateLimitedForMs() > 0 ->
+                                "SoundCloud is rate-limiting playback — try again in a minute"
+                            window.all { it.isGoPlusLocked } ->
+                                "Go+ only — SoundCloud does not stream these without a subscription"
+                            else -> "Couldn't find a playable stream"
                         },
                     )
                 }
@@ -370,7 +375,7 @@ class PlaybackConnection @Inject constructor(
             } else {
                 null
             }
-            pendingTail = source.drop(startIndex + window.size)
+            pendingTail = source.drop(from + window.size)
             queue = resolved.map { it.first }
             c.setMediaItems(resolved.map { (track, stream) -> track.toMediaItem(stream) }, startedAt.coerceAtLeast(0), 0L)
             c.prepare()
@@ -396,7 +401,7 @@ class PlaybackConnection @Inject constructor(
         tapped.isGoPlusLocked ->
             "“${tapped.title}” is Go+ only — playing “$next”"
         tapped.isDrm ->
-            "“${tapped.title}” is DRM-protected — playing “$next”"
+            "“${tapped.title}” was refused a licence — playing “$next”"
         else ->
             "“${tapped.title}” has no stream — playing “$next”"
     }
@@ -467,6 +472,18 @@ fun Track.toMediaItem(stream: PlayableStream): MediaItem = MediaItem.Builder()
     .setMediaId(id.toString())
     .setUri(stream.url)
     .setMimeType(if (stream.hls) MimeTypes.APPLICATION_M3U8 else MimeTypes.AUDIO_MPEG)
+    // Licensed tracks arrive CENC-encrypted; ExoPlayer's Widevine session fetches the licence from
+    // SoundCloud's own licence host (the ticket we resolved is the credential, no key ever leaves
+    // the device's CDM).
+    .apply {
+        stream.licenseUri?.let { licence ->
+            setDrmConfiguration(
+                MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
+                    .setLicenseUri(licence)
+                    .build()
+            )
+        }
+    }
     .setMediaMetadata(
         MediaMetadata.Builder()
             .setTitle(title)

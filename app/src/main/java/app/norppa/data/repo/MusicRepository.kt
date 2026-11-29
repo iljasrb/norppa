@@ -33,7 +33,17 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
-data class PlayableStream(val url: String, val hls: Boolean)
+/**
+ * A URL ExoPlayer can open, plus the Widevine ticket when the track is DRM-protected: SoundCloud
+ * ships the licence as a token rather than a URL, so [licenseUri] is stitched together here.
+ */
+data class PlayableStream(
+    val url: String,
+    val hls: Boolean,
+    val licenseUri: String? = null,
+) {
+    val isDrm: Boolean get() = licenseUri != null
+}
 
 /** What SoundCloud says is left of the stream quota, read from the headers of the last stream call. */
 data class StreamQuota(val limit: Int, val remaining: Int, val resetEpochSeconds: Long)
@@ -255,27 +265,30 @@ class MusicRepository @Inject constructor(
     /**
      * Two-step resolve: pick a transcoding off the track, exchange it for a signed CDN URL.
      * Progressive mp3 is preferred (single file, no manifest), HLS is the fallback — and today many
-     * tracks only have HLS at all.
+     * tracks only have HLS at all. Licensed (major-label) tracks are CENC-encrypted; for those the
+     * same call also hands back the Widevine licence ticket.
      */
     suspend fun resolveStream(track: Track): PlayableStream? = withContext(Dispatchers.IO) {
-        if (track.isDrm) {
-            android.util.Log.d("NorppaStream", "drm-skip ${track.id}")
-            return@withContext null
-        }
+        // Checked before the caches too: a 30 s snippet cached from an earlier build must not be
+        // served for a track the account is not entitled to.
+        if (track.isGoPlusLocked) return@withContext null
         val now = System.currentTimeMillis()
-        streams[track.id]?.let { cached ->
-            if (cached.expiresAt > now) {
-                _usage.update { it.copy(cacheHits = it.cacheHits + 1) }
-                return@withContext cached.stream
+        // A licence ticket is single-use-ish, so DRM streams are never cached: re-resolve every time.
+        if (!track.isDrm) {
+            streams[track.id]?.let { cached ->
+                if (cached.expiresAt > now) {
+                    _usage.update { it.copy(cacheHits = it.cacheHits + 1) }
+                    return@withContext cached.stream
+                }
+                streams.remove(track.id)
             }
-            streams.remove(track.id)
-        }
-        // The database copy is what makes a restart free: the URL is signed, not tied to the process.
-        db.stream(track.id)?.takeIf { it.expiresAt > now }?.let { cached ->
-            val stream = PlayableStream(cached.url, cached.hls)
-            streams[track.id] = CachedStream(stream, cached.expiresAt)
-            _usage.update { it.copy(cacheHits = it.cacheHits + 1) }
-            return@withContext stream
+            // The database copy is what makes a restart free: the URL is signed, not tied to the process.
+            db.stream(track.id)?.takeIf { it.expiresAt > now }?.let { cached ->
+                val stream = PlayableStream(cached.url, cached.hls)
+                streams[track.id] = CachedStream(stream, cached.expiresAt)
+                _usage.update { it.copy(cacheHits = it.cacheHits + 1) }
+                return@withContext stream
+            }
         }
         if (rateLimitedForMs() > 0) {
             android.util.Log.d("NorppaStream", "blocked ${track.id} for ${rateLimitedForMs()} ms")
@@ -294,7 +307,18 @@ class MusicRepository @Inject constructor(
 
     private suspend fun fetchStream(track: Track): PlayableStream? {
         val candidates = track.media?.transcodings.orEmpty()
-            .filter { it.format.protocol == "progressive" || it.format.protocol == "hls" }
+            // Go+ is decided by the server, not by us: a non-entitled account is only ever offered a
+            // "snipped" ~30 s rendition, so those are dropped here rather than played as a taster.
+            .filter { candidate -> candidate.snipped != true && !candidate.url.contains("/preview/") }
+            .filter { candidate ->
+                when (candidate.format.protocol) {
+                    "progressive", "hls" -> true
+                    // Widevine. The FairPlay (cbc) and the PlayReady-looking mpegurl variants either
+                    // need another CDM or 404 on this endpoint, so only CTR + fMP4 is usable.
+                    "ctr-encrypted-hls" -> candidate.format.mimeType?.startsWith("audio/mp4") == true
+                    else -> false
+                }
+            }
             .sortedWith(
                 compareBy(
                     // Whatever failed before goes last; whatever played goes first.
@@ -316,8 +340,16 @@ class MusicRepository @Inject constructor(
             val url = response.body()?.url
             if (!url.isNullOrBlank()) {
                 score(candidate.preset.orEmpty(), -1)
-                val stream = PlayableStream(url, hls = candidate.format.protocol == "hls")
-                rememberStream(track.id, stream)
+                val encrypted = candidate.format.protocol == "ctr-encrypted-hls"
+                val ticket = response.body()?.licenseAuthToken
+                val stream = PlayableStream(
+                    url = url,
+                    hls = candidate.format.protocol != "progressive",
+                    licenseUri = ticket?.let { "$LICENSE_HOST/playback/widevine?license_token=$it" }
+                        .takeIf { encrypted },
+                )
+                // Encrypted streams carry a one-shot ticket, so they skip the caches.
+                if (!stream.isDrm) rememberStream(track.id, stream)
                 return stream
             }
             score(candidate.preset.orEmpty(), +1)
@@ -406,4 +438,9 @@ class MusicRepository @Inject constructor(
     }
 
     suspend fun firstFollowingArtist(): User? = followings().firstOrNull()
+
+    private companion object {
+        /** Where the web player sends its Widevine challenges; the ticket goes on the query string. */
+        const val LICENSE_HOST = "https://license.media-streaming.soundcloud.cloud"
+    }
 }
