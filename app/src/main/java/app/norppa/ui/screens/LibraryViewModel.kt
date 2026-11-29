@@ -16,6 +16,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+/** Orders offered by the filter icon on the liked-tracks shelf. */
+enum class LikedSort(val label: String) {
+    NEWEST("Newest first"),
+    OLDEST("Oldest first"),
+    TITLE("Title A–Z"),
+    ARTIST("Artist A–Z"),
+}
+
 data class LibraryUiState(
     val loading: Boolean = true,
     val liked: List<Track> = emptyList(),
@@ -24,6 +32,7 @@ data class LibraryUiState(
     val avatarUrl: String? = null,
     val userId: Long? = null,
     val signedIn: Boolean = false,
+    val sort: LikedSort = LikedSort.NEWEST,
 )
 
 @HiltViewModel
@@ -40,6 +49,9 @@ class LibraryViewModel @Inject constructor(
             avatarUrl = session.avatarUrl,
             userId = session.userId.value,
             signedIn = session.accessToken != null,
+            sort = session.likedSort
+                ?.let { name -> LikedSort.entries.firstOrNull { it.name == name } }
+                ?: LikedSort.NEWEST,
         )
     )
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
@@ -54,7 +66,7 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch {
             db.likedTracks().collect { entities ->
                 val tracks = entities.mapNotNull { music.decodeCached(it) }
-                _state.update { it.copy(liked = tracks) }
+                _state.update { it.copy(liked = ordered(tracks, it.sort)) }
             }
         }
         refresh()
@@ -80,6 +92,19 @@ class LibraryViewModel @Inject constructor(
                 _state.update { it.copy(loading = false) }
             }
         }
+    }
+
+    fun setSort(sort: LikedSort) {
+        session.likedSort = sort.name
+        _state.update { it.copy(sort = sort, liked = ordered(it.liked, sort)) }
+    }
+
+    private fun ordered(tracks: List<Track>, sort: LikedSort): List<Track> = when (sort) {
+        // Room already hands these over newest-like-first.
+        LikedSort.NEWEST -> tracks
+        LikedSort.OLDEST -> tracks.asReversed()
+        LikedSort.TITLE -> tracks.sortedBy { it.title.lowercase() }
+        LikedSort.ARTIST -> tracks.sortedBy { it.artist.lowercase() }
     }
 
     fun onLike(track: Track) {

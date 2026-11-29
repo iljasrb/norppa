@@ -51,6 +51,14 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context) {
         get() = prefs.getString(KEY_AVATAR, null)
         set(value) = prefs.edit().putString(KEY_AVATAR, value).apply()
 
+    /**
+     * Order of the liked-tracks shelf. Lives here because this is the app's only preferences file;
+     * everything else in it happens to be session state.
+     */
+    var likedSort: String?
+        get() = prefs.getString(KEY_LIKED_SORT, null)
+        set(value) = prefs.edit().putString(KEY_LIKED_SORT, value).apply()
+
     fun setUserId(id: Long?) {
         prefs.edit().putLong(KEY_USER_ID, id ?: 0L).apply()
         _userId.value = id
@@ -79,5 +87,6 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context) {
         const val KEY_USERNAME = "username"
         const val KEY_AVATAR = "avatar_url"
         const val KEY_GUEST = "guest"
+        const val KEY_LIKED_SORT = "liked_sort"
     }
 }

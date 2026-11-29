@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.OffsetDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -62,9 +63,22 @@ class LibraryRepository @Inject constructor(
         }
         val ids = remote.mapNotNull { it.track?.id }.toSet()
         music.cacheTracks(remote.mapNotNull { it.track })
+        // Like order is the order you liked things, so take the timestamp the server keeps for each
+        // like instead of stamping the whole list with "now" (which flattened the order into
+        // insertion order and read as oldest-first).
+        val known = db.likedStamps().associate { it.id to it.likedAt }
         val now = System.currentTimeMillis()
-        ids.forEach { db.setLiked(it, true, now) }
+        remote.forEach { item ->
+            val trackId = item.track?.id ?: return@forEach
+            val at = likeTime(item.created_at) ?: known[trackId] ?: now
+            db.setLiked(trackId, true, at)
+        }
         db.likedIdsOnce().filter { it !in ids }.forEach { db.setLiked(it, false, 0L) }
+    }
+
+    /** `"2024-05-31T09:12:47Z"` → epoch millis. */
+    private fun likeTime(createdAt: String?): Long? = createdAt?.let {
+        runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull()
     }
 
     /**
