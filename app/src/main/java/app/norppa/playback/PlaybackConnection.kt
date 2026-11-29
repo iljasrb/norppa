@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.Tracks
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -35,6 +37,15 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** What the decoder is actually being fed, for the player's "stream details" sheet. */
+data class AudioStats(
+    val codec: String? = null,
+    val sampleRateHz: Int? = null,
+    val channels: Int? = null,
+    val bitrateKbps: Int? = null,
+    val protocol: String? = null,
+)
+
 data class PlaybackUiState(
     val connected: Boolean = false,
     val isPlaying: Boolean = false,
@@ -47,6 +58,7 @@ data class PlaybackUiState(
     val shuffle: Boolean = false,
     val repeatAll: Boolean = false,
     val message: String? = null,
+    val audio: AudioStats? = null,
 ) {
     val current: Track? get() = queue.getOrNull(index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
 }
@@ -87,7 +99,12 @@ class PlaybackConnection @Inject constructor(
             }
         }
 
+        override fun onTracksChanged(tracks: Tracks) {
+            _state.update { it.copy(audio = readAudioStats(controller)) }
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            _state.update { it.copy(audio = null) }
             sync()
             mediaItem?.mediaId?.toLongOrNull()?.let { id ->
                 queue.firstOrNull { it.id == id }?.let { track ->
@@ -135,6 +152,32 @@ class PlaybackConnection @Inject constructor(
                 }
             }
         }
+    }
+
+    /**
+     * ExoPlayer reports the format it settled on for the selected audio track: the codec the stream
+     * actually carries, its sample rate, channel count and the bitrate from the HLS manifest.
+     */
+    private fun readAudioStats(player: Player?): AudioStats? {
+        player ?: return null
+        val group = player.currentTracks.groups
+            .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?: player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
+            ?: return null
+        val format = (0 until group.length).firstNotNullOfOrNull { group.getTrackFormat(it) }
+            ?: return null
+        val uri = player.currentMediaItem?.localConfiguration?.uri?.toString()
+        return AudioStats(
+            codec = format.codecs ?: format.sampleMimeType,
+            sampleRateHz = format.sampleRate.takeIf { it > 0 },
+            channels = format.channelCount.takeIf { it > 0 },
+            bitrateKbps = format.bitrate.takeIf { it > 0 }?.div(1000),
+            protocol = when {
+                uri == null -> null
+                uri.contains(".m3u8", ignoreCase = true) -> "HLS"
+                else -> "Progressive"
+            },
+        )
     }
 
     private fun sync() {

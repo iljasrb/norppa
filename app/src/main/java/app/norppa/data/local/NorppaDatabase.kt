@@ -23,6 +23,9 @@ data class TrackEntity(
     val playedAt: Long = 0L,
 )
 
+/** Just the like timestamp of a cached track, for keeping order stable across syncs. */
+data class LikedStamp(val id: Long, val likedAt: Long)
+
 @Entity(tableName = "playlist_cache")
 data class PlaylistEntity(
     @PrimaryKey val id: Long,
@@ -47,6 +50,9 @@ interface NorppaDb {
 
     @Query("SELECT * FROM track_cache WHERE liked = 1 ORDER BY likedAt DESC")
     suspend fun likedTracksOnce(): List<TrackEntity>
+
+    @Query("SELECT id, likedAt FROM track_cache WHERE liked = 1")
+    suspend fun likedStamps(): List<LikedStamp>
 
     @Query("SELECT id FROM track_cache WHERE liked = 1")
     fun likedIds(): Flow<List<Long>>

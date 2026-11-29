@@ -1,7 +1,11 @@
 package app.norppa.ui.screens
 
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,13 +22,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Comment
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -32,6 +39,8 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -49,15 +58,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.norppa.data.model.Track
+import app.norppa.playback.AudioStats
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.Artwork
@@ -66,6 +89,7 @@ import app.norppa.ui.components.LikeButton
 import app.norppa.ui.components.LoadingBox
 import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.TrackRow
+import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.theme.Dimens
 
@@ -85,6 +109,7 @@ fun PlayerScreen(
     val track = state.current
 
     var showComments by remember { mutableStateOf(false) }
+    var showDetails by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
     // A seek is asynchronous; until the player reports a position near the target, show the target
@@ -96,6 +121,13 @@ fun PlayerScreen(
         }
     }
     val commentsState by commentsViewModel.state.collectAsStateWithLifecycle()
+
+    if (showDetails && track != null) {
+        val detailsState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showDetails = false }, sheetState = detailsState) {
+            StreamDetailsSheet(state.audio, track)
+        }
+    }
 
     if (showComments && track != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -124,7 +156,68 @@ fun PlayerScreen(
         (shownPositionMs.toFloat() / duration).coerceIn(0f, 1f)
     } else 0f
 
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val screenHeightPx = with(LocalDensity.current) {
+        LocalConfiguration.current.screenHeightDp.dp.toPx()
+    }
+    // A fifth of the screen: far enough that scrolling the queue can never reach it by accident.
+    val dismissThresholdPx = screenHeightPx * 0.18f
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+
+    // Swipe the whole player down to close it. The drag only starts once the list itself can no
+    // longer scroll up, otherwise it would fight the queue underneath.
+    val swipeToDismiss = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && dragOffset > 0f && available.y < 0f) {
+                    val consumed = available.y.coerceAtLeast(-dragOffset)
+                    dragOffset += consumed
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f &&
+                    !listState.canScrollBackward
+                ) {
+                    dragOffset += available.y
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (dragOffset > 0f) {
+                    // Distance only: a fling still fires when the gesture mostly scrolled the queue
+                    // back to the top, and that must not throw the player away.
+                    if (dragOffset > dismissThresholdPx) {
+                        animate(dragOffset, screenHeightPx, animationSpec = tween(180)) { v, _ ->
+                            dragOffset = v
+                        }
+                        onBack()
+                    } else {
+                        animate(dragOffset, 0f, animationSpec = tween(240)) { v, _ -> dragOffset = v }
+                    }
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .offset { IntOffset(0, dragOffset.roundToInt()) }
+            .nestedScroll(swipeToDismiss),
+    ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
@@ -141,12 +234,7 @@ fun PlayerScreen(
                 IconButton(onClick = onBack) {
                     Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Close player", modifier = Modifier.size(28.dp))
                 }
-                Text(
-                    "NOW PLAYING",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
+                Spacer(Modifier.weight(1f))
                 // Fixed-size slot: a loading indicator that changes the row's height would push the
                 // whole player down every time a seek buffers (and move the seek bar out from under
                 // the finger), so buffering is shown on the play button instead.
@@ -185,13 +273,34 @@ fun PlayerScreen(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    track.artist,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val artistId = track.user?.id
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .then(
+                            if (artistId != null) Modifier.clickable { actions.openArtist(artistId) }
+                            else Modifier
+                        )
+                        .padding(vertical = 2.dp, horizontal = 1.dp),
+                ) {
+                    Text(
+                        track.artist,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (artistId != null) {
+                        Icon(
+                            Icons.Filled.ChevronRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
 
@@ -351,9 +460,30 @@ fun PlayerScreen(
                         commentsViewModel.load(track.id)
                     },
                 ) {
+                    BadgedBox(
+                        badge = {
+                            val count = track.comment_count ?: 0L
+                            if (count > 0) {
+                                Badge(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ) {
+                                    Text(formatCount(count))
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(
+                            Icons.Filled.Comment,
+                            contentDescription = "Comments",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                IconButton(onClick = { showDetails = true }) {
                     Icon(
-                        Icons.Filled.Comment,
-                        contentDescription = "Comments",
+                        Icons.Filled.Info,
+                        contentDescription = "Stream details",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -375,6 +505,66 @@ fun PlayerScreen(
                 }
             }
         }
+    }
+    }
+}
+
+@Composable
+private fun StreamDetailsSheet(audio: AudioStats?, track: Track) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Dimens.screenPadding)
+            .padding(bottom = 32.dp),
+    ) {
+        Text(
+            "Stream details",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(vertical = 8.dp),
+        )
+        StreamDetailRow("Codec", audio?.codec ?: "—")
+        StreamDetailRow("Sample rate", audio?.sampleRateHz?.let { "$it Hz" } ?: "—")
+        StreamDetailRow(
+            "Channels",
+            audio?.channels?.let {
+                when (it) {
+                    1 -> "Mono (1)"
+                    2 -> "Stereo (2)"
+                    else -> "$it"
+                }
+            } ?: "—",
+        )
+        StreamDetailRow("Bitrate", audio?.bitrateKbps?.let { "$it kbps" } ?: "—")
+        StreamDetailRow("Delivery", audio?.protocol ?: "—")
+        StreamDetailRow("Track id", track.id.toString())
+        if (audio == null) {
+            Text(
+                "Waiting for the decoder to report the stream.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StreamDetailRow(label: String, value: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+        )
     }
 }
 

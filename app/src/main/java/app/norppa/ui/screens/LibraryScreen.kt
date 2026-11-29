@@ -3,6 +3,7 @@ package app.norppa.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,11 +19,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,6 +36,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +70,7 @@ fun LibraryScreen(
     val playback = LocalPlayback.current
     val playbackState by playback.state.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
+    var sortMenu by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -144,7 +153,42 @@ fun LibraryScreen(
 
         item {
             Spacer(Modifier.height(8.dp))
-            SectionHeader("Liked tracks", subtitle = "${state.liked.size} tracks")
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = Dimens.screenPadding, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    SectionHeader("Liked tracks", subtitle = "${state.liked.size} tracks · ${state.sort.label}")
+                }
+                Box {
+                    IconButton(onClick = { sortMenu = true }) {
+                        Icon(
+                            Icons.Filled.FilterList,
+                            contentDescription = "Sort liked tracks",
+                            tint = if (state.sort == LikedSort.NEWEST) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                        LikedSort.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                onClick = {
+                                    viewModel.setSort(option)
+                                    sortMenu = false
+                                },
+                                trailingIcon = {
+                                    if (option == state.sort) {
+                                        Icon(Icons.Filled.Check, contentDescription = null)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (state.loading && state.liked.isEmpty()) {
