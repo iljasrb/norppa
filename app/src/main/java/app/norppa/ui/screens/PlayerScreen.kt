@@ -285,17 +285,6 @@ fun PlayerScreen(
             }
         }
 
-        item {
-            state.message?.let { message ->
-                Text(
-                    message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-                )
-            }
-        }
-
         if (state.queue.size > 1) {
             item { SectionHeader("Queue", subtitle = "${state.queue.size} tracks") }
             items(state.queue.size) { index ->

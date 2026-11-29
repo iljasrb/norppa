@@ -35,11 +35,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -121,6 +124,13 @@ fun AppRoot(
         )
     }
 
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(playbackState.message) {
+        val message = playbackState.message ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        playback.consumeMessage()
+    }
+
     val bottomInset: Dp = when {
         topLevel && showingPlayer -> Dimens.miniPlayerHeight + Dimens.navBarHeight
         topLevel -> Dimens.navBarHeight
@@ -172,6 +182,13 @@ fun AppRoot(
                 composable("playlist/{playlistId}") { PlaylistScreen(onBack = { nav.popBackStack() }) }
                 composable("artist/{artistId}") { ArtistScreen(onBack = { nav.popBackStack() }) }
             }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bottomInset + 8.dp, start = 16.dp, end = 16.dp),
+            )
 
             Column(
                 Modifier

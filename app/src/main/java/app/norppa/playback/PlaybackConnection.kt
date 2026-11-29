@@ -176,8 +176,23 @@ class PlaybackConnection @Inject constructor(
                 _state.update { it.copy(preparing = false, message = "Couldn't find a playable stream") }
                 return@launch
             }
-            val wanted = tracks.getOrNull(startIndex)?.id
-            val newIndex = resolved.indexOfFirst { it.first.id == wanted }.coerceAtLeast(0)
+            val tapped = tracks.getOrNull(startIndex)
+            val wanted = tapped?.id
+            val newIndex = resolved.indexOfFirst { it.first.id == wanted }
+            if (newIndex < 0) {
+                // The tapped track was dropped (DRM-only, deleted, or 404 on every transcoding).
+                // Refuse rather than quietly starting a different song from the queue.
+                _state.update {
+                    it.copy(
+                        preparing = false,
+                        message = if (tapped?.isDrm == true)
+                            "“${tapped.title}” is DRM-protected on SoundCloud — it can't be streamed"
+                        else
+                            "“${tapped?.title ?: "This track"}” has no playable stream",
+                    )
+                }
+                return@launch
+            }
             queue = resolved.map { it.first }
             c.setMediaItems(resolved.map { (track, stream) -> track.toMediaItem(stream) }, newIndex, 0L)
             c.prepare()

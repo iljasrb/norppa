@@ -68,11 +68,12 @@ class HomeViewModel @Inject constructor(
             val charts = runCatching { music.charts(limit = 30) }.getOrDefault(emptyList())
             push("charts", "Trending now", null, charts)
 
-            // Without a session there is no "for you", so show a few genre charts instead of one
-            // lonely shelf. These are the same endpoint, different `genre` URN.
-            for ((key, label, genre) in GENRES) {
-                val tracks = runCatching { music.charts(limit = 24, genre = genre) }.getOrDefault(emptyList())
-                push(key, label, null, tracks)
+            // Per-genre charts used to exist and now 404, so discovery comes from `related` instead:
+            // seed off a couple of tracks people are already listening to. Same shelf for guests and
+            // signed-in users, and it is the one source that can surface an artist you have never seen.
+            charts.take(6).filterIndexed { index, _ -> index % 3 == 1 }.take(2).forEachIndexed { index, seed ->
+                val related = runCatching { music.related(seed.id, limit = 24) }.getOrDefault(emptyList())
+                push("related-$index", "More like ${seed.title}", seed.artist, related)
             }
 
             if (session.accessToken != null) {
@@ -99,14 +100,6 @@ class HomeViewModel @Inject constructor(
             }
             runCatching { music.cacheTracks(shelves.flatMap { it.tracks }) }
         }
-    }
-
-    private companion object {
-        val GENRES = listOf(
-            Triple("electronic", "Electronic", "soundcloud:genres:electronic"),
-            Triple("hiphop", "Hip-hop & rap", "soundcloud:genres:hiphoprap"),
-            Triple("chill", "Chill", "soundcloud:genres:chill"),
-        )
     }
 
     fun onLike(track: Track) {
