@@ -1,7 +1,6 @@
 package app.norppa.data.repo
 
 import app.norppa.data.local.NorppaDb
-import app.norppa.data.local.StreamEntity
 import app.norppa.data.local.TrackEntity
 import app.norppa.data.model.Comment
 import app.norppa.data.model.Playlist
@@ -98,7 +97,6 @@ class MusicRepository @Inject constructor(
     private val _usage = MutableStateFlow(StreamUsage())
     val streamUsage: StateFlow<StreamUsage> = _usage.asStateFlow()
 
-    private var writes = 0
 
     /** Set when SoundCloud answers 429; while it is in the future, no stream call is attempted. */
     @Volatile private var rateLimitedUntil = 0L
@@ -282,17 +280,6 @@ class MusicRepository @Inject constructor(
                 }
                 streams.remove(track.id)
             }
-            // The database copy is what makes a restart free: the URL is signed, not tied to the process.
-            db.stream(track.id)?.takeIf { it.expiresAt > now }?.let { cached ->
-                android.util.Log.i(
-                    "NorppaStream",
-                    "cached ${track.id} ${cached.url.substringBefore('?')}",
-                )
-                val stream = PlayableStream(cached.url, cached.hls)
-                streams[track.id] = CachedStream(stream, cached.expiresAt)
-                _usage.update { it.copy(cacheHits = it.cacheHits + 1) }
-                return@withContext stream
-            }
         }
         if (rateLimitedForMs() > 0) {
             android.util.Log.d("NorppaStream", "blocked ${track.id} for ${rateLimitedForMs()} ms")
@@ -413,27 +400,26 @@ class MusicRepository @Inject constructor(
      * Drops a URL that stopped working. The CDN signs URLs to a device and a moment in time, so one
      * that played an hour ago can answer 403 today; the cure is to ask for a new one.
      */
-    suspend fun forgetStream(trackId: Long) = withContext(Dispatchers.IO) {
+    fun forgetStream(trackId: Long) {
         streams.remove(trackId)
-        db.forgetStream(trackId)
     }
 
+    /**
+     * In memory only, and only long enough to stop the queue prefetch from resolving the same track
+     * twice — the window is resolved a few tracks ahead, so the URL is spent within seconds.
+     *
+     * Measured on a single URL, polled every minute: 200, 200, 200, 200, 200, then 403 at minute six,
+     * and a fresh resolve of the same track returned a *different* signed URL that answered 200. The
+     * signed `Policy` claims ~2 h and carries no IP condition, so its stated expiry is not the clock
+     * that matters; SoundCloud re-signs the path, and the old signature dies. NewPipe reached the same
+     * 5-minute figure (TeamNewPipe/NewPipe#12418). Hence: no cache that outlives a play.
+     */
     private fun rememberStream(trackId: Long, stream: PlayableStream) {
         val now = System.currentTimeMillis()
-        // These URLs stop working within a few minutes — the CDN answers 403 well before the
-        // signature in the URL claims to expire — so the cache exists only to stop the queue
-        // prefetch from resolving the same track twice, not to survive a coffee break.
-        val expiresAt = now + STREAM_TTL_MS
-        streams[trackId] = CachedStream(stream, expiresAt)
+        streams[trackId] = CachedStream(stream, now + STREAM_TTL_MS)
         if (streams.size > 400) {
             streams.entries.removeAll { (_, cached) -> cached.expiresAt <= now }
             if (streams.size > 400) streams.clear()
-        }
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                db.putStream(StreamEntity(trackId, stream.url, stream.hls, expiresAt))
-                if (++writes % 25 == 0) db.pruneStreams(now)
-            }
         }
     }
 
@@ -479,7 +465,7 @@ class MusicRepository @Inject constructor(
         /** Where the web player sends its Widevine challenges; the ticket goes on the query string. */
         const val LICENSE_HOST = "https://license.media-streaming.soundcloud.cloud"
 
-        /** Short enough that a URL the CDN has started refusing is never served from the cache. */
-        const val STREAM_TTL_MS = 90_000L
+        /** Long enough for the prefetch window, short enough that no play reuses a stale signature. */
+        const val STREAM_TTL_MS = 60_000L
     }
 }
