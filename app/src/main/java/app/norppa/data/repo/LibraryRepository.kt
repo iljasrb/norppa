@@ -247,6 +247,9 @@ class LibraryRepository @Inject constructor(
         }
 
     suspend fun logout() {
+        // Order matters: drop the WebView's own session first, then the app's, so nothing can be
+        // re-adopted from the browser's cookies on the way out.
+        runCatching { webBridge.clearSession() }
         session.clear()
         _likedIds.value = emptySet()
     }
