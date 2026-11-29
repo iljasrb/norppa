@@ -95,7 +95,9 @@ norppa follows it, with two switches in **Settings** (gear on Home):
 own tracks and then keeps extending, the way the official app behaves.
 
 Playlists, mixes, the liked list and artist pages always queue as themselves; only ad-hoc lists can
-turn into a station. A station keeps extending itself as it reaches its last track, so it does not
+turn into a station. Eight tracks ahead of the one playing is all that is resolved and queued at first
+— the rest of the list follows as playback reaches the end of the window, and the queue sheet grows
+with it. Resolving a whole list up front is what the rate limits below are about. A station keeps extending itself as it reaches its last track, so it does not
 run dry. One wrinkle: SoundCloud answers a lot of monetised seeds with nothing but Widevine-locked
 tracks, which norppa refuses to play — so the station builder pages past them (up to three pages)
 instead of handing you a one-song "station".
@@ -128,6 +130,32 @@ debounce; the tabs are just views onto that one result set, so switching tabs co
 last twelve queries live in `SearchHistoryStore` (one SharedPreferences key, newest first, duplicates
 moved rather than repeated): pressing search on the keyboard or tapping a history row records a query,
 the X removes one, and Clear all empties the list. History is what the page shows before you type.
+
+## Rate limits
+
+SoundCloud counts every api-v2 call against the `client_id` it is made with, so norppa is spending the
+web player's budget, not one of its own. The published numbers (see `soundcloud/api` and the Rate
+Limits page) are per registered application:
+
+| Area | Window | Limit |
+| --- | --- | --- |
+| Everything (`api.soundcloud.com`) | 1 minute | ~100 requests |
+| Playback — `GET /tracks/:id/stream(s)` | 24 hours | 1,500 requests |
+| Search | 1 hour | 3,000 requests |
+| Likes (reading your like list included) | 24 hours | 500 requests |
+| Downloads | 1 minute | 10 requests |
+
+A 429 carries `X-Ratelimit-Limit`, `X-Ratelimit-Remaining`, `X-Ratelimit-Reset` (epoch seconds) and
+sometimes `Retry-After`. The app respects them instead of guessing:
+
+* only a window of eight tracks is resolved per play (see **The queue**), three at a time;
+* a signed stream URL is cached for twenty minutes, so a replay, a re-queue or two callers wanting the
+  same track cost nothing — one in-flight fetch per track, shared;
+* the first 429 stops that track's other transcodings instead of multiplying the mistake, and arms a
+  cool-down read from `Retry-After` / `X-Ratelimit-Reset` (capped at an hour). While it runs,
+  `resolveStream` returns without a request and playback says so instead of failing silently;
+* the like list is pulled at most once per half hour (up to five pages each time, against a 500/day
+  budget), and a fresh sign-in forces one.
 
 ## Artwork
 
@@ -195,6 +223,8 @@ one thing you cannot test without an account.
 
 API behaviour and login flow were reconstructed from
 [resona](https://github.com/savo-o/resona) (GPL-3, read for knowledge only — no code copied),
+SoundCloud's own [api](https://github.com/soundcloud/api) tracker, its OpenAPI spec and
+[rate-limit page](https://developers.soundcloud.com/docs/api/rate-limits),
 yt-dlp's SoundCloud extractor (Unlicense), and live inspection of api-v2 on 2026-11-29.
 UI patterns follow InnerTune (GPL-3, patterns only) and Metrolist: 64dp rows, 48dp artwork, one mini
 player, one theme, `LocalPlayerAwareWindowInsets`-style bottom insets.

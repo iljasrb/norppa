@@ -152,12 +152,16 @@ interface SoundCloudApi {
     @GET("resolve")
     suspend fun resolve(@Query("url") url: String): okhttp3.ResponseBody
 
-    /** Exchange a transcoding URL for a signed, directly playable URL. */
+    /**
+     * Exchange a transcoding URL for a signed, directly playable URL. Returns the raw [Response]
+     * because a 429 here carries the stream quota headers (`X-Ratelimit-*`, `Retry-After`) that say
+     * how long to stay away — SoundCloud caps this endpoint at 1,500 requests per 24 h.
+     */
     @GET
     suspend fun streamUrl(
         @Url transcodingUrl: String,
         @Query("track_authorization") trackAuthorization: String? = null,
-    ): StreamUrlResponse
+    ): retrofit2.Response<StreamUrlResponse>
 
     // ---- cursor pagination (every `next_href` is a full URL) ----
     @GET

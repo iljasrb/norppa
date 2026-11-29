@@ -176,14 +176,16 @@ fun PlayerScreen(
     }
 
     // Every way out goes through here so the player always slides away over the screen underneath,
-    // never blinking to black.
-    fun requestClose() {
+    // never blinking to black. [then] runs once the player is out of the way, which is how tapping
+    // the artist ends: you see the player collapse and the artist page is what is left behind.
+    fun requestClose(then: (() -> Unit)? = null) {
         if (closing) return
         closing = true
         scope.launch {
             animate(dragOffset, screenHeightPx, animationSpec = tween(200)) { value, _ ->
                 dragOffset = value
             }
+            then?.invoke()
             onBack()
         }
     }
@@ -308,8 +310,11 @@ fun PlayerScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .then(
-                            if (artistId != null) Modifier.clickable { actions.openArtist(artistId) }
-                            else Modifier
+                            if (artistId != null) {
+                                Modifier.clickable { requestClose { actions.openArtist(artistId) } }
+                            } else {
+                                Modifier
+                            }
                         )
                         .padding(vertical = 2.dp, horizontal = 1.dp),
                 ) {

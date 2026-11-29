@@ -44,7 +44,7 @@ class LoginViewModel @Inject constructor(
             if (profile == null) {
                 _state.value = LoginUiState(error = "Signed in, but SoundCloud rejected the session")
             } else {
-                runCatching { library.syncLikes() }
+                runCatching { library.syncLikes(force = true) }
                 _state.value = LoginUiState(signedIn = true, profile = profile)
             }
         }

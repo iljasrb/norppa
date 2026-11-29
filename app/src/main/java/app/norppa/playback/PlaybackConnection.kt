@@ -66,10 +66,14 @@ data class PlaybackUiState(
     val current: Track? get() = queue.getOrNull(index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
 }
 
+/** How many tracks ahead of the current one are resolved and queued at a time. */
+private const val WINDOW = 8
+
 /**
  * The one place the UI talks to playback. Wraps a [MediaController] into Compose-friendly state and
- * owns the queue: SoundCloud only hands out short-lived signed URLs, so the queue is resolved up
- * front (in parallel) rather than lazily while the user is already listening.
+ * owns the queue: SoundCloud only hands out short-lived signed URLs, so a track has to be resolved
+ * before it can be queued — but only a window of [WINDOW] tracks ahead of the one playing. Resolving
+ * a whole 389-track liked list up front is what made SoundCloud start answering 429.
  */
 @Singleton
 class PlaybackConnection @Inject constructor(
@@ -86,6 +90,8 @@ class PlaybackConnection @Inject constructor(
     private var queue: List<Track> = emptyList()
     private var extending = false
     private var recommenderExhausted = false
+    /** What is left of the list you tapped, queued in windows as playback reaches the end. */
+    private var pendingTail: List<Track> = emptyList()
 
     // MediaController (like any Player) may only be touched from the thread its application runs on,
     // which for us is the main thread. Everything that talks to it goes through this scope.
@@ -260,31 +266,42 @@ class PlaybackConnection @Inject constructor(
      */
     private fun extendQueue() {
         val c = controller ?: return
-        if (!_state.value.autoExtend || extending || recommenderExhausted) return
+        if (extending) return
         if (queue.isEmpty() || c.currentMediaItemIndex != queue.lastIndex) return
+        val canExtend = _state.value.autoExtend && !recommenderExhausted
+        if (pendingTail.isEmpty() && !canExtend) return
         extending = true
         mainScope.launch {
-            val seed = queue.getOrNull(c.currentMediaItemIndex)
-            val known = queue.mapTo(mutableSetOf()) { it.id }
-            val more = seed?.let { similarCandidates(it.id, want = 6, exclude = known) }
-                ?: emptyList()
-            if (more.isEmpty()) {
-                recommenderExhausted = true
-                extending = false
-                return@launch
+            var more: List<Pair<Track, PlayableStream>> = emptyList()
+
+            // The rest of the list you tapped comes first — it is what you asked to play. Only when
+            // that runs out does the recommender take over.
+            if (pendingTail.isNotEmpty() && music.rateLimitedForMs() == 0L) {
+                val batch = pendingTail.take(WINDOW)
+                val rest = pendingTail.drop(batch.size)
+                more = resolvePlayable(batch)
+                // Unplayable tracks are dropped for good; a rate-limited batch is kept for later.
+                if (more.isNotEmpty() || music.rateLimitedForMs() == 0L) pendingTail = rest
             }
-            val resolved = withContext(Dispatchers.IO) {
-                coroutineScope {
-                    more.map { track -> async { music.resolveStream(track)?.let { track to it } } }.awaitAll()
+
+            if (more.isEmpty() && canExtend && music.rateLimitedForMs() == 0L) {
+                val seed = queue.getOrNull(c.currentMediaItemIndex)
+                val known = queue.mapTo(mutableSetOf()) { it.id }
+                val next = seed?.let { similarCandidates(it.id, want = 6, exclude = known) } ?: emptyList()
+                if (next.isEmpty()) {
+                    recommenderExhausted = true
+                } else {
+                    more = resolvePlayable(next)
+                    if (more.isEmpty()) recommenderExhausted = true
                 }
-            }.filterNotNull()
-            if (resolved.isEmpty()) {
-                recommenderExhausted = true
+            }
+
+            if (more.isEmpty()) {
                 extending = false
                 return@launch
             }
-            queue = queue + resolved.map { it.first }
-            c.addMediaItems(resolved.map { (track, stream) -> track.toMediaItem(stream) })
+            queue = queue + more.map { it.first }
+            c.addMediaItems(more.map { (track, stream) -> track.toMediaItem(stream) })
             _state.update { it.copy(queue = queue) }
             extending = false
         }
@@ -322,52 +339,77 @@ class PlaybackConnection @Inject constructor(
             } else {
                 tracks
             }
-            val gate = Semaphore(6)
-            val resolved = withContext(Dispatchers.IO) {
-                coroutineScope {
-                    source.map { track ->
-                        async { gate.withPermit { music.resolveStream(track)?.let { stream -> track to stream } } }
-                    }.awaitAll()
-                }
-            }.filterNotNull()
-
+            // Resolve only the window that is about to play; the rest of [source] follows through
+            // [pendingTail] as the queue advances.
+            val window = source.drop(startIndex).take(WINDOW)
+            val resolved = resolvePlayable(window)
             if (resolved.isEmpty()) {
-                _state.update { it.copy(preparing = false, message = "Couldn't find a playable stream") }
+                _state.update {
+                    it.copy(
+                        preparing = false,
+                        message = if (music.rateLimitedForMs() > 0) {
+                            "SoundCloud is rate-limiting playback — try again in a minute"
+                        } else {
+                            "Couldn't find a playable stream"
+                        },
+                    )
+                }
                 return@launch
             }
             val tapped = seed
-            val wanted = tapped?.id
-            val newIndex = resolved.indexOfFirst { it.first.id == wanted }
-            if (newIndex < 0) {
+            if (tapped != null && resolved.first().first.id != tapped.id) {
                 // The tapped track was dropped (DRM-only, deleted, or 404 on every transcoding).
                 // Refuse rather than quietly starting a different song from the queue.
                 _state.update {
                     it.copy(
                         preparing = false,
-                        message = if (tapped?.isDrm == true)
+                        message = if (tapped.isDrm) {
                             "“${tapped.title}” is DRM-protected on SoundCloud — it can't be streamed"
-                        else
-                            "“${tapped?.title ?: "This track"}” has no playable stream",
+                        } else {
+                            "“${tapped.title}” has no playable stream"
+                        },
                     )
                 }
                 return@launch
             }
+            pendingTail = source.drop(startIndex + window.size)
             queue = resolved.map { it.first }
-            c.setMediaItems(resolved.map { (track, stream) -> track.toMediaItem(stream) }, newIndex, 0L)
+            c.setMediaItems(resolved.map { (track, stream) -> track.toMediaItem(stream) }, 0, 0L)
             c.prepare()
             c.play()
             _state.update {
                 it.copy(
                     preparing = false,
                     queue = queue,
-                    index = newIndex,
+                    index = 0,
                     message = null,
                     // A station follows the recommender; a collection only does so when asked to.
                     autoExtend = station || endless || settings.continueAfterQueue.value,
                 )
             }
-            if (newIndex == queue.lastIndex) extendQueue()
+            if (queue.size == 1) extendQueue()
         }
+    }
+
+    /**
+     * Resolve a slice of tracks in parallel, dropping the ones with no playable stream. Three at a
+     * time: enough to stay ahead of the music, few enough that SoundCloud does not read it as a
+     * burst.
+     */
+    private suspend fun resolvePlayable(tracks: List<Track>): List<Pair<Track, PlayableStream>> {
+        if (tracks.isEmpty()) return emptyList()
+        val gate = Semaphore(3)
+        return withContext(Dispatchers.IO) {
+            coroutineScope {
+                tracks.map { track ->
+                    async {
+                        gate.withPermit {
+                            music.resolveStream(track)?.let { stream -> track to stream }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }.filterNotNull()
     }
 
     fun togglePlayPause() {
