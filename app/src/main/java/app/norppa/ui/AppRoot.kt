@@ -1,0 +1,281 @@
+package app.norppa.ui
+
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Whatshot
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import app.norppa.data.model.Track
+import app.norppa.data.remote.SessionStore
+import app.norppa.playback.PlaybackConnection
+import app.norppa.ui.components.Artwork
+import app.norppa.ui.screens.ArtistScreen
+import app.norppa.ui.screens.DownloadsScreen
+import app.norppa.ui.screens.FeedScreen
+import app.norppa.ui.screens.HomeScreen
+import app.norppa.ui.screens.LibraryScreen
+import app.norppa.ui.screens.LoginScreen
+import app.norppa.ui.screens.PlayerScreen
+import app.norppa.ui.screens.PlaylistScreen
+import app.norppa.ui.screens.SearchScreen
+import app.norppa.ui.theme.Dimens
+
+val LocalPlayback = staticCompositionLocalOf<PlaybackConnection> { error("no PlaybackConnection") }
+val LocalSession = staticCompositionLocalOf<SessionStore> { error("no SessionStore") }
+
+/** Padding a scrolling screen must leave at the bottom so its last row is not under the player. */
+val LocalBottomInset = staticCompositionLocalOf { 0.dp }
+
+class AppActions(
+    val play: (List<Track>, Int) -> Unit,
+    val openPlayer: () -> Unit,
+    val openPlaylist: (Long) -> Unit,
+    val openArtist: (Long) -> Unit,
+    val openDownloads: () -> Unit,
+)
+
+val LocalAppActions = staticCompositionLocalOf<AppActions> { error("no AppActions") }
+
+private data class Tab(val route: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
+
+private val tabs = listOf(
+    Tab("home", "Home", Icons.Filled.Home),
+    Tab("feed", "Feed", Icons.Filled.Whatshot),
+    Tab("search", "Search", Icons.Filled.Search),
+    Tab("library", "Library", Icons.Filled.LibraryMusic),
+)
+
+@Composable
+fun AppRoot(
+    startSignedIn: Boolean,
+    startAsGuest: Boolean,
+    onLoginScreenShown: () -> Unit,
+) {
+    val nav = rememberNavController()
+    val playback = LocalPlayback.current
+    val session = LocalSession.current
+    val playbackState by playback.state.collectAsStateWithLifecycle()
+
+    val start = if (startSignedIn || startAsGuest) "home" else "login"
+    val backStack by nav.currentBackStackEntryAsState()
+    val route = backStack?.destination?.route
+    val topLevel = tabs.any { it.route == route }
+    val showingPlayer = playbackState.current != null
+
+    val actions = remember(nav) {
+        AppActions(
+            play = { tracks, index -> playback.play(tracks, index) },
+            openPlayer = { nav.navigate("player") },
+            openPlaylist = { id -> nav.navigate("playlist/$id") },
+            openArtist = { id -> nav.navigate("artist/$id") },
+            openDownloads = { nav.navigate("downloads") },
+        )
+    }
+
+    val bottomInset: Dp = when {
+        topLevel && showingPlayer -> Dimens.miniPlayerHeight + Dimens.navBarHeight
+        topLevel -> Dimens.navBarHeight
+        showingPlayer -> Dimens.miniPlayerHeight
+        else -> 0.dp
+    }
+
+    CompositionLocalProvider(LocalAppActions provides actions, LocalBottomInset provides bottomInset) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Box(Modifier.fillMaxSize()) {
+            NavHost(
+                navController = nav,
+                startDestination = start,
+                modifier = Modifier.fillMaxSize(),
+                enterTransition = { fadeIn(tween(150)) },
+                exitTransition = { fadeOut(tween(150)) },
+            ) {
+                composable(
+                    "player",
+                    enterTransition = { slideInVertically(tween(260)) { it } },
+                    exitTransition = { slideOutVertically(tween(240)) { it } },
+                    popEnterTransition = { slideInVertically(tween(260)) { it } },
+                    popExitTransition = { slideOutVertically(tween(240)) { it } },
+                ) {
+                    PlayerScreen(onBack = { nav.popBackStack() })
+                }
+                composable("login") {
+                    LoginScreen(
+                        onSignedIn = {
+                            nav.navigate("home") {
+                                popUpTo("login") { inclusive = true }
+                            }
+                        },
+                        onShown = onLoginScreenShown,
+                    )
+                }
+                composable("home") { HomeScreen() }
+                composable("feed") { FeedScreen() }
+                composable("search") { SearchScreen() }
+                composable("library") {
+                    LibraryScreen(
+                        onOpenDownloads = { nav.navigate("downloads") },
+                        onSignedOut = {
+                            nav.navigate("login") { popUpTo(0) }
+                        },
+                    )
+                }
+                composable("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
+                composable("playlist/{playlistId}") { PlaylistScreen(onBack = { nav.popBackStack() }) }
+                composable("artist/{artistId}") { ArtistScreen(onBack = { nav.popBackStack() }) }
+            }
+
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
+            ) {
+                if (showingPlayer && route != "player") {
+                    MiniPlayer(
+                        state = playbackState,
+                        onExpand = { nav.navigate("player") },
+                        onToggle = playback::togglePlayPause,
+                        onNext = playback::next,
+                    )
+                }
+                if (topLevel) {
+                    BottomTabs(current = route) { target ->
+                        nav.navigate(target) {
+                            popUpTo("home") { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun BottomTabs(current: String?, onSelect: (String) -> Unit) {
+    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+        tabs.forEach { tab ->
+            NavigationBarItem(
+                selected = current == tab.route,
+                onClick = { if (current != tab.route) onSelect(tab.route) },
+                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayer(
+    state: app.norppa.playback.PlaybackUiState,
+    onExpand: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val track = state.current ?: return
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onExpand),
+    ) {
+        Column {
+            val progress = if (state.durationMs > 0) {
+                (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
+            } else 0f
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = Color.Transparent,
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(Dimens.miniPlayerHeight)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Artwork(track.artwork_url, 44.dp, radius = 8.dp, icon = Icons.Filled.Album)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        track.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        track.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onToggle, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (state.isPlaying) "Pause" else "Play",
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+                IconButton(onClick = onNext, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "Next")
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,81 @@
+# norppa
+
+A small, Material 3 SoundCloud client for Android. Browse your feed, like tracks, play playlists,
+read comments, follow artists, and keep tracks offline — in a codebase small enough to read in a
+sitting.
+
+```
+app/src/main/java/app/norppa
+├── data/
+│   ├── local/      Room: liked + recently played track cache
+│   ├── model/      api-v2 models (only the fields norppa actually uses)
+│   ├── remote/     Retrofit api-v2 client, client_id scraper, session, WebView bridge
+│   └── repo/       MusicRepository (reads) · LibraryRepository (writes)
+├── playback/       Media3 session, queue resolution, offline downloads
+├── ui/             theme · components · screens · AppRoot
+└── di/             Hilt modules
+```
+
+## How it talks to SoundCloud
+
+SoundCloud has no usable public API for a client like this, so norppa speaks the same private
+`api-v2` the soundcloud.com web player speaks. Three pieces make that work:
+
+**1. `client_id`** — every request needs one and there is no signup. `ClientIdProvider` reads the one
+the website ships: first out of the `apiClient` blob in the homepage's `window.__sc_hydration`, then
+(if that ever disappears) out of the web player's JS bundles. It is cached and re-scraped when
+SoundCloud rotates it (we notice through a 401/403). No id is ever hardcoded — they expire and
+hardcoded ones break.
+
+**2. Login** — a WebView opens `soundcloud.com/signin`. You sign in there, with whatever method you
+normally use: password, Google, Apple, Facebook, 2FA. norppa never sees any of it. Once the page has a
+session we lift two things out of it:
+
+* the `OAuth <token>` the page's own api-v2 calls carry (or the `oauth_token` cookie),
+* the session cookies, which the write path needs.
+
+**3. Writes** — likes, playlist edits and follows are refused by SoundCloud's edge protection
+(DataDome) when they arrive from a plain HTTP client, even with browser-shaped headers, because it
+fingerprints the TLS stack. The same request is allowed from a real browser context, so `WebBridge`
+runs them as `fetch()` inside a parked 1×1 WebView that shares the login cookies. Retrofit is the
+fallback. Reads are always plain HTTP.
+
+**Playback** — a track carries `media.transcodings`; each one is exchanged for a signed CDN URL
+(`?track_authorization=…`). Progressive MP3 is almost extinct on SoundCloud now, so HLS/AAC is what
+actually plays, with progressive preferred when a track still has it. Tracks gated behind Go+ come
+back as `policy: "SNIP"` (30-second preview) or DRM-encrypted transcodings; those are reported as
+unplayable instead of being retried forever.
+
+## Offline
+
+Downloads fill the same Media3 disk cache playback reads from, so a downloaded track plays with no
+network and there is no second offline code path to keep in sync. `SimpleCache` + `DownloadManager` +
+a `DownloadService`, nothing bespoke.
+
+## Build
+
+```bash
+./gradlew :app:assembleDebug      # debug APK in app/build/outputs/apk/debug
+./gradlew :app:installDebug       # needs a device
+```
+
+Requires JDK 17+ and Android SDK 36. Toolchain: AGP 8.13.2, Kotlin 2.0.21, Compose BOM 2024.12.01,
+Media3 1.5.0, Room 2.6.1, Hilt 2.52 — deliberately boring versions that are known to build together.
+
+## What it does not do
+
+* No uploads, no reposts, no comment writing, no Chromecast, no casting.
+* No lyrics (there is no SoundCloud lyrics API; every client that shows them is guessing).
+* No Android Auto / Wear browse tree (`MediaSessionService`, not `MediaLibraryService`).
+* Everything that touches api-v2 can break the day SoundCloud changes it. The `client_id` scraper and
+  the write bridge are the two fragile spots, and both are isolated in `data/remote/`.
+
+## Reference
+
+API behaviour and login flow were reconstructed from
+[resona](https://github.com/savo-o/resona) (GPL-3, read for knowledge only — no code copied),
+yt-dlp's SoundCloud extractor (Unlicense), and live inspection of api-v2 on 2026-11-29.
+UI patterns follow InnerTune (GPL-3, patterns only) and Metrolist: 64dp rows, 48dp artwork, one mini
+player, one theme, `LocalPlayerAwareWindowInsets`-style bottom insets.
+
+Licence: MIT.
