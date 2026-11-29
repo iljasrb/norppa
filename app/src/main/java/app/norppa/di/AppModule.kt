@@ -91,6 +91,7 @@ object AppModule {
     @Singleton
     fun database(@ApplicationContext context: Context): NorppaDatabase =
         Room.databaseBuilder(context, NorppaDatabase::class.java, "norppa.db")
+            .addMigrations(NorppaDatabase.MIGRATION_1_2)
             .fallbackToDestructiveMigration()
             .build()
 
