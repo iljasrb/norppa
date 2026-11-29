@@ -9,16 +9,18 @@
   downloads, in a codebase small enough to read in a sitting.
 </p>
 
-## Install
+## Releases
 
-Android 8 or newer (minSdk 26). There are no prebuilt releases yet — build it yourself:
+APKs are on the [releases page](https://github.com/iljasrb/norppa/releases) — Android 8 or newer
+(minSdk 26). Every build is signed with the same key, so a newer one installs over the old with your
+login and downloads intact. Pushing a tag publishes one:
 
 ```bash
-./gradlew :app:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+git tag v0.0.2 && git push origin v0.0.2
 ```
 
-Needs JDK 17+ and the Android SDK 36.
+The tag becomes the version name. Building by hand needs JDK 17 and the Android SDK 36:
+`./gradlew :app:assembleDebug`.
 
 ## Caution
 
