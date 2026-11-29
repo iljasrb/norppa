@@ -1,0 +1,100 @@
+package app.norppa.di
+
+import android.content.Context
+import androidx.room.Room
+import app.norppa.data.local.NorppaDatabase
+import app.norppa.data.local.NorppaDb
+import app.norppa.data.remote.AuthInterceptor
+import app.norppa.data.remote.SoundCloudApi
+import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.logging.HttpLoggingInterceptor
+import retrofit2.Retrofit
+import java.util.concurrent.TimeUnit
+import javax.inject.Qualifier
+import javax.inject.Singleton
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class PlainClient
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class ApiClient
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class ApplicationScope
+
+@Module
+@InstallIn(SingletonComponent::class)
+object AppModule {
+
+    @Provides
+    @Singleton
+    @ApplicationScope
+    fun applicationScope(): kotlinx.coroutines.CoroutineScope =
+        kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default
+        )
+
+    @Provides
+    @Singleton
+    fun json(): Json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+        coerceInputValues = true
+        isLenient = true
+    }
+
+    @Provides
+    @Singleton
+    @PlainClient
+    fun plainClient(): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .cache(null)
+        .build()
+
+    @Provides
+    @Singleton
+    @ApiClient
+    fun apiClient(@PlainClient base: OkHttpClient, auth: AuthInterceptor): OkHttpClient =
+        base.newBuilder()
+            .addInterceptor(auth)
+            .apply {
+                if (app.norppa.BuildConfig.DEBUG) {
+                    addInterceptor(
+                        HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BASIC }
+                    )
+                }
+            }
+            .build()
+
+    @Provides
+    @Singleton
+    fun api(@ApiClient client: OkHttpClient, json: Json): SoundCloudApi = Retrofit.Builder()
+        .baseUrl("https://api-v2.soundcloud.com/")
+        .client(client)
+        .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+        .build()
+        .create(SoundCloudApi::class.java)
+
+    @Provides
+    @Singleton
+    fun database(@ApplicationContext context: Context): NorppaDatabase =
+        Room.databaseBuilder(context, NorppaDatabase::class.java, "norppa.db")
+            .fallbackToDestructiveMigration()
+            .build()
+
+    @Provides
+    @Singleton
+    fun dao(db: NorppaDatabase): NorppaDb = db.db()
+}

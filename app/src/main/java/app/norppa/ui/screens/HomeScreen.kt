@@ -1,0 +1,97 @@
+package app.norppa.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.norppa.ui.LocalAppActions
+import app.norppa.ui.LocalBottomInset
+import app.norppa.ui.components.EmptyState
+import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.SectionHeader
+import app.norppa.ui.components.TrackShelf
+import app.norppa.ui.theme.Dimens
+
+@Composable
+fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val actions = LocalAppActions.current
+    val bottom = LocalBottomInset.current
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(bottom = bottom + 24.dp, top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
+    ) {
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Dimens.screenPadding, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "norppa",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = viewModel::refresh) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh", modifier = Modifier.size(22.dp))
+                }
+            }
+        }
+
+        if (state.recents.isNotEmpty()) {
+            item { SectionHeader("Recently played") }
+            item {
+                TrackShelf(
+                    tracks = state.recents.take(12),
+                    onPlay = { index -> actions.play(state.recents, index) },
+                )
+            }
+        }
+
+        state.shelves.forEach { shelf ->
+            item(key = "header-${shelf.key}") {
+                Spacer(Modifier.height(16.dp))
+                SectionHeader(shelf.title, subtitle = shelf.subtitle)
+            }
+            item(key = "shelf-${shelf.key}") {
+                TrackShelf(
+                    tracks = shelf.tracks,
+                    onPlay = { index -> actions.play(shelf.tracks, index) },
+                )
+            }
+        }
+
+        if (state.loading) {
+            item { LoadingBox() }
+        }
+        if (!state.loading && state.shelves.isEmpty()) {
+            item { EmptyState(state.message ?: "Nothing here yet") }
+        }
+    }
+}

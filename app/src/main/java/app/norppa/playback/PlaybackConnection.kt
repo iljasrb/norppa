@@ -1,0 +1,244 @@
+package app.norppa.playback
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import app.norppa.data.model.Track
+import app.norppa.data.repo.MusicRepository
+import app.norppa.data.repo.PlayableStream
+import app.norppa.di.ApplicationScope
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class PlaybackUiState(
+    val connected: Boolean = false,
+    val isPlaying: Boolean = false,
+    val buffering: Boolean = false,
+    val preparing: Boolean = false,
+    val queue: List<Track> = emptyList(),
+    val index: Int = 0,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val shuffle: Boolean = false,
+    val repeatAll: Boolean = false,
+    val message: String? = null,
+) {
+    val current: Track? get() = queue.getOrNull(index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
+}
+
+/**
+ * The one place the UI talks to playback. Wraps a [MediaController] into Compose-friendly state and
+ * owns the queue: SoundCloud only hands out short-lived signed URLs, so the queue is resolved up
+ * front (in parallel) rather than lazily while the user is already listening.
+ */
+@Singleton
+class PlaybackConnection @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val music: MusicRepository,
+    @ApplicationScope private val scope: CoroutineScope,
+) {
+
+    private val _state = MutableStateFlow(PlaybackUiState())
+    val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+
+    private var controller: MediaController? = null
+    private var queue: List<Track> = emptyList()
+
+    // MediaController (like any Player) may only be touched from the thread its application runs on,
+    // which for us is the main thread. Everything that talks to it goes through this scope.
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val listener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { it.copy(isPlaying = isPlaying) }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            _state.update {
+                it.copy(
+                    buffering = playbackState == Player.STATE_BUFFERING,
+                    durationMs = controller?.duration?.takeIf { d -> d > 0 } ?: it.durationMs,
+                )
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            sync()
+            mediaItem?.mediaId?.toLongOrNull()?.let { id ->
+                queue.firstOrNull { it.id == id }?.let { track ->
+                    scope.launch(Dispatchers.IO) { music.markPlayed(track) }
+                }
+            }
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            _state.update { it.copy(shuffle = shuffleModeEnabled) }
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            _state.update { it.copy(repeatAll = repeatMode == Player.REPEAT_MODE_ALL) }
+        }
+    }
+
+    fun connect() {
+        if (controller != null) return
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        future.addListener({
+            runCatching { future.get() }.onSuccess { c ->
+                controller = c
+                c.addListener(listener)
+                _state.update { it.copy(connected = true) }
+                sync()
+                startTicker()
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun startTicker() {
+        mainScope.launch {
+            while (isActive) {
+                delay(500)
+                val c = controller ?: continue
+                if (c.isPlaying) {
+                    _state.update {
+                        it.copy(
+                            positionMs = c.currentPosition.coerceAtLeast(0L),
+                            durationMs = c.duration.takeIf { d -> d > 0 } ?: it.durationMs,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sync() {
+        val c = controller ?: return
+        val index = c.currentMediaItemIndex.coerceAtLeast(0)
+        _state.update {
+            it.copy(
+                index = index,
+                queue = queue,
+                positionMs = c.currentPosition.coerceAtLeast(0L),
+                durationMs = c.duration.takeIf { d -> d > 0 } ?: 0L,
+                isPlaying = c.isPlaying,
+                shuffle = c.shuffleModeEnabled,
+                repeatAll = c.repeatMode == Player.REPEAT_MODE_ALL,
+            )
+        }
+    }
+
+    /** Resolve every track's stream URL, then hand the whole queue to ExoPlayer. */
+    fun play(tracks: List<Track>, startIndex: Int = 0) {
+        if (tracks.isEmpty()) return
+        val c = controller
+        if (c == null) {
+            _state.update { it.copy(message = "Player is still starting") }
+            return
+        }
+        mainScope.launch {
+            _state.update { it.copy(preparing = true, message = null) }
+            val gate = Semaphore(6)
+            val resolved = withContext(Dispatchers.IO) {
+                coroutineScope {
+                    tracks.map { track ->
+                        async { gate.withPermit { music.resolveStream(track)?.let { stream -> track to stream } } }
+                    }.awaitAll()
+                }
+            }.filterNotNull()
+
+            if (resolved.isEmpty()) {
+                _state.update { it.copy(preparing = false, message = "Couldn't find a playable stream") }
+                return@launch
+            }
+            val wanted = tracks.getOrNull(startIndex)?.id
+            val newIndex = resolved.indexOfFirst { it.first.id == wanted }.coerceAtLeast(0)
+            queue = resolved.map { it.first }
+            c.setMediaItems(resolved.map { (track, stream) -> track.toMediaItem(stream) }, newIndex, 0L)
+            c.prepare()
+            c.play()
+            _state.update {
+                it.copy(preparing = false, queue = queue, index = newIndex, message = null)
+            }
+        }
+    }
+
+    fun togglePlayPause() {
+        val c = controller ?: return
+        if (c.isPlaying) c.pause() else c.play()
+    }
+
+    fun next() = controller?.seekToNextMediaItem()
+
+    fun previous() {
+        val c = controller ?: return
+        if (c.currentPosition > 3_000) c.seekTo(0) else c.seekToPreviousMediaItem()
+    }
+
+    fun seekTo(positionMs: Long) = controller?.seekTo(positionMs)
+
+    fun toggleShuffle() {
+        val c = controller ?: return
+        c.shuffleModeEnabled = !c.shuffleModeEnabled
+    }
+
+    fun toggleRepeat() {
+        val c = controller ?: return
+        c.repeatMode = if (c.repeatMode == Player.REPEAT_MODE_ALL) Player.REPEAT_MODE_OFF
+        else Player.REPEAT_MODE_ALL
+    }
+
+    fun playAt(index: Int) {
+        val c = controller ?: return
+        c.seekToDefaultPosition(index)
+        c.play()
+        _state.update { it.copy(index = index) }
+    }
+
+    fun consumeMessage() = _state.update { it.copy(message = null) }
+
+    fun release() {
+        runCatching { controller?.release() }
+        controller = null
+        mainScope.cancel()
+    }
+}
+
+fun Track.toMediaItem(stream: PlayableStream): MediaItem = MediaItem.Builder()
+    .setMediaId(id.toString())
+    .setUri(stream.url)
+    .setMimeType(if (stream.hls) MimeTypes.APPLICATION_M3U8 else MimeTypes.AUDIO_MPEG)
+    .setMediaMetadata(
+        MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(genre)
+            .setArtworkUri(artworkBig?.let { Uri.parse(it) })
+            .build()
+    )
+    .build()

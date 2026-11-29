@@ -1,0 +1,213 @@
+package app.norppa.data.repo
+
+import app.norppa.data.local.NorppaDb
+import app.norppa.data.local.TrackEntity
+import app.norppa.data.model.Comment
+import app.norppa.data.model.Playlist
+import app.norppa.data.model.Track
+import app.norppa.data.model.User
+import app.norppa.data.remote.SoundCloudApi
+import app.norppa.data.remote.SessionStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class PlayableStream(val url: String, val hls: Boolean)
+
+/**
+ * Everything read-only: browsing, searching, and turning a track into a playable URL.
+ * Writes live in [LibraryRepository] because they need the WebView bridge.
+ */
+@Singleton
+class MusicRepository @Inject constructor(
+    private val api: SoundCloudApi,
+    private val json: Json,
+    private val db: NorppaDb,
+    private val session: SessionStore,
+) {
+
+    suspend fun me(): User = api.me().also { user ->
+        session.setUserId(user.id)
+        session.username = user.username
+        session.avatarUrl = user.avatar_url
+    }
+
+    /** SoundCloud's own "for you" stream. Empty when signed out. */
+    suspend fun feed(limit: Int = 30): List<Track> = withContext(Dispatchers.IO) {
+        if (session.accessToken == null) return@withContext emptyList()
+        val raw = runCatching { api.homeFeed(limit) }.getOrNull() ?: return@withContext emptyList()
+        val items = raw.collection ?: return@withContext emptyList()
+        items.mapNotNull { element ->
+            runCatching {
+                val obj = element.jsonObject
+                if (obj["track"] != null) json.decodeFromJsonElement(Track.serializer(), obj["track"]!!)
+                else json.decodeFromJsonElement(Track.serializer(), obj)
+            }.getOrNull()
+        }.filter { it.id != 0L && it.title.isNotBlank() }
+    }
+
+    suspend fun charts(limit: Int = 30, genre: String = "soundcloud:genres:all-music"): List<Track> =
+        withContext(Dispatchers.IO) {
+            runCatching { api.charts(genre = genre, limit = limit).collection.mapNotNull { it.track } }
+                .getOrDefault(emptyList())
+        }
+
+    suspend fun searchTracks(query: String, offset: Int = 0, limit: Int = 30): List<Track> =
+        withContext(Dispatchers.IO) {
+            runCatching { api.searchTracks(query, limit, offset).collection }.getOrDefault(emptyList())
+        }
+
+    suspend fun searchUsers(query: String): List<User> = withContext(Dispatchers.IO) {
+        runCatching { api.searchUsers(query).collection }.getOrDefault(emptyList())
+    }
+
+    suspend fun searchPlaylists(query: String): List<Playlist> = withContext(Dispatchers.IO) {
+        runCatching { api.searchPlaylists(query).collection }.getOrDefault(emptyList())
+    }
+
+    suspend fun track(id: Long): Track? = withContext(Dispatchers.IO) {
+        runCatching { api.track(id) }.getOrNull()
+    }
+
+    suspend fun related(trackId: Long, limit: Int = 20): List<Track> = withContext(Dispatchers.IO) {
+        runCatching { api.relatedTracks(trackId, limit).collection }.getOrDefault(emptyList())
+            .filter { it.id != trackId }
+    }
+
+    suspend fun comments(trackId: Long): List<Comment> = withContext(Dispatchers.IO) {
+        runCatching { api.trackComments(trackId).collection }.getOrDefault(emptyList())
+    }
+
+    suspend fun user(id: Long): User? = withContext(Dispatchers.IO) {
+        runCatching { api.user(id) }.getOrNull()
+    }
+
+    suspend fun userTracks(id: Long, limit: Int = 20, offset: Int = 0): List<Track> =
+        withContext(Dispatchers.IO) {
+            runCatching { api.userTracks(id, limit, offset).collection }.getOrDefault(emptyList())
+        }
+
+    suspend fun userTopTracks(id: Long): List<Track> = withContext(Dispatchers.IO) {
+        runCatching { api.userTopTracks(id).collection }.getOrDefault(emptyList())
+    }
+
+    suspend fun userPlaylists(id: Long): List<Playlist> = withContext(Dispatchers.IO) {
+        runCatching { api.userPlaylists(id).collection }.getOrDefault(emptyList())
+    }
+
+    suspend fun playlist(id: Long): Playlist? = withContext(Dispatchers.IO) {
+        runCatching { api.playlist(id) }.getOrNull()
+    }
+
+    /** Resolve a soundcloud.com permalink into whatever object it points at. */
+    suspend fun resolveUrl(url: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = api.resolve(url).string()
+            val obj = json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
+            obj["kind"]?.toString()?.trim('"')
+        }.getOrNull()
+    }
+
+    suspend fun followings(): List<User> = withContext(Dispatchers.IO) {
+        val id = session.userId.value ?: return@withContext emptyList()
+        runCatching { api.followings(id).collection }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Fresh tracks from the people you follow, newest first. api-v2 has no single endpoint for this
+     * that works without the web homepage's own aggregated feed, so we ask a handful of artists and
+     * merge by date.
+     */
+    suspend fun followingFeed(): List<Track> = withContext(Dispatchers.IO) {
+        val artists = followings().take(10)
+        if (artists.isEmpty()) return@withContext emptyList()
+        coroutineScope {
+            val gate = Semaphore(5)
+            artists.map { artist ->
+                async {
+                    gate.withPermit { userTracks(artist.id, limit = 3) }
+                }
+            }.awaitAll()
+        }.flatten()
+            .distinctBy { it.id }
+            .sortedByDescending { it.display_date ?: it.created_at ?: "" }
+            .take(60)
+    }
+
+    /**
+     * Two-step resolve: pick a transcoding off the track, exchange it for a signed CDN URL.
+     * Progressive mp3 is preferred (single file, no manifest), HLS is the fallback — and today many
+     * tracks only have HLS at all.
+     */
+    suspend fun resolveStream(track: Track): PlayableStream? = withContext(Dispatchers.IO) {
+        if (track.isDrm) return@withContext null
+        val candidates = track.media?.transcodings.orEmpty()
+            .filter { it.format.protocol == "progressive" || it.format.protocol == "hls" }
+            .sortedBy { candidate ->
+                // Progressive is effectively gone from SoundCloud now; AAC HLS is what actually
+                // plays. `abr_sq` is known-broken, so 160k AAC is the best of the working set.
+                when {
+                    candidate.preset == "aac_160k" -> 0
+                    candidate.format.protocol == "hls" && candidate.format.mimeType?.contains("mp4") == true -> 1
+                    candidate.format.protocol == "progressive" -> 2
+                    else -> 3
+                }
+            }
+        for (candidate in candidates) {
+            val url = runCatching {
+                api.streamUrl(candidate.url, track.track_authorization).url
+            }.getOrNull()
+            if (!url.isNullOrBlank()) {
+                return@withContext PlayableStream(url, hls = candidate.format.protocol == "hls")
+            }
+        }
+        null
+    }
+
+    // ---- local cache ----
+
+    suspend fun cacheTracks(tracks: List<Track>) = withContext(Dispatchers.IO) {
+        val rows = tracks.filter { it.id != 0L }.map { track ->
+            TrackEntity(
+                id = track.id,
+                title = track.title,
+                artist = track.artist,
+                artworkUrl = track.artwork_url,
+                duration = track.duration,
+                json = json.encodeToString(Track.serializer(), track),
+            )
+        }
+        if (rows.isEmpty()) return@withContext
+        db.insertTracks(rows)
+        rows.forEach { row ->
+            db.updateTrackMeta(row.id, row.title, row.artist, row.artworkUrl, row.duration, row.json)
+        }
+    }
+
+    suspend fun markPlayed(track: Track) = withContext(Dispatchers.IO) {
+        cacheTracks(listOf(track))
+        db.markPlayed(track.id, System.currentTimeMillis())
+    }
+
+    fun decodeCached(entity: TrackEntity): Track? =
+        runCatching { json.decodeFromString(Track.serializer(), entity.json) }.getOrNull()
+
+    suspend fun cachedLikedTracks(): List<Track> = withContext(Dispatchers.IO) {
+        db.likedTracksOnce().mapNotNull { decodeCached(it) }
+    }
+
+    suspend fun randomLikedTrack(): Track? = withContext(Dispatchers.IO) {
+        db.likedTracksOnce().shuffled().firstOrNull()?.let { decodeCached(it) }
+    }
+
+    suspend fun firstFollowingArtist(): User? = followings().firstOrNull()
+}

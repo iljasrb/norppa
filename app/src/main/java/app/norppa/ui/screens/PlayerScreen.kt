@@ -1,0 +1,370 @@
+package app.norppa.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Comment
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.norppa.ui.LocalAppActions
+import app.norppa.ui.LocalPlayback
+import app.norppa.ui.components.Artwork
+import app.norppa.ui.components.EmptyState
+import app.norppa.ui.components.LikeButton
+import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.SectionHeader
+import app.norppa.ui.components.TrackRow
+import app.norppa.ui.components.formatDuration
+import app.norppa.ui.theme.Dimens
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlayerScreen(
+    onBack: () -> Unit,
+    viewModel: PlayerViewModel = hiltViewModel(),
+    commentsViewModel: CommentsViewModel = hiltViewModel(),
+) {
+    val playback = LocalPlayback.current
+    val actions = LocalAppActions.current
+    val state by playback.state.collectAsStateWithLifecycle()
+    val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
+    val downloadedIds by viewModel.downloadedIds.collectAsStateWithLifecycle()
+    val track = state.current
+
+    var showComments by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableFloatStateOf(0f) }
+    val commentsState by commentsViewModel.state.collectAsStateWithLifecycle()
+
+    if (showComments && track != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showComments = false }, sheetState = sheetState) {
+            CommentsSheetContent(
+                loading = commentsState.loading,
+                comments = commentsState.comments,
+            )
+        }
+    }
+
+    if (track == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Nothing playing", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+
+    val duration = if (state.durationMs > 0) state.durationMs else track.duration
+    val fraction = if (duration > 0) {
+        (if (dragging) dragValue else state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+    } else 0f
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+    ) {
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Close player", modifier = Modifier.size(28.dp))
+                }
+                Text(
+                    "NOW PLAYING",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (state.buffering || state.preparing) {
+                    LoadingBox(Modifier.width(56.dp))
+                }
+            }
+        }
+
+        item {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Artwork(
+                    track.artwork_url,
+                    Dimens.playerArtworkMax,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(16.dp)),
+                    radius = 16.dp,
+                )
+            }
+        }
+
+        item {
+            Column(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
+                Text(
+                    track.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    track.artist,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        item {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                Slider(
+                    value = fraction,
+                    onValueChange = {
+                        dragging = true
+                        dragValue = it
+                    },
+                    onValueChangeFinished = {
+                        dragging = false
+                        playback.seekTo((dragValue * duration).toLong())
+                    },
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        formatDuration(if (dragging) (dragValue * duration).toLong() else state.positionMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        formatDuration(duration),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                IconButton(onClick = playback::toggleShuffle) {
+                    Icon(
+                        Icons.Filled.Shuffle,
+                        contentDescription = "Shuffle",
+                        tint = if (state.shuffle) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = playback::previous, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(32.dp))
+                }
+                FilledIconButton(
+                    onClick = playback::togglePlayPause,
+                    modifier = Modifier.size(68.dp),
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                ) {
+                    Icon(
+                        if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (state.isPlaying) "Pause" else "Play",
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
+                IconButton(onClick = playback::next, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "Next", modifier = Modifier.size(32.dp))
+                }
+                IconButton(onClick = playback::toggleRepeat) {
+                    Icon(
+                        Icons.Filled.Repeat,
+                        contentDescription = "Repeat",
+                        tint = if (state.repeatAll) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LikeButton(liked = track.id in likedIds) { viewModel.toggleLike(track) }
+                IconButton(
+                    onClick = {
+                        if (track.id in downloadedIds) viewModel.removeDownload(track.id)
+                        else viewModel.download(track)
+                    },
+                ) {
+                    Icon(
+                        if (track.id in downloadedIds) Icons.Filled.CheckCircle else Icons.Filled.Download,
+                        contentDescription = "Download",
+                        tint = if (track.id in downloadedIds) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        showComments = true
+                        commentsViewModel.load(track.id)
+                    },
+                ) {
+                    Icon(
+                        Icons.Filled.Comment,
+                        contentDescription = "Comments",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        item {
+            state.message?.let { message ->
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                )
+            }
+        }
+
+        if (state.queue.size > 1) {
+            item { SectionHeader("Queue", subtitle = "${state.queue.size} tracks") }
+            items(state.queue.size) { index ->
+                val item = state.queue[index]
+                if (index != state.index) {
+                    TrackRow(
+                        track = item,
+                        onClick = {
+                            playback.playAt(index)
+                            actions.openPlayer()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentsSheetContent(
+    loading: Boolean,
+    comments: List<app.norppa.data.model.Comment>,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 24.dp),
+    ) {
+        Text(
+            "Comments",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
+        )
+        when {
+            loading -> LoadingBox()
+            comments.isEmpty() -> EmptyState("No comments")
+            else -> LazyColumn(Modifier.height(420.dp)) {
+                items(comments, key = { it.id }) { comment ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
+                    ) {
+                        Artwork(comment.user?.avatar_url, 32.dp, radius = 50.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Row {
+                                Text(
+                                    comment.user?.username ?: "someone",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                comment.timestamp?.let { at ->
+                                    Text(
+                                        formatDuration(at),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Text(
+                                comment.body.orEmpty(),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

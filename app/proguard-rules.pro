@@ -1,0 +1,6 @@
+-keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*
+-keep,includedescriptorclasses class app.norppa.**$$serializer { *; }
+-keepclassmembers class app.norppa.** { *** Companion; }
+-keepclasseswithmembers class app.norppa.** { kotlinx.serialization.KSerializer serializer(...); }
+-dontwarn okhttp3.**
+-dontwarn okio.**
