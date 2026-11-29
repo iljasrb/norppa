@@ -128,7 +128,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                     item { EmptyState("No playlists found") }
                 }
                 items(state.playlists, key = { it.id }) { playlist ->
-                    PlaylistRow(playlist) { actions.openPlaylist(playlist.id) }
+                    PlaylistRow(playlist) { actions.openPlaylist(playlist.routeKey) }
                 }
             }
         }

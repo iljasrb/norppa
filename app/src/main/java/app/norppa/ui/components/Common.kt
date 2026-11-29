@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -262,6 +264,96 @@ fun TrackShelf(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+    }
+}
+
+/** Horizontal shelf of playlist/album covers, as SoundCloud's home draws them. */
+@Composable
+fun PlaylistShelf(
+    playlists: List<Playlist>,
+    onOpen: (String) -> Unit,
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = Dimens.screenPadding),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // No item keys: SoundCloud repeats a playlist across the same shelf (a mix can be both in
+        // Recently Played and in "Mixed for you"), and duplicate keys crash a lazy list.
+        items(playlists.size) { index ->
+            val playlist = playlists[index]
+            ShelfCard(
+                artwork = playlist.artwork_url,
+                title = playlist.title,
+                subtitle = playlist.user?.username,
+                icon = Icons.Filled.Album,
+                onClick = { onOpen(playlist.routeKey) },
+            )
+        }
+    }
+}
+
+/** Same shelf for people: round avatars, used by "New crew" and the artists in Recently Played. */
+@Composable
+fun ArtistShelf(
+    artists: List<User>,
+    onOpen: (Long) -> Unit,
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = Dimens.screenPadding),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(artists.size) { index ->
+            val user = artists[index]
+            ShelfCard(
+                artwork = user.avatar_url,
+                title = user.displayName,
+                subtitle = if (user.followers_count > 0) "${formatCount(user.followers_count)} followers" else null,
+                icon = Icons.Filled.Person,
+                round = true,
+                onClick = { onOpen(user.id) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShelfCard(
+    artwork: String?,
+    title: String,
+    subtitle: String?,
+    icon: ImageVector,
+    round: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .width(Dimens.shelfCardWidth)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(bottom = 2.dp),
+    ) {
+        Artwork(
+            artwork,
+            Dimens.shelfArtwork,
+            radius = if (round) 50.dp else 10.dp,
+            icon = icon,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle != null) {
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

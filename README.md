@@ -48,6 +48,34 @@ actually plays, with progressive preferred when a track still has it. Tracks gat
 back as `policy: "SNIP"` (30-second preview) or DRM-encrypted transcodings; those are reported as
 unplayable instead of being retried forever.
 
+## The home feed
+
+Home is SoundCloud's own feed, not a set of shelves invented here. The page is one call —
+`GET /mixed-selections?limit=20&offset=0&linked_partitioning=1` — which returns "selections", each
+with its items inline. Signed in, the eleven it returns are *More of what you like*, *Recently
+Played*, *Made for you* (Daily Drops, Weekly Wave), *Mixed for <you>* (Your Mix 1…10), *Albums for
+you*, *New crew, suggested for you*, *Liked By* (`<user>'s Picks`), *Discover with Stations*,
+*Curated by SoundCloud*, *Trending by genre* and *Artists to watch out for*.
+
+norppa keeps eight of them (drops the two editorial-by-genre shelves and *Buzzing*) and renders each
+as a card shelf: playlists get square covers, people get round avatars. Signed out, the same endpoint
+serves four public selections — Curated by SoundCloud, Trending by genre, Artists to watch out for
+and Winter Essentials — and guests see exactly those.
+
+Two quirks the feed forces on you:
+
+* Items are a mix of ordinary playlists (numeric id) and generated ones — "Your Mix 1", "Daily
+  Drops", "EQUAL2's Picks", artist stations — which only exist as urns like
+  `soundcloud:system-playlists:your-moods:<user>:1`. Those load from `GET /system-playlists/{urn}`
+  and their `tracks` come back as bare ids, so the real tracks are then fetched from `GET /tracks?ids=`.
+* `Recently played` comes from SoundCloud by default; the setting **Recently played from this device**
+  swaps in the local play history, which also works offline and signed out.
+
+The site rotates `oauth_token` every time it loads, which quietly invalidates whatever token was
+captured at login. The write bridge reloads `soundcloud.com/discover`, so it re-reads `oauth_token`
+from the cookie jar after each load and keeps the stored session in step — without that, every
+authenticated call starts answering 401 a few minutes after signing in.
+
 ## The queue
 
 What plays next is SoundCloud's decision, not the shelf you happened to tap. Their recommender is

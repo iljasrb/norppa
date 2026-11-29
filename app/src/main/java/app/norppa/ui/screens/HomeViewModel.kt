@@ -8,6 +8,7 @@ import app.norppa.data.model.Shelf
 import app.norppa.data.model.Track
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.LibraryRepository
+import app.norppa.data.SettingsStore
 import app.norppa.data.repo.MusicRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +23,6 @@ import javax.inject.Inject
 data class HomeUiState(
     val loading: Boolean = true,
     val shelves: List<Shelf> = emptyList(),
-    val recents: List<Track> = emptyList(),
     val message: String? = null,
     val signedIn: Boolean = false,
 )
@@ -32,73 +32,89 @@ class HomeViewModel @Inject constructor(
     private val music: MusicRepository,
     private val library: LibraryRepository,
     private val session: SessionStore,
+    private val settings: SettingsStore,
     private val db: NorppaDb,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(HomeUiState(signedIn = session.accessToken != null))
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
+    private var serverShelves: List<Shelf> = emptyList()
+    private var localRecents: List<Track> = emptyList()
+
     init {
         refresh()
         viewModelScope.launch {
             db.recentlyPlayed().collect { entities ->
-                val tracks = withContext(Dispatchers.Default) {
+                localRecents = withContext(Dispatchers.Default) {
                     entities.mapNotNull { music.decodeCached(it as TrackEntity) }
                 }
-                _state.update { it.copy(recents = tracks) }
+                rebuild()
             }
         }
+        // Turning the switch on Home's recents shelf should not need a reload.
+        viewModelScope.launch { settings.deviceRecents.collect { rebuild() } }
     }
 
     fun refresh() {
         viewModelScope.launch {
             _state.update { it.copy(loading = it.shelves.isEmpty()) }
-            val shelves = mutableListOf<Shelf>()
-
-            // De-dupe inside a shelf only: genre charts legitimately share tracks with "Trending
-            // now", and hiding them would empty half the page.
-            fun push(key: String, title: String, subtitle: String?, tracks: List<Track>) {
-                val fresh = tracks.filter { it.id != 0L }.distinctBy { it.id }
-                if (fresh.isNotEmpty()) shelves += Shelf(key, title, subtitle, tracks = fresh)
-            }
-
-            val feed = runCatching { music.feed(limit = 30) }.getOrDefault(emptyList())
-            push("feed", "For you", "picked by SoundCloud", feed)
-
-            val charts = runCatching { music.charts(limit = 30) }.getOrDefault(emptyList())
-            push("charts", "Trending now", null, charts)
-
-            // Per-genre charts used to exist and now 404, so discovery comes from `related` instead:
-            // seed off a couple of tracks people are already listening to. Same shelf for guests and
-            // signed-in users, and it is the one source that can surface an artist you have never seen.
-            charts.take(6).filterIndexed { index, _ -> index % 3 == 1 }.take(2).forEachIndexed { index, seed ->
-                val related = runCatching { music.related(seed.id, limit = 24) }.getOrDefault(emptyList())
-                push("related-$index", "More like ${seed.title}", seed.artist, related)
-            }
-
-            if (session.accessToken != null) {
-                val followed = runCatching { music.followingFeed() }.getOrDefault(emptyList())
-                push("following", "New from who you follow", null, followed)
-
-                val seed = runCatching { music.randomLikedTrack() }.getOrNull()
-                if (seed != null) {
-                    val related = runCatching { music.related(seed.id, limit = 20) }.getOrDefault(emptyList())
-                    push("because", "Because you liked ${seed.title}", seed.artist, related)
+            val selections = runCatching { music.homeSelections() }.getOrDefault(emptyList())
+            serverShelves = selections
+                .filter { selection -> keep(selection.urn) }
+                .mapNotNull { selection ->
+                    val items = selection.items?.collection.orEmpty()
+                    val playlists = items.filterNot { it.isUser }
+                        .filter { it.id != 0L || !it.urn.isNullOrEmpty() }
+                        .map { it.asPlaylist() }
+                        .distinctBy { it.routeKey }
+                    val artists = items.filter { it.isUser }.filter { it.id != 0L }
+                        .map { it.asUser() }
+                        .distinctBy { it.id }
+                    if (playlists.isEmpty() && artists.isEmpty()) {
+                        null
+                    } else {
+                        Shelf(
+                            key = selection.urn,
+                            title = selection.title,
+                            subtitle = selection.social_proof ?: selection.description,
+                            playlists = playlists,
+                            artists = artists,
+                        )
+                    }
                 }
-            }
+            rebuild()
+        }
+    }
 
-            if (shelves.isEmpty()) {
-                _state.update {
-                    it.copy(
-                        loading = false,
-                        shelves = emptyList(),
-                        message = "Nothing loaded — check the connection and pull to retry",
-                    )
-                }
-            } else {
-                _state.update { it.copy(loading = false, shelves = shelves, message = null) }
-            }
-            runCatching { music.cacheTracks(shelves.flatMap { it.tracks }) }
+    /**
+     * SoundCloud's home is a single feed; guests get only the four public selections, signed-in users
+     * get the personalised ones. Two of the eleven are not wanted here (editorial by genre and
+     * "Buzzing"), so the rest are matched by urn.
+     */
+    private fun keep(urn: String): Boolean {
+        if (session.accessToken == null) return true
+        return KEPT.any { urn.startsWith(it) }
+    }
+
+    /** Rebuild the shelf list from the server feed plus whichever recents source is selected. */
+    private fun rebuild() {
+        val useDevice = settings.deviceRecents.value
+        val shelves = serverShelves
+            .filterNot { useDevice && it.key.startsWith(URN_RECENTS) }
+            .toMutableList()
+        if (useDevice && localRecents.isNotEmpty()) {
+            shelves.add(
+                0,
+                Shelf(key = "device-recents", title = "Recently played", tracks = localRecents.take(20)),
+            )
+        }
+        _state.update {
+            it.copy(
+                loading = false,
+                shelves = shelves,
+                message = if (shelves.isEmpty()) "Nothing loaded — check the connection and pull to retry" else null,
+            )
         }
     }
 
@@ -106,3 +122,17 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch { library.toggleLike(track) }
     }
 }
+
+private const val URN_RECENTS = "soundcloud:selections:recently-played"
+
+/** The sections of SoundCloud's home this app keeps, in the order the server sends them. */
+private val KEPT = listOf(
+    "soundcloud:selections:personalized-tracks",   // "More of what you like"
+    URN_RECENTS,                                   // "Recently Played"
+    "soundcloud:selections:made-for-you",          // "Made for you": Daily Drops, Weekly Wave
+    "soundcloud:selections:your-moods",            // "Mixed for <you>": Your Mix 1…10
+    "soundcloud:selections:personalized-albums",   // "Albums for you"
+    "soundcloud:selections:friends-of-friends",    // "New crew, suggested for you"
+    "soundcloud:selections:liked-by-",             // "Liked By": <user>'s Picks
+    "soundcloud:selections:artist-stations",       // "Discover with Stations"
+)

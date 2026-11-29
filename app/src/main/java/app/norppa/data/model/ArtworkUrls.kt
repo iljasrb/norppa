@@ -14,6 +14,9 @@ object ArtworkUrls {
 
     fun at(url: String?, pixels: Int): String? {
         if (url.isNullOrBlank()) return null
+        // Signed artwork (al.sndcdn.com/labs-…?q=…) is generated per playlist and its path is not a
+        // size-suffixed asset: rewriting it breaks the signature, so hand it over untouched.
+        if (url.contains("al.sndcdn.com") || url.contains("?")) return url
         val match = SUFFIX.find(url) ?: return url
         val base = url.substring(0, match.range.first)
         val extension = match.groupValues[2]

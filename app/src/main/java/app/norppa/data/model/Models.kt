@@ -1,6 +1,8 @@
 package app.norppa.data.model
 
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -88,7 +90,8 @@ data class PublisherMetadata(
 
 @Serializable
 data class Playlist(
-    val id: Long = 0L,
+    @Serializable(with = LenientIdSerializer::class) val id: Long = 0L,
+    val urn: String? = null,
     val kind: String? = null,
     val title: String = "",
     val description: String? = null,
@@ -106,6 +109,71 @@ data class Playlist(
 ) {
     val artworkBig: String?
         get() = ArtworkUrls.at(artwork_url, 500)
+
+    /** What the playlist route needs: system playlists ("Your Mix 1") are only addressable by urn. */
+    val routeKey: String get() = urn ?: id.toString()
+}
+
+/**
+ * One shelf of SoundCloud's home feed. `/mixed-selections` returns the whole page in one call;
+ * [items] mixes playlists (including "system-playlist" entries such as Your Mix or an artist station)
+ * with plain users.
+ */
+@Serializable
+data class Selection(
+    val urn: String = "",
+    val query_urn: String? = null,
+    val title: String = "",
+    val description: String? = null,
+    val style: String? = null,
+    val social_proof: String? = null,
+    val items: SelectionItems? = null,
+)
+
+@Serializable
+data class SelectionItems(val collection: List<SelectionItem> = emptyList())
+
+@Serializable
+data class SelectionCollection(
+    val collection: List<Selection> = emptyList(),
+    val next_href: String? = null,
+)
+
+@Serializable
+data class SelectionItem(
+    @Serializable(with = LenientIdSerializer::class) val id: Long = 0L,
+    val urn: String? = null,
+    val kind: String? = null,
+    val title: String = "",
+    val username: String = "",
+    val avatar_url: String? = null,
+    val artwork_url: String? = null,
+    /** Generated playlists often have no `artwork_url`; the cover is precomputed here instead. */
+    val calculated_artwork_url: String? = null,
+    val track_count: Int = 0,
+    val followers_count: Long = 0L,
+    val user: User? = null,
+    @SerialName("is_album") val isAlbum: Boolean = false,
+) {
+    val isUser: Boolean get() = kind == "user"
+
+    fun asPlaylist(): Playlist = Playlist(
+        id = id,
+        urn = urn,
+        kind = kind,
+        title = title,
+        artwork_url = artwork_url ?: calculated_artwork_url,
+        track_count = track_count,
+        user = user,
+        isAlbum = isAlbum,
+    )
+
+    fun asUser(): User = user ?: User(
+        id = id,
+        username = username,
+        avatar_url = avatar_url,
+        followers_count = followers_count,
+    )
 }
 
 @Serializable
@@ -148,3 +216,26 @@ data class RawCollection(
     val collection: kotlinx.serialization.json.JsonArray? = null,
     val next_href: String? = null,
 )
+
+/**
+ * Item ids arrive as numbers for ordinary playlists and as urns (`soundcloud:system-playlists:…`) for
+ * the generated ones, so accept both and keep 0 when there is no numeric part.
+ */
+object LenientIdSerializer : kotlinx.serialization.KSerializer<Long> {
+    override val descriptor =
+        kotlinx.serialization.descriptors.PrimitiveSerialDescriptor("LenientId", kotlinx.serialization.descriptors.PrimitiveKind.LONG)
+
+    override fun deserialize(decoder: kotlinx.serialization.encoding.Decoder): Long {
+        val jsonDecoder = decoder as? kotlinx.serialization.json.JsonDecoder
+            ?: return decoder.decodeLong()
+        val element = jsonDecoder.decodeJsonElement()
+        if (element is kotlinx.serialization.json.JsonPrimitive) {
+            element.longOrNull?.let { return it }
+            element.contentOrNull?.substringAfterLast(':')?.toLongOrNull()?.let { return it }
+        }
+        return 0L
+    }
+
+    override fun serialize(encoder: kotlinx.serialization.encoding.Encoder, value: Long) =
+        encoder.encodeLong(value)
+}

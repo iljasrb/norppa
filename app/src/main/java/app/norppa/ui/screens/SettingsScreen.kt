@@ -34,6 +34,7 @@ fun SettingsScreen(
 ) {
     val stationMode by viewModel.stationMode.collectAsStateWithLifecycle()
     val continueAfterQueue by viewModel.continueAfterQueue.collectAsStateWithLifecycle()
+    val deviceRecents by viewModel.deviceRecents.collectAsStateWithLifecycle()
 
     Column(
         Modifier
@@ -59,10 +60,17 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(8.dp))
         Text(
-            "PLAYBACK",
+            "HOME",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(start = Dimens.screenPadding, top = 8.dp, bottom = 4.dp),
+        )
+
+        Text(
+            "PLAYBACK",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = Dimens.screenPadding, top = 16.dp, bottom = 4.dp),
         )
 
         SettingSwitch(
@@ -71,6 +79,13 @@ fun SettingsScreen(
                 "similar sounds. Off: the whole visible list is queued instead, in its own order.",
             checked = stationMode,
             onCheckedChange = viewModel::setStationMode,
+        )
+        SettingSwitch(
+            title = "Recently played from this device",
+            description = "Off: the history SoundCloud keeps for your account. On: this phone's own " +
+                "history, which also works offline and while signed out.",
+            checked = deviceRecents,
+            onCheckedChange = viewModel::setDeviceRecents,
         )
         SettingSwitch(
             title = "Keep playing after a playlist",

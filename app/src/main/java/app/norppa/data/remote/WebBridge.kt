@@ -34,7 +34,7 @@ data class BridgeResponse(val code: Int, val body: String) {
  * from the activity and the WebView stays parked at 1x1 px.
  */
 @Singleton
-class WebBridge @Inject constructor() {
+class WebBridge @Inject constructor(private val session: SessionStore) {
 
     private var webView: WebView? = null
     private var loaded = false
@@ -58,6 +58,7 @@ class WebBridge @Inject constructor() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     loaded = true
+                    syncSession()
                 }
             }
             loadUrl("https://soundcloud.com/discover")
@@ -72,6 +73,26 @@ class WebBridge @Inject constructor() {
         // Keep the cookies the player/auth flows already collected for this session.
         CookieManager.getInstance().setAcceptCookie(true)
         webView = wv
+    }
+
+    /**
+     * The site rotates `oauth_token` whenever it loads, which invalidates the token this app stored
+     * at login: every authenticated call starts returning 401 while the bridge page keeps working.
+     * Reading the cookie back after each load keeps the stored session in step with the browser.
+     */
+    private fun syncSession() {
+        val cookie = CookieManager.getInstance().getCookie("https://soundcloud.com") ?: return
+        if (cookie.isBlank()) return
+        val token = cookie.split(';')
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("oauth_token=") }
+            ?.substringAfter('=')
+            ?.takeIf { it.length > 20 && !it.startsWith("null") }
+        if (token != null && token != session.accessToken) {
+            session.accessToken = token
+            android.util.Log.d("NorppaBridge", "session token refreshed from cookies")
+        }
+        if (cookie != session.cookies) session.cookies = cookie
     }
 
     suspend fun request(

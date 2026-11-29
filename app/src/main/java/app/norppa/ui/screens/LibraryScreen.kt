@@ -147,7 +147,7 @@ fun LibraryScreen(
                 SectionHeader("Your playlists")
             }
             items(state.playlists, key = { it.id }) { playlist ->
-                PlaylistRow(playlist) { actions.openPlaylist(playlist.id) }
+                PlaylistRow(playlist) { actions.openPlaylist(playlist.routeKey) }
             }
         }
 
