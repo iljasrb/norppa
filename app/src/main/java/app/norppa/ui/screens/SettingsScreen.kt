@@ -116,7 +116,7 @@ fun SettingsScreen(
             )
             Text(
                 quota?.let { "Resets at ${resetClock(it.resetEpochSeconds)}" }
-                    ?: "This session. Signed URLs are reused for 20 minutes, so replays are free.",
+                    ?: "This session. Stream URLs are reused while SoundCloud keeps accepting them.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp),
