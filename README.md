@@ -91,6 +91,9 @@ norppa follows it, with two switches in **Settings** (gear on Home):
 * **Keep playing after a playlist** (off by default) — when a playlist, a mix or the liked list runs
   out, playback continues with similar sounds of the last track instead of stopping.
 
+"Discover with Stations" cards on Home are stations, not track lists: tapping one plays the station's
+own tracks and then keeps extending, the way the official app behaves.
+
 Playlists, mixes, the liked list and artist pages always queue as themselves; only ad-hoc lists can
 turn into a station. A station keeps extending itself as it reaches its last track, so it does not
 run dry. One wrinkle: SoundCloud answers a lot of monetised seeds with nothing but Widevine-locked
