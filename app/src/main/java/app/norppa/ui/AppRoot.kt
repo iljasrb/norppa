@@ -69,9 +69,11 @@ import app.norppa.ui.screens.DownloadsScreen
 import app.norppa.ui.screens.FeedScreen
 import app.norppa.ui.screens.HomeScreen
 import app.norppa.ui.screens.LibraryScreen
+import app.norppa.ui.screens.LikedTracksScreen
 import app.norppa.ui.screens.LoginScreen
 import app.norppa.ui.screens.PlayerScreen
 import app.norppa.ui.screens.PlaylistScreen
+import app.norppa.ui.screens.PlaylistsScreen
 import app.norppa.ui.screens.SearchScreen
 import app.norppa.ui.screens.SettingsScreen
 import app.norppa.ui.theme.Dimens
@@ -88,10 +90,13 @@ class AppActions(
     val openPlayer: () -> Unit,
     val openPlaylist: (String) -> Unit,
     val openArtist: (Long) -> Unit,
+    val openLiked: () -> Unit,
+    val openPlaylists: () -> Unit,
     val openDownloads: () -> Unit,
     val openSettings: () -> Unit,
     /** Start an endless station from one of SoundCloud's "Discover with Stations" playlists. */
     val openStation: (String) -> Unit,
+    val openLogin: () -> Unit,
 )
 
 val LocalAppActions = staticCompositionLocalOf<AppActions> { error("no AppActions") }
@@ -133,9 +138,12 @@ fun AppRoot(
             openPlayer = { playerOpen = true },
             openPlaylist = { key -> nav.navigate("playlist/$key") },
             openArtist = { id -> nav.navigate("artist/$id") },
+            openLiked = { nav.navigate("liked") },
+            openPlaylists = { nav.navigate("playlists") },
             openDownloads = { nav.navigate("downloads") },
             openSettings = { nav.navigate("settings") },
             openStation = { key -> playback.startStation(key) },
+            openLogin = { nav.navigate("login") },
         )
     }
 
@@ -175,13 +183,9 @@ fun AppRoot(
                 composable("home") { HomeScreen() }
                 composable("feed") { FeedScreen() }
                 composable("search") { SearchScreen() }
-                composable("library") {
-                    LibraryScreen(
-                        onOpenDownloads = { nav.navigate("downloads") },
-                        onSignedOut = { nav.navigate("login") },
-                        onSignIn = { nav.navigate("login") },
-                    )
-                }
+                composable("library") { LibraryScreen() }
+                composable("liked") { LikedTracksScreen(onBack = { nav.popBackStack() }) }
+                composable("playlists") { PlaylistsScreen(onBack = { nav.popBackStack() }) }
                 composable("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
                 composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
                 composable("playlist/{playlistKey}") { PlaylistScreen(onBack = { nav.popBackStack() }) }
