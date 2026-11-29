@@ -9,6 +9,10 @@ import app.norppa.data.model.Track
 import app.norppa.data.model.User
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.SessionStore
+import app.norppa.di.ApplicationScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -19,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -34,7 +39,47 @@ class MusicRepository @Inject constructor(
     private val json: Json,
     private val db: NorppaDb,
     private val session: SessionStore,
+    @ApplicationScope private val scope: CoroutineScope,
 ) {
+
+    // ---- stream resolution ----
+
+    private data class CachedStream(val stream: PlayableStream, val expiresAt: Long)
+
+    /**
+     * Signed stream URLs, and the tracks being resolved right now.
+     *
+     * Neither is an optimisation detail: every `play()` used to fetch a URL per track of the whole
+     * list — the liked list is 389 tracks, each with up to four transcodings — and SoundCloud answers
+     * that volume with 429s. A signed URL stays good for a while, so a replay, a re-queue or a second
+     * caller (queue window and recommender asking at once) now costs nothing.
+     */
+    private val streams = ConcurrentHashMap<Long, CachedStream>()
+    private val resolving = ConcurrentHashMap<Long, Deferred<PlayableStream?>>()
+
+    /** Set when SoundCloud answers 429; while it is in the future, no stream call is attempted. */
+    @Volatile private var rateLimitedUntil = 0L
+
+    /** How long the current cool-down still has to run. Zero means stream calls are allowed. */
+    fun rateLimitedForMs(): Long =
+        (rateLimitedUntil - System.currentTimeMillis()).coerceAtLeast(0L)
+
+    /**
+     * Stay away until the quota window actually resets, as far as the response tells us. The
+     * documented budget for streams is 1,500 per 24 h, so guessing a cool-down is worse than
+     * reading it: `Retry-After` when present, else `X-Ratelimit-Reset` (epoch seconds), else a
+     * minute. Capped at an hour, because a longer silence than that is indistinguishable from the
+     * app being broken.
+     */
+    private fun noteRateLimited(response: retrofit2.Response<*>) {
+        val now = System.currentTimeMillis()
+        val retryAfter = response.headers()["Retry-After"]?.toLongOrNull()?.times(1_000L)
+        val reset = response.headers()["X-Ratelimit-Reset"]?.toLongOrNull()
+            ?.times(1_000L)?.minus(now)
+        val wait = (retryAfter ?: reset ?: 60_000L).coerceIn(5_000L, 3_600_000L)
+        val until = now + wait
+        if (until > rateLimitedUntil) rateLimitedUntil = until
+    }
 
     suspend fun me(): User = api.me().also { user ->
         session.setUserId(user.id)
@@ -181,6 +226,23 @@ class MusicRepository @Inject constructor(
      */
     suspend fun resolveStream(track: Track): PlayableStream? = withContext(Dispatchers.IO) {
         if (track.isDrm) return@withContext null
+        streams[track.id]?.let { cached ->
+            if (cached.expiresAt > System.currentTimeMillis()) return@withContext cached.stream
+            streams.remove(track.id)
+        }
+        if (rateLimitedForMs() > 0) return@withContext null
+        // Two callers can want the same track at the same moment (the queue window and the
+        // recommender). One fetch, both waiting on it.
+        val mine = scope.async(start = CoroutineStart.LAZY) { fetchStream(track) }
+        val running = resolving.putIfAbsent(track.id, mine) ?: mine.also { it.start() }
+        try {
+            running.await()
+        } finally {
+            resolving.remove(track.id, running)
+        }
+    }
+
+    private suspend fun fetchStream(track: Track): PlayableStream? {
         val candidates = track.media?.transcodings.orEmpty()
             .filter { it.format.protocol == "progressive" || it.format.protocol == "hls" }
             .sortedBy { candidate ->
@@ -194,14 +256,32 @@ class MusicRepository @Inject constructor(
                 }
             }
         for (candidate in candidates) {
-            val url = runCatching {
-                api.streamUrl(candidate.url, track.track_authorization).url
-            }.getOrNull()
+            if (rateLimitedForMs() > 0) return null
+            val response = runCatching { api.streamUrl(candidate.url, track.track_authorization) }
+                .getOrNull() ?: continue
+            if (response.code() == 429) {
+                // Trying the other transcodings now would only deepen the hole.
+                noteRateLimited(response)
+                return null
+            }
+            val url = response.body()?.url
             if (!url.isNullOrBlank()) {
-                return@withContext PlayableStream(url, hls = candidate.format.protocol == "hls")
+                val stream = PlayableStream(url, hls = candidate.format.protocol == "hls")
+                rememberStream(track.id, stream)
+                return stream
             }
         }
-        null
+        return null
+    }
+
+    private fun rememberStream(trackId: Long, stream: PlayableStream) {
+        val now = System.currentTimeMillis()
+        // Signed URLs carry a short-lived token; twenty minutes is comfortably inside it.
+        streams[trackId] = CachedStream(stream, now + 20 * 60_000L)
+        if (streams.size > 400) {
+            streams.entries.removeAll { (_, cached) -> cached.expiresAt <= now }
+            if (streams.size > 400) streams.clear()
+        }
     }
 
     // ---- local cache ----

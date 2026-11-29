@@ -42,6 +42,9 @@ class LibraryRepository @Inject constructor(
     private val _likedIds = MutableStateFlow<Set<Long>>(emptySet())
     val likedIds: StateFlow<Set<Long>> = _likedIds.asStateFlow()
 
+    /** When the like list was last pulled from the server, so opening Library twice does not re-page it. */
+    @Volatile private var lastLikeSync = 0L
+
     init {
         scope.launch {
             db.likedIds().collect { _likedIds.value = it.toSet() }
@@ -51,8 +54,13 @@ class LibraryRepository @Inject constructor(
     fun isLiked(trackId: Long): Boolean = trackId in _likedIds.value
 
     /** Pull the server's like list into Room so the UI can show hearts before the network answers. */
-    suspend fun syncLikes() = withContext(Dispatchers.IO) {
+    suspend fun syncLikes(force: Boolean = false) = withContext(Dispatchers.IO) {
         val me = session.userId.value ?: return@withContext
+        // One pull per half hour. The documented budget for like lists is 500 requests per 24 h and
+        // one pull is up to five pages, so syncing on every Library visit would spend it by lunch.
+        val startedAt = System.currentTimeMillis()
+        if (!force && startedAt - lastLikeSync < 30 * 60_000L) return@withContext
+        lastLikeSync = startedAt
         val remote = mutableListOf<LikeItem>()
         var page = runCatching { api.userLikes(me, limit = 200) }.getOrNull() ?: return@withContext
         remote += page.collection
