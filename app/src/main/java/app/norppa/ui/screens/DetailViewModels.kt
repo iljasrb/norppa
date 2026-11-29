@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.exoplayer.offline.Download
+import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Comment
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
@@ -147,17 +148,33 @@ class CommentsViewModel @Inject constructor(
     }
 }
 
+data class DownloadItem(val download: Download, val track: Track?)
+
 data class DownloadsUiState(
-    val downloads: List<Download> = emptyList(),
+    val items: List<DownloadItem> = emptyList(),
 )
 
 @HiltViewModel
 class DownloadsViewModel @Inject constructor(
     private val downloads: DownloadRepository,
+    private val music: MusicRepository,
+    private val db: NorppaDb,
 ) : ViewModel() {
 
     val state: StateFlow<DownloadsUiState> = downloads.downloads()
-        .map { DownloadsUiState(it) }
+        .map { list ->
+            DownloadsUiState(
+                list.map { download ->
+                    // Requests created before the metadata blob existed (or by an older build) have
+                    // no track JSON in them; fall back to the local track cache by id.
+                    val track = downloads.trackOf(download)
+                        ?: download.request.id.toLongOrNull()
+                            ?.let { db.track(it) }
+                            ?.let { music.decodeCached(it) }
+                    DownloadItem(download, track)
+                }
+            )
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DownloadsUiState())
 
     fun remove(trackId: Long) = downloads.remove(trackId)

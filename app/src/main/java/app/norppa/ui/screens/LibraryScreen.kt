@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -53,6 +54,7 @@ import app.norppa.ui.theme.Dimens
 fun LibraryScreen(
     onOpenDownloads: () -> Unit,
     onSignedOut: () -> Unit,
+    onSignIn: () -> Unit,
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -71,6 +73,7 @@ fun LibraryScreen(
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .then(if (state.signedIn) Modifier else Modifier.clickable(onClick = onSignIn))
                     .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -87,15 +90,22 @@ fun LibraryScreen(
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        if (state.signedIn) "SoundCloud account" else "Browsing as a guest",
+                        if (state.signedIn) "SoundCloud account" else "Browsing as a guest · tap to sign in",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (state.signedIn) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.primary,
                     )
                 }
                 if (state.signedIn) {
                     IconButton(onClick = { viewModel.logout(onSignedOut) }) {
                         Icon(Icons.Filled.Logout, contentDescription = "Sign out")
                     }
+                } else {
+                    Icon(
+                        Icons.Filled.ChevronRight,
+                        contentDescription = "Sign in",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

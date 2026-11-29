@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.ui.LocalAppActions
@@ -79,7 +80,8 @@ fun PlayerScreen(
     val actions = LocalAppActions.current
     val state by playback.state.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
-    val downloadedIds by viewModel.downloadedIds.collectAsStateWithLifecycle()
+    val downloadStatuses by viewModel.downloadStatuses.collectAsStateWithLifecycle()
+    val pendingDownloads by viewModel.pendingDownloads.collectAsStateWithLifecycle()
     val track = state.current
 
     var showComments by remember { mutableStateOf(false) }
@@ -295,18 +297,53 @@ fun PlayerScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 LikeButton(liked = track.id in likedIds) { viewModel.toggleLike(track) }
+                val status = downloadStatuses[track.id]
+                val pending = track.id in pendingDownloads
+                val active = status != null && status.isActive
                 IconButton(
                     onClick = {
-                        if (track.id in downloadedIds) viewModel.removeDownload(track.id)
-                        else viewModel.download(track)
+                        when {
+                            pending || active -> viewModel.cancelDownload(track.id)
+                            status?.isComplete == true -> viewModel.removeDownload(track.id)
+                            else -> viewModel.download(track)
+                        }
                     },
                 ) {
-                    Icon(
-                        if (track.id in downloadedIds) Icons.Filled.CheckCircle else Icons.Filled.Download,
-                        contentDescription = "Download",
-                        tint = if (track.id in downloadedIds) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    // Fixed 40dp slot: the progress ring replaces the icon in place, so starting a
+                    // download never reflows the row.
+                    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                        when {
+                            pending -> CircularProgressIndicator(
+                                Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            active && status != null -> {
+                                CircularProgressIndicator(
+                                    progress = { status.progress },
+                                    modifier = Modifier.size(30.dp),
+                                    strokeWidth = 3.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                )
+                                Text(
+                                    "${(status.progress * 100).toInt()}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            status?.isComplete == true -> Icon(
+                                Icons.Filled.CheckCircle,
+                                contentDescription = "Downloaded",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            else -> Icon(
+                                Icons.Filled.Download,
+                                contentDescription = "Download",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
                 IconButton(
                     onClick = {

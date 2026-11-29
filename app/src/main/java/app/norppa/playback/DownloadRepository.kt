@@ -18,44 +18,71 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** What the UI needs to draw one download: its Media3 state plus a 0..1 progress value. */
+data class DownloadStatus(
+    val trackId: Long,
+    val state: Int,
+    val progress: Float,
+) {
+    val isActive: Boolean get() = state == Download.STATE_QUEUED || state == Download.STATE_DOWNLOADING
+    val isComplete: Boolean get() = state == Download.STATE_COMPLETED
+}
+
 /**
  * Offline = filling the same Media3 cache playback reads from, so a downloaded track simply plays
- * with no network and the download list is the cache's own index.
+ * with no network. The track's own JSON rides along in the download request's `data` blob, which is
+ * the only place Media3 keeps per-download metadata — that is what lets the downloads screen show a
+ * title and cover instead of a numeric id.
  */
 @Singleton
 class DownloadRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val music: MusicRepository,
     private val manager: DownloadManager,
+    private val json: Json,
 ) {
 
-    private val _busy = MutableStateFlow<Set<Long>>(emptySet())
-    val busy: StateFlow<Set<Long>> = _busy.asStateFlow()
+    private val _pending = MutableStateFlow<Set<Long>>(emptySet())
+
+    /** Tracks whose stream is still being resolved, before Media3 knows about the download. */
+    val pending: StateFlow<Set<Long>> = _pending.asStateFlow()
 
     fun downloads(): Flow<List<Download>> = flow {
         while (true) {
             emit(readAll())
-            delay(1200)
+            delay(1000)
         }
     }
 
-    fun downloadedIds(): Flow<Set<Long>> = downloads().map { list ->
-        list.filter { it.state == Download.STATE_COMPLETED }
-            .mapNotNull { it.request.id.toLongOrNull() }
-            .toSet()
+    fun statuses(): Flow<Map<Long, DownloadStatus>> = downloads().map { list ->
+        list.mapNotNull { download ->
+            val id = download.request.id.toLongOrNull() ?: return@mapNotNull null
+            id to DownloadStatus(id, download.state, (download.percentDownloaded / 100f).coerceIn(0f, 1f))
+        }.toMap()
+    }
+
+    fun downloadedIds(): Flow<Set<Long>> = statuses().map { map ->
+        map.filterValues { it.isComplete }.keys
+    }
+
+    /** The track a download belongs to, recovered from the request's data blob. */
+    fun trackOf(download: Download): Track? {
+        val bytes = download.request.data ?: return null
+        if (bytes.isEmpty()) return null
+        return runCatching { json.decodeFromString(Track.serializer(), String(bytes)) }.getOrNull()
     }
 
     private suspend fun readAll(): List<Download> = withContext(Dispatchers.IO) {
         runCatching {
             val cursor = manager.downloadIndex.getDownloads()
             try {
-                buildList {
-                    while (cursor.moveToNext()) add(cursor.download)
-                }
+                buildList { while (cursor.moveToNext()) add(cursor.download) }
             } finally {
                 cursor.close()
             }
@@ -66,13 +93,26 @@ class DownloadRepository @Inject constructor(
         val stream = music.resolveStream(track) ?: return@withContext false
         val request = DownloadRequest.Builder(track.id.toString(), Uri.parse(stream.url))
             .setMimeType(if (stream.hls) MimeTypes.APPLICATION_M3U8 else MimeTypes.AUDIO_MPEG)
+            .setData(json.encodeToString(Track.serializer(), track).toByteArray())
             .build()
-        runCatching {
+        _pending.update { it + track.id }
+        val sent = runCatching {
             DownloadService.sendAddDownload(context, NorppaDownloadService::class.java, request, true)
         }.isSuccess
+        // Hold the spinner until Media3 actually reports the download, so the UI never flickers back
+        // to the "not downloaded" icon for the ~second the request sits in the service queue.
+        repeat(20) {
+            if (runCatching { manager.downloadIndex.getDownload(track.id.toString()) }.getOrNull() != null) {
+                return@repeat
+            }
+            delay(100)
+        }
+        _pending.update { it - track.id }
+        sent
     }
 
     fun remove(trackId: Long) {
+        _pending.update { it - trackId }
         runCatching {
             DownloadService.sendRemoveDownload(
                 context,
