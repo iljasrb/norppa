@@ -1,6 +1,7 @@
 package app.norppa.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -42,6 +44,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +85,14 @@ fun PlayerScreen(
     var showComments by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
+    // A seek is asynchronous; until the player reports a position near the target, show the target
+    // so the thumb does not visibly jump back to where it was.
+    var pendingSeekMs by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(state.positionMs) {
+        pendingSeekMs?.let { target ->
+            if (kotlin.math.abs(state.positionMs - target) < 2_000L) pendingSeekMs = null
+        }
+    }
     val commentsState by commentsViewModel.state.collectAsStateWithLifecycle()
 
     if (showComments && track != null) {
@@ -102,8 +113,13 @@ fun PlayerScreen(
     }
 
     val duration = if (state.durationMs > 0) state.durationMs else track.duration
+    val shownPositionMs = when {
+        dragging -> (dragValue * duration).toLong()
+        pendingSeekMs != null -> pendingSeekMs!!
+        else -> state.positionMs
+    }
     val fraction = if (duration > 0) {
-        (if (dragging) dragValue else state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+        (shownPositionMs.toFloat() / duration).coerceIn(0f, 1f)
     } else 0f
 
     LazyColumn(
@@ -129,8 +145,13 @@ fun PlayerScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                if (state.buffering || state.preparing) {
-                    LoadingBox(Modifier.width(56.dp))
+                // Fixed-size slot: a loading indicator that changes the row's height would push the
+                // whole player down every time a seek buffers (and move the seek bar out from under
+                // the finger), so buffering is shown on the play button instead.
+                Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                    if (state.preparing) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    }
                 }
             }
         }
@@ -173,7 +194,14 @@ fun PlayerScreen(
         }
 
         item {
-            Column(Modifier.padding(horizontal = 16.dp)) {
+            // The seek bar spans the full width, so its ends sit inside the system's edge-swipe
+            // (back) zone: without this, starting a drag near either edge runs the predictive-back
+            // animation and slides the player down instead of scrubbing.
+            Column(
+                Modifier
+                    .padding(horizontal = 16.dp)
+                    .systemGestureExclusion()
+            ) {
                 Slider(
                     value = fraction,
                     onValueChange = {
@@ -181,13 +209,15 @@ fun PlayerScreen(
                         dragValue = it
                     },
                     onValueChangeFinished = {
+                        val target = (dragValue * duration).toLong()
                         dragging = false
-                        playback.seekTo((dragValue * duration).toLong())
+                        pendingSeekMs = target
+                        playback.seekTo(target)
                     },
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
-                        formatDuration(if (dragging) (dragValue * duration).toLong() else state.positionMs),
+                        formatDuration(shownPositionMs),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -228,11 +258,19 @@ fun PlayerScreen(
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                     ),
                 ) {
-                    Icon(
-                        if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (state.isPlaying) "Pause" else "Play",
-                        modifier = Modifier.size(36.dp),
-                    )
+                    if (state.buffering) {
+                        CircularProgressIndicator(
+                            Modifier.size(26.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Icon(
+                            if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (state.isPlaying) "Pause" else "Play",
+                            modifier = Modifier.size(36.dp),
+                        )
+                    }
                 }
                 IconButton(onClick = playback::next, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.SkipNext, contentDescription = "Next", modifier = Modifier.size(32.dp))
