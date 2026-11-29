@@ -9,3 +9,7 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# signing material never belongs in the repo
+*.jks
+*.keystore

@@ -1,0 +1,118 @@
+name: Release
+
+# A tag is the release: `git tag v0.0.2 && git push origin v0.0.2`.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v0.0.1"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # v0.0.1 -> 0.0.1 (versionName) and 1 (versionCode = major*10000 + minor*100 + patch).
+      - name: Work out the version from the tag
+        id: v
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          name="${TAG#v}"
+          if ! [[ "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag '$TAG' is not vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "$name"
+          code=$(( major * 10000 + minor * 100 + patch ))
+          {
+            echo "name=$name"
+            echo "code=$code"
+          } >> "$GITHUB_OUTPUT"
+          echo "norppa $name, versionCode $code"
+
+      - name: Unpack the signing key
+        env:
+          NORPPA_KEYSTORE_BASE64: ${{ secrets.NORPPA_KEYSTORE_BASE64 }}
+          NORPPA_KEYSTORE_PASSWORD: ${{ secrets.NORPPA_KEYSTORE_PASSWORD }}
+          NORPPA_KEY_ALIAS: ${{ secrets.NORPPA_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "${NORPPA_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::NORPPA_KEYSTORE_BASE64 is not set — the APK would be unsigned"
+            exit 1
+          fi
+          printf '%s' "$NORPPA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          # Proves the key, alias and password agree before a 5-minute build runs.
+          keytool -list -keystore "$RUNNER_TEMP/release.jks" \
+            -storepass "$NORPPA_KEYSTORE_PASSWORD" -alias "$NORPPA_KEY_ALIAS" > /dev/null
+
+      - name: Build the release APK
+        env:
+          NORPPA_KEYSTORE: ${{ runner.temp }}/release.jks
+          NORPPA_KEYSTORE_PASSWORD: ${{ secrets.NORPPA_KEYSTORE_PASSWORD }}
+          NORPPA_KEY_ALIAS: ${{ secrets.NORPPA_KEY_ALIAS }}
+          NORPPA_KEY_PASSWORD: ${{ secrets.NORPPA_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease \
+            -PnorppaVersionName="${{ steps.v.outputs.name }}" \
+            -PnorppaVersionCode="${{ steps.v.outputs.code }}"
+
+      - name: Verify and name the APK
+        id: apk
+        run: |
+          set -euo pipefail
+          src=app/build/outputs/apk/release/app-release.apk
+          apk="norppa-${{ steps.v.outputs.name }}.apk"
+          cp "$src" "$apk"
+          build_tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$build_tools/apksigner" verify --print-certs "$apk"
+          echo "sha256=$(sha256sum "$apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: norppa-${{ steps.v.outputs.name }}
+          path: norppa-${{ steps.v.outputs.name }}.apk
+          if-no-files-found: error
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: norppa ${{ steps.v.outputs.name }}
+          files: norppa-${{ steps.v.outputs.name }}.apk
+          fail_on_unmatched_files: true
+          body: |
+            Android 8.0+ (`minSdk` 26). Install over any earlier norppa release — every build is
+            signed with the same key, so updates keep your login and downloads.
+
+            `sha256` `${{ steps.apk.outputs.sha256 }}`
+
+            Unofficial client, not affiliated with SoundCloud: it talks to their private `api-v2`,
+            so playback can break or be throttled at any time. No uploads, reposts, comment writing
+            or casting. Go+ tracks are skipped, DRM tracks play through Widevine.
