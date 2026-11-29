@@ -74,6 +74,10 @@ Refusing to substitute a track is also verified: SoundCloud serves some tracks o
 streamed" instead of silently starting the next playable track in the queue (which is what an earlier
 build did, via a `coerceAtLeast(0)` index fallback).
 
+Downloads are verified too: the player's download button shows live progress (observed 0 → 16 → 37 → 64
+on a 2 h 14 m mix), the request carries the track JSON so the downloads screen shows title, artist and
+duration instead of an id, and older requests without that blob fall back to the local track cache.
+
 **Not verified:** the signed-in half of the app — login capture, likes, playlists, follows, comments
 and the download service — because that needs a real SoundCloud account. The code paths are written
 against the endpoints resona and the web player use, but they are unexercised. The write bridge

@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import app.norppa.data.model.Track
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.playback.DownloadRepository
+import app.norppa.playback.DownloadStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -20,11 +21,15 @@ class PlayerViewModel @Inject constructor(
 
     val likedIds: StateFlow<Set<Long>> = library.likedIds
 
-    val downloadedIds: StateFlow<Set<Long>> = downloads.downloadedIds().stateIn(
+    /** Per-track download state, so the player's download button can show live progress. */
+    val downloadStatuses: StateFlow<Map<Long, DownloadStatus>> = downloads.statuses().stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(3_000),
-        emptySet(),
+        emptyMap(),
     )
+
+    /** Tracks whose stream is still being resolved (spinner between tap and first byte). */
+    val pendingDownloads: StateFlow<Set<Long>> = downloads.pending
 
     fun toggleLike(track: Track) {
         viewModelScope.launch { library.toggleLike(track) }
@@ -35,4 +40,6 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun removeDownload(trackId: Long) = downloads.remove(trackId)
+
+    fun cancelDownload(trackId: Long) = downloads.remove(trackId)
 }

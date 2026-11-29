@@ -46,6 +46,12 @@ class LibraryViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            session.loggedIn.collect { signedIn ->
+                _state.update { it.copy(signedIn = signedIn) }
+                if (signedIn) refresh()
+            }
+        }
+        viewModelScope.launch {
             db.likedTracks().collect { entities ->
                 val tracks = entities.mapNotNull { music.decodeCached(it) }
                 _state.update { it.copy(liked = tracks) }

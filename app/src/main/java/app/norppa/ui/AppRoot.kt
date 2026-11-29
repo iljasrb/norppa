@@ -160,8 +160,11 @@ fun AppRoot(
                 composable("login") {
                     LoginScreen(
                         onSignedIn = {
+                            // Whatever route got us here (first launch or the guest panel in
+                            // Library), land on Home with nothing stale underneath.
                             nav.navigate("home") {
-                                popUpTo("login") { inclusive = true }
+                                popUpTo(nav.graph.id) { inclusive = false }
+                                launchSingleTop = true
                             }
                         },
                         onShown = onLoginScreenShown,
@@ -173,9 +176,8 @@ fun AppRoot(
                 composable("library") {
                     LibraryScreen(
                         onOpenDownloads = { nav.navigate("downloads") },
-                        onSignedOut = {
-                            nav.navigate("login") { popUpTo(0) }
-                        },
+                        onSignedOut = { nav.navigate("login") },
+                        onSignIn = { nav.navigate("login") },
                     )
                 }
                 composable("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
