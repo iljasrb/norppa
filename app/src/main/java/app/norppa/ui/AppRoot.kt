@@ -227,10 +227,20 @@ fun AppRoot(
                 }
                 if (showTabs) {
                     BottomTabs(current = route) { target ->
-                        nav.navigate(target) {
-                            popUpTo("home") { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
+                        if (route != null && tabs.none { it.route == route }) {
+                            // A detail page (album, playlist, artist, settings) is not a tab: drop
+                            // back to Home first, then land on the requested tab. Save/restore state
+                            // here would restore the very page we are trying to leave.
+                            nav.popBackStack("home", inclusive = false)
+                            if (target != "home") {
+                                nav.navigate(target) { launchSingleTop = true }
+                            }
+                        } else {
+                            nav.navigate(target) {
+                                popUpTo("home") { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
                         }
                     }
                 }
