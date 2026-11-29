@@ -232,7 +232,7 @@ class PlaybackConnection @Inject constructor(
             }
             if (batch.isEmpty()) break
             batch.forEach { track ->
-                if (track.id != seedId && seen.add(track.id)) out += track
+                if (track.id != seedId && !track.isGoPlusLocked && seen.add(track.id)) out += track
             }
             offset += batch.size
             pages++
@@ -350,10 +350,12 @@ class PlaybackConnection @Inject constructor(
                 _state.update {
                     it.copy(
                         preparing = false,
-                        message = if (music.rateLimitedForMs() > 0) {
-                            "SoundCloud is rate-limiting playback — try again in a minute"
-                        } else {
-                            "Couldn't find a playable stream"
+                        message = when {
+                            music.rateLimitedForMs() > 0 ->
+                                "SoundCloud is rate-limiting playback — try again in a minute"
+                            window.all { it.isGoPlusLocked } ->
+                                "Go+ only — SoundCloud does not stream these without a subscription"
+                            else -> "Couldn't find a playable stream"
                         },
                     )
                 }
@@ -368,12 +370,10 @@ class PlaybackConnection @Inject constructor(
             // SoundCloud's feed is full of tracks that only exist as Widevine or Go+ streams. Playing
             // nothing and showing an error made the app feel broken; say why, then play the next
             // track that does work — named, so it is never a silent substitution.
-            val notice = when {
-                tapped != null && startedAt < 0 -> unavailableNotice(tapped, resolved.first().first.title)
-                // A Go+ track still resolves — but only its 30-second taster, and a song that stops
-                // on its own reads as a bug unless we say so first.
-                tapped?.isGoPlusLocked == true -> "“${tapped.title}” is Go+ only — playing the 30 s preview"
-                else -> null
+            val notice = if (tapped != null && startedAt < 0) {
+                unavailableNotice(tapped, resolved.first().first.title)
+            } else {
+                null
             }
             pendingTail = source.drop(from + window.size)
             queue = resolved.map { it.first }

@@ -628,7 +628,7 @@ private fun StreamDetailsSheet(audio: AudioStats?, track: Track) {
         StreamDetailRow(
             "Playable",
             when {
-                track.isGoPlusLocked -> "Go+ only · 30 s preview"
+                track.isGoPlusLocked -> "Go+ only"
                 track.isDrm -> "Yes · Widevine"
                 !track.streamable -> "No"
                 else -> "Yes"

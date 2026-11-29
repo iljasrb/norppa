@@ -269,6 +269,9 @@ class MusicRepository @Inject constructor(
      * same call also hands back the Widevine licence ticket.
      */
     suspend fun resolveStream(track: Track): PlayableStream? = withContext(Dispatchers.IO) {
+        // Checked before the caches too: a 30 s snippet cached from an earlier build must not be
+        // served for a track the account is not entitled to.
+        if (track.isGoPlusLocked) return@withContext null
         val now = System.currentTimeMillis()
         // A licence ticket is single-use-ish, so DRM streams are never cached: re-resolve every time.
         if (!track.isDrm) {
@@ -304,6 +307,9 @@ class MusicRepository @Inject constructor(
 
     private suspend fun fetchStream(track: Track): PlayableStream? {
         val candidates = track.media?.transcodings.orEmpty()
+            // Go+ is decided by the server, not by us: a non-entitled account is only ever offered a
+            // "snipped" ~30 s rendition, so those are dropped here rather than played as a taster.
+            .filter { candidate -> candidate.snipped != true && !candidate.url.contains("/preview/") }
             .filter { candidate ->
                 when (candidate.format.protocol) {
                     "progressive", "hls" -> true
