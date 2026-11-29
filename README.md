@@ -48,6 +48,27 @@ actually plays, with progressive preferred when a track still has it. Tracks gat
 back as `policy: "SNIP"` (30-second preview) or DRM-encrypted transcodings; those are reported as
 unplayable instead of being retried forever.
 
+## The queue
+
+What plays next is SoundCloud's decision, not the shelf you happened to tap. Their recommender is
+`GET /tracks/{id}/related`, whose response names the model it came from (`query_urn:
+soundcloud:similarsounds:<hash>`, `variant: pw2v`) and pages with `next_href`. The old station calls
+(`/stations/soundcloud:system:track:{id}/next`) are 404 now, so this is the live algorithm surface.
+
+norppa follows it, with two switches in **Settings** (gear on Home):
+
+* **Taps start a station** (on by default) — a track tapped in a shelf, in search results or in the
+  feed queues only that track plus what the recommender puts after it. Turn it off and the whole
+  visible list is queued in its own order, which is what the app used to do.
+* **Keep playing after a playlist** (off by default) — when a playlist, a mix or the liked list runs
+  out, playback continues with similar sounds of the last track instead of stopping.
+
+Playlists, mixes, the liked list and artist pages always queue as themselves; only ad-hoc lists can
+turn into a station. A station keeps extending itself as it reaches its last track, so it does not
+run dry. One wrinkle: SoundCloud answers a lot of monetised seeds with nothing but Widevine-locked
+tracks, which norppa refuses to play — so the station builder pages past them (up to three pages)
+instead of handing you a one-song "station".
+
 ## Artwork
 
 api-v2 always returns covers as `…-large.jpg`, which is **100×100**. The same asset is published at

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +59,9 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = { actions.openSettings() }) {
+                    Icon(Icons.Filled.Settings, contentDescription = "Settings", modifier = Modifier.size(22.dp))
+                }
                 IconButton(onClick = viewModel::refresh) {
                     Icon(Icons.Filled.Refresh, contentDescription = "Refresh", modifier = Modifier.size(22.dp))
                 }
@@ -69,7 +73,7 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
             item {
                 TrackShelf(
                     tracks = state.recents.take(12),
-                    onPlay = { index -> actions.play(state.recents, index) },
+                    onPlay = { index -> actions.play(state.recents, index, true) },
                 )
             }
         }
@@ -82,7 +86,7 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
             item(key = "shelf-${shelf.key}") {
                 TrackShelf(
                     tracks = shelf.tracks,
-                    onPlay = { index -> actions.play(shelf.tracks, index) },
+                    onPlay = { index -> actions.play(shelf.tracks, index, true) },
                 )
             }
         }
