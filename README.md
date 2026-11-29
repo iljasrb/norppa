@@ -15,8 +15,8 @@
 
 ## Caution
 
-Unofficial, not affiliated with SoundCloud. It talks to their **private** `api-v2`, against their
-Terms of Use — your account, your risk.
+Unofficial, not affiliated with SoundCloud. Using it may not comply with SoundCloud's Terms of Use —
+your risk.
 
 ## Credits
 
