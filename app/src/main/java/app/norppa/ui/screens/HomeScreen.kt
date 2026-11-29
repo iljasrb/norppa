@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -14,7 +16,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.Image
 import androidx.compose.material3.Icon
+import androidx.compose.foundation.Image
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,9 +26,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.norppa.R
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.EmptyState
@@ -55,11 +61,13 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
                     .padding(horizontal = Dimens.screenPadding, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "norppa",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
+                Image(
+                    painter = painterResource(R.drawable.ic_norppa_logo),
+                    contentDescription = "norppa",
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .wrapContentWidth(Alignment.Start),
                 )
                 IconButton(onClick = { actions.openSettings() }) {
                     Icon(Icons.Filled.Settings, contentDescription = "Settings", modifier = Modifier.size(22.dp))
