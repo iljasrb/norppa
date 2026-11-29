@@ -104,6 +104,9 @@ interface NorppaDb {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putStream(entry: StreamEntity)
 
+    @Query("DELETE FROM stream_cache WHERE id = :id")
+    suspend fun forgetStream(id: Long)
+
     @Query("DELETE FROM stream_cache WHERE expiresAt < :now")
     suspend fun pruneStreams(now: Long)
 }

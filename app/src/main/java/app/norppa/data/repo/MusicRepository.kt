@@ -284,6 +284,10 @@ class MusicRepository @Inject constructor(
             }
             // The database copy is what makes a restart free: the URL is signed, not tied to the process.
             db.stream(track.id)?.takeIf { it.expiresAt > now }?.let { cached ->
+                android.util.Log.i(
+                    "NorppaStream",
+                    "cached ${track.id} ${cached.url.substringBefore('?')}",
+                )
                 val stream = PlayableStream(cached.url, cached.hls)
                 streams[track.id] = CachedStream(stream, cached.expiresAt)
                 _usage.update { it.copy(cacheHits = it.cacheHits + 1) }
@@ -332,6 +336,12 @@ class MusicRepository @Inject constructor(
             val response = runCatching { api.streamUrl(candidate.url, track.track_authorization) }
                 .getOrNull() ?: continue
             readQuota(response)
+            if (!response.isSuccessful) {
+                android.util.Log.w(
+                    "NorppaStream",
+                    "${track.id} ${candidate.format.protocol} -> ${response.code()}",
+                )
+            }
             if (response.code() == 429) {
                 // Trying the other transcodings now would only deepen the hole.
                 noteRateLimited(response)
@@ -347,6 +357,10 @@ class MusicRepository @Inject constructor(
                     hls = candidate.format.protocol != "progressive",
                     licenseUri = ticket?.let { "$LICENSE_HOST/playback/widevine?license_token=$it" }
                         .takeIf { encrypted },
+                )
+                android.util.Log.i(
+                    "NorppaStream",
+                    "fresh ${track.id} ${url.substringBefore('?')}",
                 )
                 // Encrypted streams carry a one-shot ticket, so they skip the caches.
                 if (!stream.isDrm) rememberStream(track.id, stream)
@@ -382,6 +396,15 @@ class MusicRepository @Inject constructor(
         if (limit != null && remaining != null && reset != null) {
             _quota.value = StreamQuota(limit, remaining, reset)
         }
+    }
+
+    /**
+     * Drops a URL that stopped working. The CDN signs URLs to a device and a moment in time, so one
+     * that played an hour ago can answer 403 today; the cure is to ask for a new one.
+     */
+    suspend fun forgetStream(trackId: Long) = withContext(Dispatchers.IO) {
+        streams.remove(trackId)
+        db.forgetStream(trackId)
     }
 
     private fun rememberStream(trackId: Long, stream: PlayableStream) {

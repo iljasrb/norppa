@@ -61,6 +61,12 @@ android {
         compose = true
         buildConfig = true
     }
+    // `./gradlew :app:assembleRelease -PnorppaLogHttp` turns the OkHttp log on in a release build,
+    // which is otherwise silent.
+    buildTypes.forEach { type ->
+        val logHttp = (findProperty("norppaLogHttp") as String?)?.toBoolean() ?: false
+        type.buildConfigField("boolean", "LOG_HTTP", "$logHttp")
+    }
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/DEPENDENCIES")
     }

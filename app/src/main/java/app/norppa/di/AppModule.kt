@@ -70,7 +70,7 @@ object AppModule {
         base.newBuilder()
             .addInterceptor(auth)
             .apply {
-                if (app.norppa.BuildConfig.DEBUG) {
+                if (app.norppa.BuildConfig.DEBUG || app.norppa.BuildConfig.LOG_HTTP) {
                     addInterceptor(
                         HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BASIC }
                     )
