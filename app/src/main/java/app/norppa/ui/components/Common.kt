@@ -246,25 +246,7 @@ fun TrackShelf(
                     .width(Dimens.shelfCardWidth)
                     .clickable { onPlay(tracks.indexOf(track)) }
             ) {
-                Box {
-                    Artwork(track.artwork_url, Dimens.shelfArtwork, radius = 10.dp)
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
+                Artwork(track.artwork_url, Dimens.shelfArtwork, radius = 10.dp)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     track.title,

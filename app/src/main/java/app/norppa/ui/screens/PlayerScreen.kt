@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +53,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -454,11 +456,21 @@ fun PlayerScreen(
                         }
                     }
                 }
-                IconButton(
-                    onClick = {
-                        showComments = true
-                        commentsViewModel.load(track.id)
-                    },
+                // A plain IconButton cannot host this: it clips its content to the 48dp circle, and
+                // it would put the badge on the circle's corner rather than on the icon's. So the
+                // touch target is a 48dp box with an unbounded ripple, and the badge hugs the glyph.
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(bounded = false, radius = 24.dp),
+                            onClick = {
+                                showComments = true
+                                commentsViewModel.load(track.id)
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
                     BadgedBox(
                         badge = {
