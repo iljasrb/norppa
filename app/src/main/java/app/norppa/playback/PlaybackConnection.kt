@@ -9,7 +9,9 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.norppa.data.SettingsStore
@@ -69,6 +71,9 @@ data class PlaybackUiState(
 /** How many tracks ahead of the current one are resolved and queued at a time. */
 private const val WINDOW = 8
 
+/** HTTP statuses that mean "this URL is no longer good", not "this track cannot play". */
+private val RETRYABLE_HTTP = setOf(401, 403, 404, 410)
+
 /**
  * The one place the UI talks to playback. Wraps a [MediaController] into Compose-friendly state and
  * owns the queue: SoundCloud only hands out short-lived signed URLs, so a track has to be resolved
@@ -126,6 +131,19 @@ class PlaybackConnection @Inject constructor(
             }
         }
 
+        override fun onPlayerError(error: PlaybackException) {
+            val index = controller?.currentMediaItemIndex ?: return
+            val track = queue.getOrNull(index) ?: return
+            val http = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+            android.util.Log.w("NorppaPlayback", "${track.id} failed (${http ?: error.errorCodeName})")
+            if (http != null && http in RETRYABLE_HTTP && retried.add(track.id)) {
+                // A signed URL that has gone stale answers 401/403/404/410. Ask for a new one once.
+                refreshItem(track, index)
+            } else {
+                _state.update { it.copy(message = "“${track.title}” did not play") }
+            }
+        }
+
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             _state.update { it.copy(shuffle = shuffleModeEnabled) }
         }
@@ -140,12 +158,18 @@ class PlaybackConnection @Inject constructor(
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
         future.addListener({
-            runCatching { future.get() }.onSuccess { c ->
+            val bound = runCatching { future.get() }
+            bound.onSuccess { c ->
                 controller = c
                 c.addListener(listener)
                 _state.update { it.copy(connected = true) }
                 sync()
                 startTicker()
+            }
+            // A failed bind used to be invisible: the app just never played anything.
+            bound.onFailure { error ->
+                android.util.Log.e("NorppaPlayback", "media session bind failed", error)
+                _state.update { it.copy(message = "Player unavailable: ${error.javaClass.simpleName}") }
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -395,6 +419,25 @@ class PlaybackConnection @Inject constructor(
                 )
             }
             if (queue.size == 1) extendQueue()
+        }
+    }
+
+    /** One re-resolve per track per session; a track that keeps failing should not loop. */
+    private val retried = mutableSetOf<Long>()
+
+    private fun refreshItem(track: Track, index: Int) {
+        mainScope.launch {
+            music.forgetStream(track.id)
+            val stream = music.resolveStream(track)
+            val c = controller ?: return@launch
+            if (stream == null) {
+                _state.update { it.copy(message = "“${track.title}” did not play — skipped") }
+                c.seekToNextMediaItem()
+                return@launch
+            }
+            c.replaceMediaItem(index, track.toMediaItem(stream))
+            c.prepare()
+            c.play()
         }
     }
 
