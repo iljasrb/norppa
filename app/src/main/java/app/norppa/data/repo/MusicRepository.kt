@@ -138,16 +138,24 @@ class MusicRepository @Inject constructor(
             } else {
                 api.playlist(key.toLong())
             }
-            // System playlists come back with track stubs — id and policy only — so the real tracks
-            // have to be fetched by id before the screen has anything to show.
+            // api-v2 only hydrates the first five entries of a playlist: the rest arrive as stubs
+            // (`{id, kind, policy}`), which is what made albums show five rows followed by blanks.
+            // Measured on a 137-track playlist: tracks 0–4 complete, 5–136 bare. Fetch the rest by
+            // id — the endpoint takes a comma-separated list, at most fifty of them.
             val stubs = playlist.tracks.orEmpty()
-            if (stubs.isNotEmpty() && stubs.all { it.title.isBlank() }) {
-                val ids = stubs.map { it.id }.filter { it != 0L }
-                val full = if (ids.isEmpty()) emptyList() else api.tracksByIds(ids.joinToString(","))
-                playlist.copy(tracks = full, track_count = full.size)
-            } else {
-                playlist
+            val missing = stubs.filter { it.title.isBlank() }.map { it.id }.filter { it != 0L }
+            if (missing.isEmpty()) return@runCatching playlist
+            val fetched = HashMap<Long, Track>(missing.size)
+            missing.chunked(TRACK_IDS_LIMIT).forEach { chunk ->
+                runCatching { api.tracksByIds(chunk.joinToString(",")) }.getOrNull()
+                    ?.forEach { track -> fetched[track.id] = track }
             }
+            // A track that is gone or private never resolves; leaving a blank row for it would be
+            // the same bug in a smaller form.
+            val tracks = stubs.mapNotNull { stub ->
+                if (stub.title.isNotBlank()) stub else fetched[stub.id]
+            }
+            playlist.copy(tracks = tracks, track_count = tracks.size)
         }.getOrNull()
     }
 
@@ -234,9 +242,29 @@ class MusicRepository @Inject constructor(
         }.getOrNull()
     }
 
+    /**
+     * Who you follow. Answered from a five-minute cache because three screens ask for the same big
+     * list — the feed, every artist page (to draw the follow button) and the follow check itself —
+     * and each of those was a full page of users.
+     */
     suspend fun followings(): List<User> = withContext(Dispatchers.IO) {
         val id = session.userId.value ?: return@withContext emptyList()
-        runCatching { api.followings(id).collection }.getOrDefault(emptyList())
+        val now = System.currentTimeMillis()
+        followingCache?.let { (owner, at, users) ->
+            if (owner == id && now - at < FOLLOWINGS_TTL_MS) return@withContext users
+        }
+        val users = runCatching { api.followings(id).collection }.getOrNull()
+            ?: return@withContext emptyList()
+        followingCache = Triple(id, now, users)
+        users
+    }
+
+    /** `(user id, fetched at, users)`; see [followings]. */
+    @Volatile private var followingCache: Triple<Long, Long, List<User>>? = null
+
+    /** Called after a follow or unfollow, which is the only thing that changes the answer. */
+    fun forgetFollowings() {
+        followingCache = null
     }
 
     /**
@@ -244,10 +272,14 @@ class MusicRepository @Inject constructor(
      * that works without the web homepage's own aggregated feed, so we ask a handful of artists and
      * merge by date.
      */
-    suspend fun followingFeed(): List<Track> = withContext(Dispatchers.IO) {
+    suspend fun followingFeed(force: Boolean = false): List<Track> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        feedCache?.let { (at, tracks) ->
+            if (!force && now - at < FEED_TTL_MS) return@withContext tracks
+        }
         val artists = followings().take(10)
         if (artists.isEmpty()) return@withContext emptyList()
-        coroutineScope {
+        val tracks = coroutineScope {
             val gate = Semaphore(5)
             artists.map { artist ->
                 async {
@@ -258,7 +290,12 @@ class MusicRepository @Inject constructor(
             .distinctBy { it.id }
             .sortedByDescending { it.display_date ?: it.created_at ?: "" }
             .take(60)
+        feedCache = System.currentTimeMillis() to tracks
+        tracks
     }
+
+    /** `(fetched at, tracks)`; the feed is ten artist lookups, not something to redo per tab tap. */
+    @Volatile private var feedCache: Pair<Long, List<Track>>? = null
 
     /**
      * Two-step resolve: pick a transcoding off the track, exchange it for a signed CDN URL.
@@ -467,5 +504,14 @@ class MusicRepository @Inject constructor(
 
         /** Long enough for the prefetch window, short enough that no play reuses a stale signature. */
         const val STREAM_TTL_MS = 60_000L
+
+        /** `GET /tracks?ids=` takes a comma-separated list; more than this is dropped by the server. */
+        const val TRACK_IDS_LIMIT = 50
+
+        /** How long the full followings list is reused; it only changes when you follow someone. */
+        const val FOLLOWINGS_TTL_MS = 5 * 60_000L
+
+        /** How long the merged follow feed is reused before the feed tab asks again. */
+        const val FEED_TTL_MS = 5 * 60_000L
     }
 }

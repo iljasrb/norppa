@@ -38,12 +38,22 @@ class ClientIdProvider @Inject constructor(
 
     suspend fun get(): String = cached() ?: refresh().orEmpty()
 
-    /** Returns the current id, fetching a fresh one at most every few minutes. */
+    /**
+     * Returns the current id, fetching a fresh one at most every few minutes.
+     *
+     * [force] means "a request was refused, maybe the id rotated", not "scrape now": a 403 that has
+     * nothing to do with the id (a track the account cannot stream, say) would otherwise make every
+     * refused request scrape the homepage and its bundles. One scrape a minute is the whole budget.
+     */
     suspend fun refresh(force: Boolean = false): String? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val now = System.currentTimeMillis()
-            val window = if (lastSucceeded) 5 * 60_000L else 20_000L
-            if (!force && lastAttempt != 0L && now - lastAttempt < window) return@withLock cached()
+            val window = when {
+                !force && lastSucceeded -> 5 * 60_000L
+                !force -> 20_000L
+                else -> FORCED_WINDOW_MS
+            }
+            if (lastAttempt != 0L && now - lastAttempt < window) return@withLock cached()
             lastAttempt = now
             lastSucceeded = false
             val found = runCatching { scrape() }.getOrNull()
@@ -59,11 +69,14 @@ class ClientIdProvider @Inject constructor(
         val html = fetch("https://soundcloud.com") ?: return null
         HYDRATION_ID.find(html)?.groupValues?.get(1)?.let { return it }
 
+        // The id lives in one of the last bundles the page loads; fetching all forty of them to
+        // find it is a page load's worth of traffic for one string.
         val scripts = SCRIPT_SRC.findAll(html)
             .map { it.groupValues[1] }
             .filter { it.startsWith("https://a-v2.sndcdn.com/assets/") }
             .toList()
             .asReversed()
+            .take(MAX_SCRIPTS)
         for (script in scripts) {
             val js = fetch(script) ?: continue
             JS_CLIENT_ID.find(js)?.groupValues?.get(1)?.let { return it }
@@ -83,6 +96,12 @@ class ClientIdProvider @Inject constructor(
 
     private companion object {
         const val KEY = "client_id"
+
+        /** How often a refusal may trigger a scrape, however many requests are refused. */
+        const val FORCED_WINDOW_MS = 60_000L
+
+        /** Enough bundles to find the id; the rest of the page's scripts are never read. */
+        const val MAX_SCRIPTS = 4
         val HYDRATION_ID = Regex(""""apiClient"\s*,\s*"data"\s*:\s*\{[^}]{0,120}?"id"\s*:\s*"([a-zA-Z0-9]{32})"""")
         val SCRIPT_SRC = Regex("""src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"""")
         val JS_CLIENT_ID = Regex("""client_id["']?\s*[=:]\s*["']([a-zA-Z0-9]{32})["']""")

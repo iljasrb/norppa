@@ -37,6 +37,10 @@ class SearchViewModel @Inject constructor(
     val recent: StateFlow<List<String>> = history.queries
     private var job: Job? = null
 
+    /** Which of the three tabs have been searched for [loadedQuery]; the others load on demand. */
+    private var loadedQuery = ""
+    private val loadedTabs = mutableSetOf<Int>()
+
     fun onQueryChange(query: String) {
         _state.update { it.copy(query = query) }
         job?.cancel()
@@ -59,6 +63,8 @@ class SearchViewModel @Inject constructor(
         _state.update { it.copy(query = clean) }
         history.record(clean)
         job?.cancel()
+        // The debounced search for this very query may already have answered: do not ask twice.
+        if (clean == loadedQuery && _state.value.tab in loadedTabs) return
         job = viewModelScope.launch { run(clean) }
     }
 
@@ -66,7 +72,15 @@ class SearchViewModel @Inject constructor(
 
     fun clearRecent() = history.clear()
 
-    fun onTabChange(tab: Int) = _state.update { it.copy(tab = tab) }
+    fun onTabChange(tab: Int) {
+        _state.update { it.copy(tab = tab) }
+        val query = _state.value.query.trim()
+        if (query.isBlank()) return
+        // Only a tab whose results are missing costs a request.
+        if (loadedQuery == query && tab in loadedTabs) return
+        job?.cancel()
+        job = viewModelScope.launch { run(query) }
+    }
 
     fun loadMoreTracks() {
         val current = _state.value
@@ -78,15 +92,25 @@ class SearchViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Search the visible tab only. Tracks, artists and playlists each cost a request, and two of
+     * the three were thrown away on every typing pause because one tab is on screen.
+     */
     private suspend fun run(query: String) {
+        val tab = _state.value.tab
+        if (query != loadedQuery) {
+            loadedQuery = query
+            loadedTabs.clear()
+        }
+        loadedTabs += tab
         _state.update { it.copy(loading = true) }
-        val tracks = music.searchTracks(query)
-        val artists = music.searchUsers(query)
-        val playlists = music.searchPlaylists(query)
+        val result = when (tab) {
+            0 -> _state.value.copy(tracks = music.searchTracks(query))
+            1 -> _state.value.copy(artists = music.searchUsers(query))
+            else -> _state.value.copy(playlists = music.searchPlaylists(query))
+        }
         // A slower, older query must not overwrite the results of the current one.
         if (_state.value.query != query.trim()) return
-        _state.update {
-            it.copy(loading = false, tracks = tracks, artists = artists, playlists = playlists)
-        }
+        _state.update { result.copy(loading = false) }
     }
 }
