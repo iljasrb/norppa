@@ -28,8 +28,10 @@ SoundCloud rotates it (we notice through a 401/403). No id is ever hardcoded —
 hardcoded ones break.
 
 **2. Login** — a WebView opens `soundcloud.com/signin`. You sign in there, with whatever method you
-normally use: password, Google, Apple, Facebook, 2FA. norppa never sees any of it. Once the page has a
-session we lift two things out of it:
+normally use: password, Google, Apple, Facebook, 2FA. norppa never sees any of it. The provider
+buttons hand off through `window.open()`, so the sign-in screen keeps a second WebView for it and
+dismisses it on the back gesture; without that window the site has nowhere to draw and the screen
+sits blank. Once the page has a session we lift two things out of it:
 
 * the `OAuth <token>` the page's own api-v2 calls carry (or the `oauth_token` cookie),
 * the session cookies, which the write path needs.
@@ -85,6 +87,14 @@ build did, via a `coerceAtLeast(0)` index fallback).
 Downloads are verified too: the player's download button shows live progress (observed 0 → 16 → 37 → 64
 on a 2 h 14 m mix), the request carries the track JSON so the downloads screen shows title, artist and
 duration instead of an id, and older requests without that blob fall back to the local track cache.
+
+Sign-in itself is verified as far as it can be without an account: the SoundCloud form loads, "Continue
+with Google" opens Google's real account page in the popup (it answers "Couldn't find this account"
+for a bogus address, so the flow is live rather than blocked), back closes the popup and returns to
+the form, and with the network down the screen shows `net::ERR_INTERNET_DISCONNECTED` and a Retry
+button instead of a blank page. Google refuses embedded WebViews it recognises, so the login WebView
+drops the `wv` marker from its user agent — that is why Google renders at all, and it is the piece
+most likely to break if Google tightens the check.
 
 **Not verified:** the signed-in half of the app — login capture, likes, playlists, follows, comments
 and the download service — because that needs a real SoundCloud account. The code paths are written
