@@ -100,6 +100,18 @@ jobs:
           path: norppa-${{ steps.v.outputs.name }}.apk
           if-no-files-found: error
 
+      # The release body is nothing but the commits since the previous tag, so it cannot drift from
+      # what actually shipped.
+      - name: Collect what's new
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${TAG}^" 2>/dev/null || true)
+          range="${previous:+$previous..}$TAG"
+          git log --no-merges --pretty='- %s' "$range" > "$RUNNER_TEMP/notes.md"
+          echo "notes for $range: $(wc -l < "$RUNNER_TEMP/notes.md") lines"
+
       - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
@@ -107,12 +119,4 @@ jobs:
           name: norppa ${{ steps.v.outputs.name }}
           files: norppa-${{ steps.v.outputs.name }}.apk
           fail_on_unmatched_files: true
-          body: |
-            Android 8.0+ (`minSdk` 26). Install over any earlier norppa release — every build is
-            signed with the same key, so updates keep your login and downloads.
-
-            `sha256` `${{ steps.apk.outputs.sha256 }}`
-
-            Unofficial client, not affiliated with SoundCloud: it talks to their private `api-v2`,
-            so playback can break or be throttled at any time. No uploads, reposts, comment writing
-            or casting. Go+ tracks are skipped, DRM tracks play through Widevine.
+          body_path: ${{ runner.temp }}/notes.md
