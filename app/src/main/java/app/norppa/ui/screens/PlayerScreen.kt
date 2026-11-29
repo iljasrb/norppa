@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -538,18 +539,33 @@ fun PlayerScreen(
         }
 
         if (state.queue.size > 1) {
-            item { SectionHeader("Queue", subtitle = "${state.queue.size} tracks") }
-            items(state.queue.size) { index ->
-                val item = state.queue[index]
-                if (index != state.index) {
-                    TrackRow(
-                        track = item,
-                        onClick = {
-                            playback.playAt(index)
-                            actions.openPlayer()
-                        },
-                    )
-                }
+            val playing = state.index.coerceIn(0, state.queue.lastIndex)
+            val upcoming = state.queue.size - playing - 1
+            item {
+                SectionHeader(
+                    "Queue",
+                    subtitle = when (upcoming) {
+                        0 -> "Nothing after this"
+                        1 -> "1 track next"
+                        else -> "$upcoming tracks next"
+                    },
+                )
+            }
+            // The playing track first, then everything that will follow it. The rows below the
+            // current one are not resolved yet — they get their URL when they are nearly on — so
+            // tapping one is a request, not a seek, which is why this list is the queue and not
+            // the player's playlist.
+            itemsIndexed(state.queue.drop(playing), key = { _, track -> track.id }) { offset, track ->
+                val position = playing + offset
+                TrackRow(
+                    track = track,
+                    isCurrent = position == playing,
+                    isPlaying = state.isPlaying,
+                    onClick = {
+                        playback.playAt(position)
+                        actions.openPlayer()
+                    },
+                )
             }
         }
     }

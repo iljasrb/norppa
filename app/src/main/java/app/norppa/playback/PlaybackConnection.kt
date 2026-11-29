@@ -5,12 +5,12 @@ import android.content.Context
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
-import androidx.media3.common.Tracks
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -24,9 +24,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,8 +31,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -54,6 +49,7 @@ data class PlaybackUiState(
     val isPlaying: Boolean = false,
     val buffering: Boolean = false,
     val preparing: Boolean = false,
+    /** The whole queue, oldest first. [index] is what is playing; everything after it is next. */
     val queue: List<Track> = emptyList(),
     val index: Int = 0,
     val positionMs: Long = 0L,
@@ -66,25 +62,57 @@ data class PlaybackUiState(
     val autoExtend: Boolean = false,
 ) {
     val current: Track? get() = queue.getOrNull(index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
+    val upcoming: List<Track> get() = queue.drop((index + 1).coerceAtLeast(0))
 }
 
-/** How many tracks ahead of the current one are resolved and queued at a time. */
-private const val WINDOW = 8
+/**
+ * How long before the end of the playing track the next one is resolved. Twenty-five seconds is
+ * enough to open an HLS manifest and start fetching segments, and short enough that the signed URL
+ * is still fresh when it is used — a URL resolved at the *start* of a five-minute track is not.
+ */
+private const val PREFETCH_MS = 25_000L
+
+/** How many entries a skip-forward scan may examine before giving up on the list. */
+private const val MAX_LOOKAHEAD = 12
+
+/** How long a queue that ran out of playable tracks waits before asking the recommender again. */
+private const val EXTEND_BACKOFF_MS = 30_000L
 
 /** HTTP statuses that mean "this URL is no longer good", not "this track cannot play". */
 private val RETRYABLE_HTTP = setOf(401, 403, 404, 410)
 
 /**
+ * What the notification, the lock screen and a headset ask for.
+ *
+ * The media session drives the player that is actually playing, and that player only ever holds the
+ * item that is playing (plus the one after it once it has been resolved). "Next" therefore cannot be
+ * answered from the player's own playlist — the queue lives in [PlaybackConnection], which registers
+ * itself here.
+ */
+@Singleton
+class QueueCommands @Inject constructor() {
+    @Volatile var next: () -> Unit = {}
+    @Volatile var previous: () -> Unit = {}
+    @Volatile var canNext: () -> Boolean = { false }
+    @Volatile var canPrevious: () -> Boolean = { false }
+}
+
+/**
  * The one place the UI talks to playback. Wraps a [MediaController] into Compose-friendly state and
- * owns the queue: SoundCloud only hands out short-lived signed URLs, so a track has to be resolved
- * before it can be queued — but only a window of [WINDOW] tracks ahead of the one playing. Resolving
- * a whole 389-track liked list up front is what made SoundCloud start answering 429.
+ * owns the queue.
+ *
+ * SoundCloud hands out signed URLs that stop working after a few minutes, so a track cannot be
+ * queued until it is about to play. The queue here is therefore the *listener's* queue — every
+ * track from the one you pressed to the end of the list — while the player holds only what is
+ * playing and, [PREFETCH_MS] before the end, the one after it. Resolving a window of tracks up
+ * front is what put eight lookups on a single tap.
  */
 @Singleton
 class PlaybackConnection @Inject constructor(
     @ApplicationContext private val context: Context,
     private val music: MusicRepository,
     private val settings: SettingsStore,
+    private val commands: QueueCommands,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -92,11 +120,42 @@ class PlaybackConnection @Inject constructor(
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
     private var controller: MediaController? = null
+
+    /** The queue the listener sees: the list that was tapped, from the track that was tapped. */
     private var queue: List<Track> = emptyList()
-    private var extending = false
+
+    /** Index of the playing track in [queue]. */
+    private var index = 0
+
+    /** Queue index of the player's first media item; the player's playlist is a window of [queue]. */
+    private var windowStart = 0
+
+    private var autoExtend = false
     private var recommenderExhausted = false
-    /** What is left of the list you tapped, queued in windows as playback reaches the end. */
-    private var pendingTail: List<Track> = emptyList()
+    private var shuffle = false
+    private var repeatAll = false
+
+    /** One resolution ahead at a time; a tap, a tick and a transition must not race each other. */
+    private var resolvingAhead = false
+
+    /**
+     * Bumped every time the player's playlist is replaced. A prefetch that was in flight across a
+     * tap would otherwise append a track that is no longer next.
+     */
+    private var generation = 0
+
+    /**
+     * When the queue turned out to have nothing playable after the current track, the ticker used
+     * to ask the recommender again every half second — pages of related tracks and a stream lookup
+     * per candidate, twice a second. One try every half minute answers the same question.
+     */
+    private var nextAttemptAt = 0L
+
+    /** Where the next page of recommender results for a seed starts; see [similarCandidates]. */
+    private val relatedOffset = mutableMapOf<Long, Int>()
+
+    /** One re-resolve per track per session; a track that keeps failing should not loop. */
+    private val retried = mutableSetOf<Long>()
 
     // MediaController (like any Player) may only be touched from the thread its application runs on,
     // which for us is the main thread. Everything that talks to it goes through this scope.
@@ -114,6 +173,7 @@ class PlaybackConnection @Inject constructor(
                     durationMs = controller?.duration?.takeIf { d -> d > 0 } ?: it.durationMs,
                 )
             }
+            if (playbackState == Player.STATE_ENDED) onQueueEnded()
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -122,8 +182,10 @@ class PlaybackConnection @Inject constructor(
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             _state.update { it.copy(audio = null) }
+            val player = controller ?: return
+            val logical = windowStart + player.currentMediaItemIndex
+            if (logical in queue.indices) index = logical
             sync()
-            if (controller?.currentMediaItemIndex == queue.lastIndex) extendQueue()
             mediaItem?.mediaId?.toLongOrNull()?.let { id ->
                 queue.firstOrNull { it.id == id }?.let { track ->
                     scope.launch(Dispatchers.IO) { music.markPlayed(track) }
@@ -132,8 +194,9 @@ class PlaybackConnection @Inject constructor(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val index = controller?.currentMediaItemIndex ?: return
-            val track = queue.getOrNull(index) ?: return
+            val player = controller ?: return
+            val item = player.currentMediaItemIndex
+            val track = queue.getOrNull(windowStart + item) ?: return
             val dataError = error.cause as? HttpDataSource.HttpDataSourceException
             val http = (dataError as? HttpDataSource.InvalidResponseCodeException)?.responseCode
             // The URI says whether the manifest or a segment was refused, and with which signature.
@@ -144,19 +207,18 @@ class PlaybackConnection @Inject constructor(
             )
             if (http != null && http in RETRYABLE_HTTP && retried.add(track.id)) {
                 // A signed URL that has gone stale answers 401/403/404/410. Ask for a new one once.
-                refreshItem(track, index)
+                refreshItem(track, item)
             } else {
                 _state.update { it.copy(message = "“${track.title}” did not play") }
             }
         }
+    }
 
-        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
-            _state.update { it.copy(shuffle = shuffleModeEnabled) }
-        }
-
-        override fun onRepeatModeChanged(repeatMode: Int) {
-            _state.update { it.copy(repeatAll = repeatMode == Player.REPEAT_MODE_ALL) }
-        }
+    init {
+        commands.next = { mainScope.launch { next() } }
+        commands.previous = { mainScope.launch { previous() } }
+        commands.canNext = { queue.isNotEmpty() && (index + 1 < queue.size || autoExtend) }
+        commands.canPrevious = { queue.isNotEmpty() }
     }
 
     fun connect() {
@@ -185,20 +247,15 @@ class PlaybackConnection @Inject constructor(
             while (isActive) {
                 delay(500)
                 val c = controller ?: continue
-                if (c.isPlaying) {
-                    // Top the queue up before the last track runs out rather than at its last second.
-                    if (c.currentMediaItemIndex == queue.lastIndex &&
-                        c.duration > 0 && c.duration - c.currentPosition < 20_000
-                    ) {
-                        extendQueue()
-                    }
-                    _state.update {
-                        it.copy(
-                            positionMs = c.currentPosition.coerceAtLeast(0L),
-                            durationMs = c.duration.takeIf { d -> d > 0 } ?: it.durationMs,
-                        )
-                    }
+                if (!c.isPlaying) continue
+                _state.update {
+                    it.copy(
+                        positionMs = c.currentPosition.coerceAtLeast(0L),
+                        durationMs = c.duration.takeIf { d -> d > 0 } ?: it.durationMs,
+                    )
                 }
+                val remaining = c.duration - c.currentPosition
+                if (c.duration <= 0 || remaining <= PREFETCH_MS) prepareNext()
             }
         }
     }
@@ -231,7 +288,6 @@ class PlaybackConnection @Inject constructor(
 
     private fun sync() {
         val c = controller ?: return
-        val index = c.currentMediaItemIndex.coerceAtLeast(0)
         _state.update {
             it.copy(
                 index = index,
@@ -239,10 +295,95 @@ class PlaybackConnection @Inject constructor(
                 positionMs = c.currentPosition.coerceAtLeast(0L),
                 durationMs = c.duration.takeIf { d -> d > 0 } ?: 0L,
                 isPlaying = c.isPlaying,
-                shuffle = c.shuffleModeEnabled,
-                repeatAll = c.repeatMode == Player.REPEAT_MODE_ALL,
+                shuffle = shuffle,
+                repeatAll = repeatAll,
+                autoExtend = autoExtend,
             )
         }
+    }
+
+    // ---- queue ----
+
+    /**
+     * Exactly one lookup ahead: the track after the one playing, resolved [PREFETCH_MS] before it is
+     * needed so the transition has no gap. Everything else in the queue stays unresolved, which is
+     * what keeps a single tap from spending eight stream quota units.
+     */
+    private fun prepareNext() {
+        val c = controller ?: return
+        if (resolvingAhead) return
+        if (c.mediaItemCount > c.currentMediaItemIndex + 1) return
+        if (System.currentTimeMillis() < nextAttemptAt) return
+        resolvingAhead = true
+        val playingUnder = generation
+        mainScope.launch {
+            try {
+                var next = resolveAt(index + 1)
+                if (next == null && autoExtend && !recommenderExhausted) {
+                    appendRecommendations()
+                    next = resolveAt(index + 1)
+                }
+                if (generation != playingUnder) return@launch
+                if (next == null) {
+                    // Nothing after this track. Do not ask again on the next tick.
+                    nextAttemptAt = System.currentTimeMillis() + EXTEND_BACKOFF_MS
+                    return@launch
+                }
+                nextAttemptAt = 0L
+                c.addMediaItem(next.track.toMediaItem(next.stream))
+            } finally {
+                resolvingAhead = false
+            }
+        }
+    }
+
+    /**
+     * Walk forward from [from] until something resolves, dropping the entries nothing streams. The
+     * queue the listener sees therefore only holds tracks that will play.
+     */
+    private suspend fun resolveAt(from: Int): Resolved? {
+        var at = from
+        var scanned = 0
+        while (at < queue.size && scanned < MAX_LOOKAHEAD) {
+            if (music.rateLimitedForMs() > 0) return null
+            val track = queue[at]
+            if (!track.isGoPlusLocked) {
+                // Go+ locks are a policy flag on the track, not a lookup: those cost nothing.
+                scanned++
+                val stream = music.resolveStream(track)
+                if (stream != null) return Resolved(at, track, stream)
+                // A rate limit is temporary: keep the entry and try again rather than skipping music.
+                if (music.rateLimitedForMs() > 0) return null
+            }
+            if (!dropFromQueue(at)) at++
+        }
+        return null
+    }
+
+    /**
+     * Remove a track that will not play from the part of the queue that is still ahead. Entries at
+     * or before the playing one stay: they are the history [windowStart] and [index] address, and
+     * dropping one would move the track the player is on out from under those two numbers.
+     */
+    private fun dropFromQueue(at: Int): Boolean {
+        if (at <= index || at !in queue.indices) return false
+        queue = queue.toMutableList().apply { removeAt(at) }
+        _state.update { it.copy(queue = queue) }
+        return true
+    }
+
+    /** Ask the recommender what follows the playing track and append it. */
+    private suspend fun appendRecommendations(): Boolean {
+        val seed = queue.getOrNull(index) ?: return false
+        val known = queue.mapTo(mutableSetOf()) { it.id }
+        val next = similarCandidates(seed.id, want = 6, exclude = known)
+        if (next.isEmpty()) {
+            recommenderExhausted = true
+            return false
+        }
+        queue = queue + next
+        _state.update { it.copy(queue = queue) }
+        return true
     }
 
     /**
@@ -254,27 +395,58 @@ class PlaybackConnection @Inject constructor(
     private suspend fun similarCandidates(seedId: Long, want: Int, exclude: Set<Long>): List<Track> {
         val out = mutableListOf<Track>()
         val seen = exclude.toMutableSet()
-        var offset = 0
+        // Each call continues where the last one stopped: re-reading page one on every extension
+        // spent one request per six tracks to hand back tracks the queue already had.
+        var offset = relatedOffset[seedId] ?: 0
         var pages = 0
-        while (out.size < want && pages < 3) {
+        while (out.size < want && pages < 2) {
             val batch = withContext(Dispatchers.IO) {
                 runCatching { music.related(seedId, limit = 20, offset = offset) }.getOrDefault(emptyList())
             }
             if (batch.isEmpty()) break
+            offset += batch.size
+            pages++
             batch.forEach { track ->
                 if (track.id != seedId && !track.isGoPlusLocked && seen.add(track.id)) out += track
             }
-            offset += batch.size
-            pages++
             if (batch.size < 20) break
         }
+        relatedOffset[seedId] = offset
         return out.take(want)
+    }
+
+    /** The track and stream to start from, plus where it sits in the list it came from. */
+    private data class Start(val at: Int, val track: Track, val stream: PlayableStream)
+
+    private data class Resolved(val at: Int, val track: Track, val stream: PlayableStream)
+
+    /**
+     * First playable track at or after [from] in [list], without touching any state. Go+ locks are
+     * skipped without a lookup; anything the CDN refuses is walked past.
+     */
+    private suspend fun resolveStart(list: List<Track>, from: Int): Start? {
+        var at = from
+        var scanned = 0
+        while (at < list.size && scanned < MAX_LOOKAHEAD) {
+            if (music.rateLimitedForMs() > 0) return null
+            val track = list[at]
+            if (track.isGoPlusLocked) {
+                at++
+                continue
+            }
+            scanned++
+            val stream = music.resolveStream(track)
+            if (stream != null) return Start(at, track, stream)
+            if (music.rateLimitedForMs() > 0) return null
+            at++
+        }
+        return null
     }
 
     /**
      * SoundCloud's "Discover with Stations" cards are `system-playlists` that stand for an artist
      * station. The official app starts an endless mix when one is tapped, so play the station's own
-     * first tracks and let [extendQueue] keep feeding it similar sounds.
+     * first tracks and let the recommender keep feeding it.
      */
     fun startStation(playlistKey: String) {
         mainScope.launch {
@@ -291,54 +463,8 @@ class PlaybackConnection @Inject constructor(
     }
 
     /**
-     * Ask the recommender what follows the track that is playing and append it. Called when the last
-     * item of the queue starts, and again shortly before it ends, so a station never runs dry.
-     */
-    private fun extendQueue() {
-        val c = controller ?: return
-        if (extending) return
-        if (queue.isEmpty() || c.currentMediaItemIndex != queue.lastIndex) return
-        val canExtend = _state.value.autoExtend && !recommenderExhausted
-        if (pendingTail.isEmpty() && !canExtend) return
-        extending = true
-        mainScope.launch {
-            var more: List<Pair<Track, PlayableStream>> = emptyList()
-
-            // The rest of the list you tapped comes first — it is what you asked to play. Only when
-            // that runs out does the recommender take over.
-            if (pendingTail.isNotEmpty() && music.rateLimitedForMs() == 0L) {
-                val batch = pendingTail.take(WINDOW)
-                val rest = pendingTail.drop(batch.size)
-                more = resolvePlayable(batch)
-                // Unplayable tracks are dropped for good; a rate-limited batch is kept for later.
-                if (more.isNotEmpty() || music.rateLimitedForMs() == 0L) pendingTail = rest
-            }
-
-            if (more.isEmpty() && canExtend && music.rateLimitedForMs() == 0L) {
-                val seed = queue.getOrNull(c.currentMediaItemIndex)
-                val known = queue.mapTo(mutableSetOf()) { it.id }
-                val next = seed?.let { similarCandidates(it.id, want = 6, exclude = known) } ?: emptyList()
-                if (next.isEmpty()) {
-                    recommenderExhausted = true
-                } else {
-                    more = resolvePlayable(next)
-                    if (more.isEmpty()) recommenderExhausted = true
-                }
-            }
-
-            if (more.isEmpty()) {
-                extending = false
-                return@launch
-            }
-            queue = queue + more.map { it.first }
-            c.addMediaItems(more.map { (track, stream) -> track.toMediaItem(stream) })
-            _state.update { it.copy(queue = queue) }
-            extending = false
-        }
-    }
-
-    /**
-     * Resolve every track's stream URL, then hand the whole queue to ExoPlayer.
+     * Start playing [tracks] at [startIndex]. One stream lookup happens here — for the track that is
+     * about to play — and nothing else until it is nearly over.
      *
      * [asStation] marks the lists that are not really a collection — a shelf, a page of search
      * results, the feed. With the station setting on, such a tap queues only the track you pressed,
@@ -366,6 +492,9 @@ class PlaybackConnection @Inject constructor(
                 return@launch
             }
             recommenderExhausted = false
+            retried.clear()
+            relatedOffset.clear()
+            nextAttemptAt = 0L
             val seed = tracks.getOrNull(startIndex)
             val station = asStation && settings.stationMode.value && seed != null
             val source = if (station) {
@@ -376,18 +505,16 @@ class PlaybackConnection @Inject constructor(
             // A station is a fresh list that already starts at the tapped track, so its offset is 0;
             // a collection keeps the offset it was tapped at.
             val from = if (station) 0 else startIndex
-            // Resolve only the window that is about to play; the rest of [source] follows through
-            // [pendingTail] as the queue advances.
-            val window = source.drop(from).take(WINDOW)
-            val resolved = resolvePlayable(window)
-            if (resolved.isEmpty()) {
+            autoExtend = station || endless || settings.continueAfterQueue.value
+            val start = resolveStart(source, from)
+            if (start == null) {
                 _state.update {
                     it.copy(
                         preparing = false,
                         message = when {
                             music.rateLimitedForMs() > 0 ->
                                 "SoundCloud is rate-limiting playback — try again in a minute"
-                            window.all { it.isGoPlusLocked } ->
+                            source.drop(from).all { it.isGoPlusLocked } ->
                                 "Go+ only — SoundCloud does not stream these without a subscription"
                             else -> "Couldn't find a playable stream"
                         },
@@ -395,52 +522,92 @@ class PlaybackConnection @Inject constructor(
                 }
                 return@launch
             }
-            val tapped = seed
-            val startedAt = if (tapped != null) {
-                resolved.indexOfFirst { it.first.id == tapped.id }
-            } else {
-                0
-            }
             // SoundCloud's feed is full of tracks that only exist as Widevine or Go+ streams. Playing
             // nothing and showing an error made the app feel broken; say why, then play the next
             // track that does work — named, so it is never a silent substitution.
-            val notice = if (tapped != null && startedAt < 0) {
-                unavailableNotice(tapped, resolved.first().first.title)
+            val notice = if (seed != null && start.at != from) {
+                unavailableNotice(seed, start.track.title)
             } else {
                 null
             }
-            pendingTail = source.drop(from + window.size)
-            queue = resolved.map { it.first }
-            c.setMediaItems(resolved.map { (track, stream) -> track.toMediaItem(stream) }, startedAt.coerceAtLeast(0), 0L)
+            // The whole list becomes the queue, not just the part after the track you pressed:
+            // "previous" has to walk back up the album, and the queue you see starts at the index.
+            queue = source
+            index = start.at
+            windowStart = index
+            generation++
+            c.setMediaItems(listOf(start.track.toMediaItem(start.stream)), 0, 0L)
             c.prepare()
             c.play()
             _state.update {
                 it.copy(
                     preparing = false,
                     queue = queue,
-                    index = startedAt.coerceAtLeast(0),
+                    index = index,
                     message = notice,
-                    // A station follows the recommender; a collection only does so when asked to.
-                    autoExtend = station || endless || settings.continueAfterQueue.value,
+                    autoExtend = autoExtend,
                 )
             }
-            if (queue.size == 1) extendQueue()
+            // A single-track queue (the last item of an album, a one-song playlist) has to reach for
+            // the recommender itself: nothing else will.
+            if (index >= queue.lastIndex) prepareNext()
         }
     }
 
-    /** One re-resolve per track per session; a track that keeps failing should not loop. */
-    private val retried = mutableSetOf<Long>()
+    /** Play [target] in the queue, resolving it first when it is not already linked. */
+    private fun playLogical(target: Int) {
+        val c = controller ?: return
+        if (queue.isEmpty()) return
+        if (target !in queue.indices) return
+        val inWindow = target - windowStart
+        if (inWindow in 0 until c.mediaItemCount) {
+            index = target
+            c.seekToDefaultPosition(inWindow)
+            c.play()
+            sync()
+            return
+        }
+        mainScope.launch {
+            val start = resolveAt(target)
+            if (start == null) {
+                _state.update {
+                    it.copy(
+                        message = when {
+                            music.rateLimitedForMs() > 0 -> "SoundCloud is rate-limiting playback"
+                            else -> "Nothing playable from here"
+                        },
+                    )
+                }
+                return@launch
+            }
+            index = start.at
+            windowStart = start.at
+            generation++
+            c.setMediaItems(listOf(start.track.toMediaItem(start.stream)), 0, 0L)
+            c.prepare()
+            c.play()
+            sync()
+        }
+    }
 
-    private fun refreshItem(track: Track, index: Int) {
+    /** The last item finished: only repeat can keep going, extension has already been asked. */
+    private fun onQueueEnded() {
+        if (!repeatAll) return
+        if (queue.isEmpty()) return
+        playLogical(0)
+    }
+
+    /** One re-resolve for the item that failed; skipping on when even that does not work. */
+    private fun refreshItem(track: Track, item: Int) {
         mainScope.launch {
             val stream = music.refreshStream(track)
             val c = controller ?: return@launch
             if (stream == null) {
                 _state.update { it.copy(message = "“${track.title}” did not play — skipped") }
-                c.seekToNextMediaItem()
+                if (index + 1 < queue.size) playLogical(index + 1)
                 return@launch
             }
-            c.replaceMediaItem(index, track.toMediaItem(stream))
+            c.replaceMediaItem(item, track.toMediaItem(stream))
             c.prepare()
             c.play()
         }
@@ -470,58 +637,68 @@ class PlaybackConnection @Inject constructor(
             "“${tapped.title}” has no stream — playing “$next”"
     }
 
-    /**
-     * Resolve a slice of tracks in parallel, dropping the ones with no playable stream. Three at a
-     * time: enough to stay ahead of the music, few enough that SoundCloud does not read it as a
-     * burst.
-     */
-    private suspend fun resolvePlayable(tracks: List<Track>): List<Pair<Track, PlayableStream>> {
-        if (tracks.isEmpty()) return emptyList()
-        val gate = Semaphore(3)
-        return withContext(Dispatchers.IO) {
-            coroutineScope {
-                tracks.map { track ->
-                    async {
-                        gate.withPermit {
-                            music.resolveStream(track)?.let { stream -> track to stream }
-                        }
-                    }
-                }.awaitAll()
-            }
-        }.filterNotNull()
-    }
+    // ---- controls ----
 
     fun togglePlayPause() {
         val c = controller ?: return
         if (c.isPlaying) c.pause() else c.play()
     }
 
-    fun next() = controller?.seekToNextMediaItem()
+    fun next() {
+        val c = controller ?: return
+        if (queue.isEmpty()) return
+        if (windowStart + c.currentMediaItemIndex + 1 < c.mediaItemCount) {
+            // Already resolved: let the player advance so the transition stays gapless.
+            c.seekToNextMediaItem()
+            c.play()
+            return
+        }
+        if (index + 1 < queue.size) {
+            playLogical(index + 1)
+        } else if (autoExtend) {
+            mainScope.launch {
+                if (appendRecommendations()) playLogical(index + 1)
+            }
+        }
+    }
 
     fun previous() {
         val c = controller ?: return
-        if (c.currentPosition > 3_000) c.seekTo(0) else c.seekToPreviousMediaItem()
+        if (c.currentPosition > 3_000) {
+            c.seekTo(0)
+            return
+        }
+        if (index > 0) playLogical(index - 1) else c.seekTo(0)
     }
 
     fun seekTo(positionMs: Long) = controller?.seekTo(positionMs)
 
+    /**
+     * Shuffle reorders the rest of the queue, not the player's playlist: the playlist only holds
+     * what is playing, so shuffling it would either do nothing or shuffle what is already resolved.
+     * Turning it off keeps the order you have — there is no original order left to restore once
+     * tracks have been played.
+     */
     fun toggleShuffle() {
         val c = controller ?: return
-        c.shuffleModeEnabled = !c.shuffleModeEnabled
+        shuffle = !shuffle
+        // Anything already linked after the playing item belongs to the old order.
+        val linked = c.mediaItemCount - c.currentMediaItemIndex - 1
+        if (linked > 0) c.removeMediaItems(c.currentMediaItemIndex + 1, c.mediaItemCount)
+        if (shuffle) queue = queue.take(index + 1) + queue.drop(index + 1).shuffled()
+        _state.update { it.copy(shuffle = shuffle, queue = queue) }
     }
 
+    /**
+     * Repeat is answered here rather than by the player: `REPEAT_MODE_ALL` on a playlist that holds
+     * one or two items would repeat those, not the queue.
+     */
     fun toggleRepeat() {
-        val c = controller ?: return
-        c.repeatMode = if (c.repeatMode == Player.REPEAT_MODE_ALL) Player.REPEAT_MODE_OFF
-        else Player.REPEAT_MODE_ALL
+        repeatAll = !repeatAll
+        _state.update { it.copy(repeatAll = repeatAll) }
     }
 
-    fun playAt(index: Int) {
-        val c = controller ?: return
-        c.seekToDefaultPosition(index)
-        c.play()
-        _state.update { it.copy(index = index) }
-    }
+    fun playAt(position: Int) = playLogical(position)
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
