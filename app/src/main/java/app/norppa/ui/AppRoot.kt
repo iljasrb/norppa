@@ -86,7 +86,7 @@ class AppActions(
     /** tracks, start index, and whether the list is ad-hoc (a shelf, results) rather than a collection. */
     val play: (List<Track>, Int, Boolean) -> Unit,
     val openPlayer: () -> Unit,
-    val openPlaylist: (Long) -> Unit,
+    val openPlaylist: (String) -> Unit,
     val openArtist: (Long) -> Unit,
     val openDownloads: () -> Unit,
     val openSettings: () -> Unit,
@@ -127,7 +127,7 @@ fun AppRoot(
         AppActions(
             play = { tracks, index, station -> playback.play(tracks, index, station) },
             openPlayer = { playerOpen = true },
-            openPlaylist = { id -> nav.navigate("playlist/$id") },
+            openPlaylist = { key -> nav.navigate("playlist/$key") },
             openArtist = { id -> nav.navigate("artist/$id") },
             openDownloads = { nav.navigate("downloads") },
             openSettings = { nav.navigate("settings") },
@@ -183,7 +183,7 @@ fun AppRoot(
                 }
                 composable("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
                 composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
-                composable("playlist/{playlistId}") { PlaylistScreen(onBack = { nav.popBackStack() }) }
+                composable("playlist/{playlistKey}") { PlaylistScreen(onBack = { nav.popBackStack() }) }
                 composable("artist/{artistId}") { ArtistScreen(onBack = { nav.popBackStack() }) }
             }
 

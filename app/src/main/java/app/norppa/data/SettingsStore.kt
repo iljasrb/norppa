@@ -27,6 +27,19 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
     /** On: a playlist or the liked list keeps playing into similar sounds when it runs out. */
     val continueAfterQueue: StateFlow<Boolean> = _continueAfterQueue.asStateFlow()
 
+    private val _deviceRecents = MutableStateFlow(prefs.getBoolean(KEY_DEVICE_RECENTS, false))
+
+    /**
+     * Off (default): the "Recently Played" shelf is the one SoundCloud keeps for the account.
+     * On: this device's own history, which also works offline and while signed out.
+     */
+    val deviceRecents: StateFlow<Boolean> = _deviceRecents.asStateFlow()
+
+    fun setDeviceRecents(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DEVICE_RECENTS, enabled).apply()
+        _deviceRecents.value = enabled
+    }
+
     fun setStationMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_STATION, enabled).apply()
         _stationMode.value = enabled
@@ -40,5 +53,6 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
     private companion object {
         const val KEY_STATION = "station_mode"
         const val KEY_CONTINUE = "continue_after_queue"
+        const val KEY_DEVICE_RECENTS = "device_recents"
     }
 }

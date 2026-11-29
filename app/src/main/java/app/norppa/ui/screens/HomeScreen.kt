@@ -30,6 +30,8 @@ import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LoadingBox
 import app.norppa.ui.components.SectionHeader
+import app.norppa.ui.components.ArtistShelf
+import app.norppa.ui.components.PlaylistShelf
 import app.norppa.ui.components.TrackShelf
 import app.norppa.ui.theme.Dimens
 
@@ -68,26 +70,26 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
             }
         }
 
-        if (state.recents.isNotEmpty()) {
-            item { SectionHeader("Recently played") }
-            item {
-                TrackShelf(
-                    tracks = state.recents.take(12),
-                    onPlay = { index -> actions.play(state.recents, index, true) },
-                )
-            }
-        }
-
         state.shelves.forEach { shelf ->
             item(key = "header-${shelf.key}") {
                 Spacer(Modifier.height(16.dp))
                 SectionHeader(shelf.title, subtitle = shelf.subtitle)
             }
             item(key = "shelf-${shelf.key}") {
-                TrackShelf(
-                    tracks = shelf.tracks,
-                    onPlay = { index -> actions.play(shelf.tracks, index, true) },
-                )
+                when {
+                    shelf.tracks.isNotEmpty() -> TrackShelf(
+                        tracks = shelf.tracks,
+                        onPlay = { index -> actions.play(shelf.tracks, index, true) },
+                    )
+                    shelf.playlists.isNotEmpty() -> PlaylistShelf(
+                        playlists = shelf.playlists,
+                        onOpen = actions.openPlaylist,
+                    )
+                    else -> ArtistShelf(
+                        artists = shelf.artists,
+                        onOpen = actions.openArtist,
+                    )
+                }
             }
         }
 

@@ -75,7 +75,9 @@ fun PlaylistScreen(
                     )
                     Text(
                         buildString {
-                            append(playlist?.track_count ?: state.tracks.size).append(" tracks")
+                            append(
+                                playlist?.track_count?.takeIf { it > 0 } ?: state.tracks.size,
+                            ).append(" tracks")
                             playlist?.user?.username?.let { append("  ·  ").append(it) }
                         },
                         style = MaterialTheme.typography.bodySmall,

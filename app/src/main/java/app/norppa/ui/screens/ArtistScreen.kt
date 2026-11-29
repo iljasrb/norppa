@@ -121,7 +121,7 @@ fun ArtistScreen(
                 SectionHeader("Playlists")
             }
             items(state.playlists, key = { "pl-${it.id}" }) { playlist ->
-                PlaylistRow(playlist) { actions.openPlaylist(playlist.id) }
+                PlaylistRow(playlist) { actions.openPlaylist(playlist.routeKey) }
             }
         }
 

@@ -35,13 +35,15 @@ class PlaylistViewModel @Inject constructor(
     private val music: MusicRepository,
 ) : ViewModel() {
 
-    private val playlistId: Long = savedStateHandle.get<String>("playlistId")?.toLongOrNull() ?: 0L
+    // Urns carry ':' and the nav route may hand them back percent-encoded.
+    private val playlistKey: String = savedStateHandle.get<String>("playlistKey").orEmpty()
+        .let { if (it.contains('%')) runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) else it }
     private val _state = MutableStateFlow(PlaylistUiState())
     val state: StateFlow<PlaylistUiState> = _state.asStateFlow()
 
     init {
         viewModelScope.launch {
-            val playlist = music.playlist(playlistId)
+            val playlist = music.playlist(playlistKey)
             val tracks = playlist?.tracks.orEmpty()
             _state.value = PlaylistUiState(loading = false, playlist = playlist, tracks = tracks)
             music.cacheTracks(tracks)

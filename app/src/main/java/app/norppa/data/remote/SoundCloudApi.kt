@@ -5,6 +5,7 @@ import app.norppa.data.model.Collection
 import app.norppa.data.model.Comment
 import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
+import app.norppa.data.model.SelectionCollection
 import app.norppa.data.model.RawCollection
 import app.norppa.data.model.StreamUrlResponse
 import app.norppa.data.model.Track
@@ -74,6 +75,22 @@ interface SoundCloudApi {
         @Query("limit") limit: Int = 20,
         @Query("offset") offset: Int = 0,
     ): Collection<Track>
+
+    /** The home feed: one shelf per "selection", each with its own items inline. */
+    @GET("mixed-selections")
+    suspend fun mixedSelections(
+        @Query("limit") limit: Int = 20,
+        @Query("offset") offset: Int = 0,
+        @Query("linked_partitioning") partitioned: Int = 1,
+    ): SelectionCollection
+
+    /** Fetch many tracks at once; system playlists only carry ids. */
+    @GET("tracks")
+    suspend fun tracksByIds(@Query("ids") ids: String): List<Track>
+
+    /** Generated playlists ("Your Mix 1", "Daily Drops", an artist station) only exist by urn. */
+    @GET("system-playlists/{urn}")
+    suspend fun systemPlaylist(@Path(value = "urn", encoded = true) urn: String): Playlist
 
     @GET("tracks/{id}/comments")
     suspend fun trackComments(

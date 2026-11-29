@@ -4,6 +4,7 @@ import app.norppa.data.local.NorppaDb
 import app.norppa.data.local.TrackEntity
 import app.norppa.data.model.Comment
 import app.norppa.data.model.Playlist
+import app.norppa.data.model.Selection
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
 import app.norppa.data.remote.SoundCloudApi
@@ -42,6 +43,34 @@ class MusicRepository @Inject constructor(
     }
 
     /** SoundCloud's own "for you" stream. Empty when signed out. */
+    /** SoundCloud's own home feed: "More of what you like", Mixes, Daily Drops, Liked By, … */
+    /** A playlist by numeric id, or by urn when it is one of the generated ones. */
+    suspend fun playlist(key: String): Playlist? = withContext(Dispatchers.IO) {
+        runCatching {
+            val playlist = if (key.startsWith("soundcloud:")) {
+                api.systemPlaylist(key)
+            } else {
+                api.playlist(key.toLong())
+            }
+            // System playlists come back with track stubs — id and policy only — so the real tracks
+            // have to be fetched by id before the screen has anything to show.
+            val stubs = playlist.tracks.orEmpty()
+            if (stubs.isNotEmpty() && stubs.all { it.title.isBlank() }) {
+                val ids = stubs.map { it.id }.filter { it != 0L }
+                val full = if (ids.isEmpty()) emptyList() else api.tracksByIds(ids.joinToString(","))
+                playlist.copy(tracks = full, track_count = full.size)
+            } else {
+                playlist
+            }
+        }.getOrNull()
+    }
+
+    suspend fun homeSelections(): List<Selection> = withContext(Dispatchers.IO) {
+        runCatching { api.mixedSelections().collection }.onFailure {
+            android.util.Log.w("NorppaHome", "mixed-selections failed", it)
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun feed(limit: Int = 30): List<Track> = withContext(Dispatchers.IO) {
         if (session.accessToken == null) return@withContext emptyList()
         val raw = runCatching { api.homeFeed(limit) }.getOrNull() ?: return@withContext emptyList()
