@@ -69,6 +69,11 @@ shelves, plays HLS streams through Media3 (session state → PLAYING, position a
 recently played, searches tracks/artists/playlists, and builds in both debug and release (R8 keeps
 the `kotlinx.serialization` serialisers).
 
+Refusing to substitute a track is also verified: SoundCloud serves some tracks only as
+`cbc-encrypted-hls` (Widevine). Tapping one now shows "…is DRM-protected on SoundCloud — it can't be
+streamed" instead of silently starting the next playable track in the queue (which is what an earlier
+build did, via a `coerceAtLeast(0)` index fallback).
+
 **Not verified:** the signed-in half of the app — login capture, likes, playlists, follows, comments
 and the download service — because that needs a real SoundCloud account. The code paths are written
 against the endpoints resona and the web player use, but they are unexercised. The write bridge
