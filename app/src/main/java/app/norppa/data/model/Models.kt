@@ -198,12 +198,6 @@ data class LikeItem(
 )
 
 @Serializable
-data class ChartItem(
-    val score: Double = 0.0,
-    val track: Track? = null,
-)
-
-@Serializable
 data class Collection<T>(
     val collection: List<T> = emptyList(),
     val next_href: String? = null,

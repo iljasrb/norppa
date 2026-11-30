@@ -34,8 +34,6 @@ class ClientIdProvider @Inject constructor(
 
     fun cached(): String? = prefs.getString(KEY, null)?.takeIf { it.isNotBlank() }
 
-    fun override(id: String) = prefs.edit().putString(KEY, id.trim()).apply()
-
     suspend fun get(): String = cached() ?: refresh().orEmpty()
 
     /**

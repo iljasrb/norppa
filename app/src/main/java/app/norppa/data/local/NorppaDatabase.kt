@@ -28,16 +28,6 @@ data class TrackEntity(
 /** Just the like timestamp of a cached track, for keeping order stable across syncs. */
 data class LikedStamp(val id: Long, val likedAt: Long)
 
-@Entity(tableName = "playlist_cache")
-data class PlaylistEntity(
-    @PrimaryKey val id: Long,
-    val title: String,
-    val artworkUrl: String?,
-    val trackCount: Int,
-    val json: String,
-    val fetchedAt: Long = 0L,
-)
-
 @Dao
 interface NorppaDb {
 
@@ -71,23 +61,11 @@ interface NorppaDb {
     @Query("SELECT * FROM track_cache WHERE id = :id")
     suspend fun track(id: Long): TrackEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun putPlaylists(playlists: List<PlaylistEntity>)
-
-    @Query("SELECT * FROM playlist_cache ORDER BY fetchedAt DESC")
-    fun playlists(): Flow<List<PlaylistEntity>>
-
-    @Query("SELECT * FROM playlist_cache WHERE id = :id")
-    suspend fun playlist(id: Long): PlaylistEntity?
-
-    @Query("DELETE FROM track_cache WHERE liked = 0 AND playedAt = 0")
-    suspend fun prune()
-
 }
 
 @Database(
-    entities = [TrackEntity::class, PlaylistEntity::class],
-    version = 3,
+    entities = [TrackEntity::class],
+    version = 4,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -116,6 +94,17 @@ abstract class NorppaDatabase : RoomDatabase() {
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("DROP TABLE IF EXISTS `stream_cache`")
+            }
+        }
+
+        /**
+         * Drops the playlist cache. Nothing ever wrote a row into it — every playlist the app draws
+         * comes from api-v2 or from the playlist screen's own load — so the table was only a schema
+         * version and a migration's worth of dead weight.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `playlist_cache`")
             }
         }
     }

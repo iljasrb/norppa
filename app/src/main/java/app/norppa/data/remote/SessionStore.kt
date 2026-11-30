@@ -64,16 +64,6 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context) {
         _userId.value = id
     }
 
-    /** Merge one `name=value` cookie into the stored web session. */
-    fun putCookie(pair: String) {
-        val name = pair.substringBefore('=').trim()
-        if (name.isEmpty()) return
-        val kept = cookies.orEmpty().split(';')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && it.substringBefore('=') != name }
-        cookies = (kept + pair).joinToString("; ")
-    }
-
     fun clear() {
         prefs.edit().clear().apply()
         _loggedIn.value = false
