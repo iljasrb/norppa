@@ -235,6 +235,8 @@ data class CommentsUiState(
     val total: Long = 0L,
     val hasMore: Boolean = false,
     val loadingMore: Boolean = false,
+    /** The list could not be read; saying "no comments yet" instead would be a lie. */
+    val failed: Boolean = false,
     val draft: String = "",
     /** Username a reply is addressed to, or null for a plain comment. */
     val replyTo: String? = null,
@@ -258,6 +260,9 @@ class CommentsViewModel @Inject constructor(
     private var loadedFor = 0L
     private var loadedAt = 0L
 
+    /** Where the next page starts, kept outside the UI state because only loads use it. */
+    private var cursor: String? = null
+
     /**
      * Opens the list for [trackId]. A different track, or the same one after a minute, refetches:
      * other people comment too, and a cached list would silently hide them for the whole session.
@@ -270,6 +275,7 @@ class CommentsViewModel @Inject constructor(
         }
         loadedFor = trackId
         loadedAt = System.currentTimeMillis()
+        cursor = null
         _state.value = CommentsUiState(
             trackId = trackId,
             loading = true,
@@ -278,12 +284,14 @@ class CommentsViewModel @Inject constructor(
         )
         viewModelScope.launch {
             val page = comments.page(trackId)
+            cursor = page.cursor
             _state.update { current ->
                 // Keep a comment the user posted while this page was in flight; the server list
                 // below predates it and would otherwise make their own post vanish.
                 val posted = current.comments.filter { it.id < 0L }
                 current.copy(
                     loading = false,
+                    failed = page.failed,
                     comments = posted + page.comments,
                     total = maxOf(current.total, (posted.size + page.comments.size).toLong()),
                     hasMore = page.hasMore,
@@ -295,15 +303,18 @@ class CommentsViewModel @Inject constructor(
 
     fun loadMore() {
         val current = _state.value
-        if (current.loadingMore || !current.hasMore || current.trackId == 0L) return
+        val after = cursor
+        if (current.loadingMore || after == null || current.trackId == 0L) return
         _state.update { it.copy(loadingMore = true) }
         viewModelScope.launch {
-            val page = comments.page(current.trackId, offset = current.comments.count { it.id > 0L })
+            val page = comments.page(current.trackId, after = after)
+            if (page.cursor != null) cursor = page.cursor
             _state.update {
                 it.copy(
                     loadingMore = false,
+                    // A page that comes back empty twice would keep asking; stop instead.
+                    hasMore = page.hasMore && page.comments.isNotEmpty(),
                     comments = it.comments + page.comments,
-                    hasMore = page.hasMore,
                 )
             }
         }
@@ -377,6 +388,35 @@ class CommentsViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    /**
+     * Flips one comment's like the moment it is tapped and puts it back if the server refuses, the
+     * way a track's like behaves. A comment from the server always states its count, so the flip is
+     * a straight increment.
+     */
+    fun toggleLike(comment: Comment) {
+        if (comment.id <= 0L) return
+        val liked = !comment.liked
+        flipLike(comment.id, liked)
+        viewModelScope.launch {
+            if (!comments.setLiked(_state.value.trackId, comment, liked)) {
+                flipLike(comment.id, !liked)
+                _state.update { it.copy(message = "Could not save that like") }
+            }
+        }
+    }
+
+    private fun flipLike(commentId: Long, liked: Boolean) = _state.update { state ->
+        state.copy(
+            comments = state.comments.map { existing ->
+                if (existing.id != commentId) return@map existing
+                existing.copy(
+                    liked = liked,
+                    likes = (existing.likes + if (liked) 1 else -1).coerceAtLeast(0),
+                )
+            },
+        )
     }
 
     fun delete(comment: Comment) {

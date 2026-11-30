@@ -1,7 +1,6 @@
 package app.norppa.data.remote
 
 import app.norppa.data.model.Collection
-import app.norppa.data.model.Comment
 import app.norppa.data.model.DownloadRedirect
 import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
@@ -91,18 +90,10 @@ interface SoundCloudApi {
     @GET("tracks/{id}/download")
     suspend fun trackDownload(@Path("id") id: Long): DownloadRedirect
 
-    /**
-     * A track's comments, as a flat list. `threaded=0` is not optional — api-v2 answers 400 without
-     * it — and `filter_replies` is what the web player sends alongside it.
+    /*
+     * The comment *list* is not here: api-v2 has no like data for one, so the list is read from
+     * graph.soundcloud.com instead — see [app.norppa.data.remote.CommentGraph].
      */
-    @GET("tracks/{id}/comments")
-    suspend fun trackComments(
-        @Path("id") id: Long,
-        @Query("limit") limit: Int = 50,
-        @Query("offset") offset: Int = 0,
-        @Query("threaded") threaded: Int = 0,
-        @Query("filter_replies") filterReplies: Int = 0,
-    ): Collection<Comment>
 
     /**
      * Removal only. Creating a comment over plain HTTP is refused by the edge wall with a captcha

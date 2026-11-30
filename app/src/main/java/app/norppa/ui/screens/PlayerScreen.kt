@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
@@ -208,6 +210,7 @@ fun PlayerScreen(
                 onReply = commentsViewModel::startReply,
                 onCancelReply = commentsViewModel::cancelReply,
                 onDelete = commentsViewModel::delete,
+                onLike = commentsViewModel::toggleLike,
                 onSeek = { target ->
                     pendingSeekMs = target
                     playback.seekTo(target)
@@ -927,6 +930,7 @@ private fun CommentsSheetContent(
     onReply: (String?) -> Unit,
     onCancelReply: () -> Unit,
     onDelete: (Comment) -> Unit,
+    onLike: (Comment) -> Unit,
     onSeek: (Long) -> Unit,
     onLoadMore: () -> Unit,
 ) {
@@ -956,6 +960,7 @@ private fun CommentsSheetContent(
         }
         when {
             state.loading -> LoadingBox()
+            state.failed && state.comments.isEmpty() -> EmptyState("Comments did not load")
             state.comments.isEmpty() -> EmptyState("No comments yet")
             else -> LazyColumn(Modifier.height(420.dp)) {
                 items(state.comments, key = { it.id }) { comment ->
@@ -966,6 +971,7 @@ private fun CommentsSheetContent(
                         onSeek = onSeek,
                         onReply = { onReply(comment.user?.username) },
                         onDelete = { onDelete(comment) },
+                        onLike = { onLike(comment) },
                     )
                 }
                 if (state.hasMore) {
@@ -1004,6 +1010,7 @@ private fun CommentRow(
     onSeek: (Long) -> Unit,
     onReply: () -> Unit,
     onDelete: () -> Unit,
+    onLike: () -> Unit,
 ) {
     Row(
         Modifier
@@ -1046,6 +1053,19 @@ private fun CommentRow(
             // Actions live under the comment they belong to, labelled. An icon pinned to the header
             // row's right edge floats free of the text and reads as decoration.
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // Only a signed-in account can react, and a comment that has not reached the server
+                // yet has no id to react to.
+                if (canReply && comment.id > 0L) {
+                    CommentAction(
+                        // The count is the label: with a heart in front of it, a zero says the same
+                        // thing as the word would, and a count is what the eye is looking for.
+                        label = formatCount(comment.likes.toLong()),
+                        icon = if (comment.liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        onClick = onLike,
+                        tint = if (comment.liked) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (canReply) {
                     CommentAction("Reply", Icons.AutoMirrored.Filled.Reply, onReply)
                 }

@@ -184,13 +184,24 @@ data class SelectionItem(
 }
 
 @Serializable
+data class CommentRef(val urn: String? = null)
+
+@Serializable
 data class Comment(
     val id: Long = 0L,
     val body: String? = null,
     val created_at: String? = null,
     val timestamp: Long? = null,
     val user: User? = null,
-)
+    /** api-v2 states a comment's own id inside `self`; api-v2 alone has no way to address it. */
+    val self: CommentRef? = null,
+    /** How many people liked it, and whether this account is one of them. */
+    val likes: Int = 0,
+    val liked: Boolean = false,
+) {
+    /** The urn the reaction mutation addresses. A comment created just now states it too. */
+    val urn: String get() = self?.urn ?: "soundcloud:comments:$id"
+}
 
 @Serializable
 data class LikeItem(
