@@ -2,6 +2,7 @@ package app.norppa.data.remote
 
 import app.norppa.data.model.Collection
 import app.norppa.data.model.Comment
+import app.norppa.data.model.DownloadRedirect
 import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.SelectionCollection
@@ -82,6 +83,13 @@ interface SoundCloudApi {
     /** Generated playlists ("Your Mix 1", "Daily Drops", an artist station) only exist by urn. */
     @GET("system-playlists/{urn}")
     suspend fun systemPlaylist(@Path(value = "urn", encoded = true) urn: String): Playlist
+
+    /**
+     * The original file a downloadable track ships with: a signed S3 link, so it needs no
+     * `Authorization` header of its own and expires about two minutes after it is issued.
+     */
+    @GET("tracks/{id}/download")
+    suspend fun trackDownload(@Path("id") id: Long): DownloadRedirect
 
     @GET("tracks/{id}/comments")
     suspend fun trackComments(

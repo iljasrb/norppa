@@ -2,9 +2,13 @@ package app.norppa.ui.screens
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import android.net.Uri
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
+import app.norppa.data.repo.ExportProgress
+import app.norppa.data.repo.ExportResult
 import app.norppa.data.repo.LibraryRepository
+import app.norppa.data.repo.OriginalDownloadRepository
 import app.norppa.playback.DownloadRepository
 import app.norppa.playback.DownloadStatus
 import app.norppa.playback.PlaybackConnection
@@ -21,8 +25,50 @@ import javax.inject.Inject
 class PlayerViewModel @Inject constructor(
     private val library: LibraryRepository,
     private val downloads: DownloadRepository,
+    private val originals: OriginalDownloadRepository,
     private val playback: PlaybackConnection,
 ) : ViewModel() {
+
+    /** Original-file exports in flight, keyed by track id; a separate thing from the offline cache. */
+    val exports: StateFlow<Map<Long, ExportProgress>> = originals.exports
+
+    /** Whether this track has an original file to download at all. */
+    fun hasOriginal(track: Track): Boolean = originals.available(track)
+
+    private val _askForFolder = MutableStateFlow<Track?>(null)
+
+    /**
+     * An export has nowhere to go until a folder is picked, and the folder is asked for per download
+     * rather than remembered: a file leaves the app's world, so where it lands is the user's choice
+     * each time. The screen opens the picker and calls [exportTo].
+     */
+    val askForFolder: StateFlow<Track?> = _askForFolder.asStateFlow()
+
+    fun consumeFolderRequest() {
+        _askForFolder.value = null
+    }
+
+    fun exportOriginal(track: Track) {
+        if (!originals.available(track)) {
+            playback.showMessage("This track has no file to download")
+            return
+        }
+        _askForFolder.value = track
+    }
+
+    fun exportTo(folder: Uri, folderName: String?) {
+        val track = _askForFolder.value ?: return
+        _askForFolder.value = null
+        viewModelScope.launch {
+            when (val result = originals.export(track, folder)) {
+                is ExportResult.Saved -> playback.showMessage(
+                    "Exported “${result.name}”" + (folderName?.let { " to $it" } ?: ""),
+                )
+                ExportResult.Refused -> playback.showMessage("SoundCloud has no file to download for this track")
+                ExportResult.Failed -> playback.showMessage("Could not save the file — check the folder")
+            }
+        }
+    }
 
     private val _playlists = MutableStateFlow<List<Playlist>?>(null)
     /** Null until the add-to-playlist dialog asks for the list. */
