@@ -2,7 +2,6 @@ package app.norppa.data.repo
 
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.local.TrackEntity
-import app.norppa.data.model.Comment
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Selection
 import app.norppa.data.model.Track
@@ -216,10 +215,6 @@ class MusicRepository @Inject constructor(
                 .getOrDefault(emptyList())
                 .filter { it.id != trackId }
         }
-
-    suspend fun comments(trackId: Long): List<Comment> = withContext(Dispatchers.IO) {
-        runCatching { api.trackComments(trackId).collection }.getOrDefault(emptyList())
-    }
 
     suspend fun user(id: Long): User? = withContext(Dispatchers.IO) {
         runCatching { api.user(id) }.getOrNull()
