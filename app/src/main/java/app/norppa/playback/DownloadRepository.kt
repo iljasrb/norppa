@@ -9,7 +9,10 @@ import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import app.norppa.data.model.Track
 import app.norppa.data.repo.MusicRepository
+import app.norppa.data.repo.PlayableStream
+import app.norppa.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -19,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
@@ -46,12 +50,50 @@ class DownloadRepository @Inject constructor(
     private val music: MusicRepository,
     private val manager: DownloadManager,
     private val json: Json,
+    @ApplicationScope private val scope: CoroutineScope,
 ) {
 
     private val _pending = MutableStateFlow<Set<Long>>(emptySet())
 
     /** Tracks whose stream is still being resolved, before Media3 knows about the download. */
     val pending: StateFlow<Set<Long>> = _pending.asStateFlow()
+
+    init {
+        // Playback reads from the same cache the downloads fill, so a finished download has to be
+        // answerable by resolveStream even if the downloads screen was never opened this session —
+        // including a cold start with no connection at all.
+        manager.addListener(object : DownloadManager.Listener {
+            override fun onDownloadChanged(
+                downloadManager: DownloadManager,
+                download: Download,
+                finalException: Exception?,
+            ) {
+                if (download.state == Download.STATE_COMPLETED) register(download)
+                else download.request.id.toLongOrNull()?.let(music::forgetDownload)
+            }
+
+            override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
+                download.request.id.toLongOrNull()?.let(music::forgetDownload)
+            }
+        })
+        scope.launch(Dispatchers.IO) {
+            readAll().filter { it.state == Download.STATE_COMPLETED }.forEach(::register)
+        }
+    }
+
+    /** Tells playback this download is on disk, under the URI Media3 wrote it to. */
+    private fun register(download: Download) {
+        // The request id is the track id. Requests from older builds carry no track JSON, so the
+        // metadata blob is not needed here — it only lets the downloads screen draw a title.
+        val trackId = download.request.id.toLongOrNull() ?: trackOf(download)?.id ?: return
+        music.rememberDownload(
+            trackId,
+            PlayableStream(
+                url = download.request.uri.toString(),
+                hls = download.request.mimeType == MimeTypes.APPLICATION_M3U8,
+            ),
+        )
+    }
 
     fun downloads(): Flow<List<Download>> = flow {
         while (true) {
@@ -90,6 +132,9 @@ class DownloadRepository @Inject constructor(
     }
 
     suspend fun download(track: Track): Boolean = withContext(Dispatchers.IO) {
+        // Already on disk: resolveStream would hand back the cached URI, which is not something to
+        // download again.
+        if (music.isDownloaded(track.id)) return@withContext true
         val stream = music.resolveStream(track) ?: return@withContext false
         val request = DownloadRequest.Builder(track.id.toString(), Uri.parse(stream.url))
             .setMimeType(if (stream.hls) MimeTypes.APPLICATION_M3U8 else MimeTypes.AUDIO_MPEG)

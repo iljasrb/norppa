@@ -1,5 +1,8 @@
 package app.norppa.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -25,14 +29,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.offline.Download
+import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
+import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.EmptyState
+import app.norppa.ui.components.PlayingIndicator
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.theme.Dimens
 
@@ -42,8 +51,14 @@ fun DownloadsScreen(
     viewModel: DownloadsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val actions = LocalAppActions.current
+    val playback = LocalPlayback.current
+    val playbackState by playback.state.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
     val done = state.items.count { it.download.state == Download.STATE_COMPLETED }
+    // Only what is actually on disk can be played from here; a half-finished download has nothing
+    // to read yet. The list doubles as the queue, in the order the rows are drawn.
+    val playable = state.items.filter { it.download.state == Download.STATE_COMPLETED && it.track != null }
 
     LazyColumn(
         modifier = Modifier
@@ -78,13 +93,30 @@ fun DownloadsScreen(
             item { EmptyState("Downloaded tracks play without a connection") }
         }
         items(state.items, key = { it.download.request.id }) { item ->
-            DownloadRow(item) { viewModel.remove(item.download.request.id.toLongOrNull() ?: 0L) }
+            val index = playable.indexOfFirst { it.download.request.id == item.download.request.id }
+            DownloadRow(
+                item = item,
+                isCurrent = playbackState.current?.id == item.track?.id,
+                isPlaying = playbackState.isPlaying,
+                onPlay = if (index >= 0) {
+                    { actions.play(playable.mapNotNull { it.track }, index, false) }
+                } else {
+                    null
+                },
+                onRemove = { viewModel.remove(item.download.request.id.toLongOrNull() ?: 0L) },
+            )
         }
     }
 }
 
 @Composable
-private fun DownloadRow(item: DownloadItem, onRemove: () -> Unit) {
+private fun DownloadRow(
+    item: DownloadItem,
+    onRemove: () -> Unit,
+    onPlay: (() -> Unit)? = null,
+    isCurrent: Boolean = false,
+    isPlaying: Boolean = false,
+) {
     val download = item.download
     val track = item.track
     val percent = (download.percentDownloaded / 100f).coerceIn(0f, 1f)
@@ -93,10 +125,24 @@ private fun DownloadRow(item: DownloadItem, onRemove: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
+            .then(if (onPlay != null) Modifier.clickable(onClick = onPlay) else Modifier)
             .padding(horizontal = Dimens.screenPadding, vertical = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Artwork(track?.artwork_url, Dimens.thumbnail)
+            Box {
+                Artwork(track?.artwork_url, Dimens.thumbnail)
+                if (isCurrent) {
+                    Box(
+                        Modifier
+                            .size(Dimens.thumbnail)
+                            .clip(RoundedCornerShape(Dimens.thumbnailRadius))
+                            .background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PlayingIndicator(isPlaying)
+                    }
+                }
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -104,6 +150,8 @@ private fun DownloadRow(item: DownloadItem, onRemove: () -> Unit) {
                     style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
                     buildString {
