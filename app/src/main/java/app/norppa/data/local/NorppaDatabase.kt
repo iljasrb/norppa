@@ -40,9 +40,6 @@ interface NorppaDb {
     @Query("SELECT * FROM track_cache WHERE liked = 1 ORDER BY likedAt DESC")
     fun likedTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM track_cache WHERE liked = 1 ORDER BY likedAt DESC")
-    suspend fun likedTracksOnce(): List<TrackEntity>
-
     @Query("SELECT id, likedAt FROM track_cache WHERE liked = 1")
     suspend fun likedStamps(): List<LikedStamp>
 

@@ -5,12 +5,10 @@ import app.norppa.data.model.DownloadRedirect
 import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.SelectionCollection
-import app.norppa.data.model.RawCollection
 import app.norppa.data.model.StreamUrlResponse
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
 import retrofit2.Response
-import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.PUT
@@ -28,12 +26,6 @@ interface SoundCloudApi {
 
     @GET("me")
     suspend fun me(): User
-
-    @GET("stream")
-    suspend fun homeFeed(
-        @Query("limit") limit: Int = 30,
-        @Query("linked_partitioning") linkedPartitioning: Int = 1,
-    ): RawCollection
 
     @GET("search/tracks")
     suspend fun searchTracks(
@@ -178,6 +170,4 @@ interface SoundCloudApi {
     @DELETE("me/followings/{id}")
     suspend fun unfollow(@Path("id") userId: Long): Response<Unit>
 
-    @POST("playlists")
-    suspend fun createPlaylist(@Body body: okhttp3.RequestBody): okhttp3.ResponseBody
 }

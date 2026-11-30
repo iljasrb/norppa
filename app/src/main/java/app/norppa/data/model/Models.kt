@@ -230,13 +230,6 @@ data class StreamUrlResponse(
     val licenseAuthToken: String? = null,
 )
 
-/** /stream (the "for you" feed) mixes track objects with wrapped items, so it is decoded by hand. */
-@Serializable
-data class RawCollection(
-    val collection: kotlinx.serialization.json.JsonArray? = null,
-    val next_href: String? = null,
-)
-
 /**
  * Item ids arrive as numbers for ordinary playlists and as urns (`soundcloud:system-playlists:…`) for
  * the generated ones, so accept both and keep 0 when there is no numeric part.

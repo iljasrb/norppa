@@ -86,8 +86,6 @@ class AuthInterceptor @Inject constructor(
             path.startsWith("/media/") ||
             path.startsWith("/playlists/") ||
             path.startsWith("/users/") ||
-            path == "/resolve" ||
-            path == "/charts" ||
             // A signed-out or stale session still gets the public home selections anonymously.
             path == "/mixed-selections"
     }

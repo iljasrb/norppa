@@ -22,7 +22,12 @@ data class CommentPage(
     val cursor: String?,
     /** The list could not be read at all, which is not the same as a track with no comments. */
     val failed: Boolean = false,
-)
+) {
+    val hasMore: Boolean get() = cursor != null
+}
+
+/** The web player's own GraphQL endpoint; reads and reaction mutations both go here. */
+internal const val GRAPHQL_ENDPOINT = "https://graph.soundcloud.com/graphql"
 
 /**
  * Reads a track's comments from SoundCloud's GraphQL endpoint.
@@ -56,7 +61,7 @@ class CommentGraph @Inject constructor(
             val body = runCatching {
                 client.newCall(
                     Request.Builder()
-                        .url(ENDPOINT)
+                        .url(GRAPHQL_ENDPOINT)
                         .post(json.encodeToString(request).toRequestBody(JSON))
                         .build(),
                 ).execute().use { response -> if (response.isSuccessful) response.body?.string() else null }
@@ -177,7 +182,6 @@ class CommentGraph @Inject constructor(
     private data class Reaction(val commentUrn: String, val trackUrn: String)
 
     private companion object {
-        const val ENDPOINT = "https://graph.soundcloud.com/graphql"
         val JSON = "application/json".toMediaType()
 
         /** Both list and reaction name the same value; the server states it back this way. */

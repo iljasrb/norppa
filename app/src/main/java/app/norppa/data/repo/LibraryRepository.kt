@@ -160,31 +160,6 @@ class LibraryRepository @Inject constructor(
             response.isSuccessful || (!follow && response.code() == 404)
         }.getOrDefault(false)
 
-    suspend fun likedTracks(): List<Track> = withContext(Dispatchers.IO) {
-        val remote = mutableListOf<LikeItem>()
-        val me = session.userId.value
-        if (me != null) {
-            var page = runCatching { api.userLikes(me, limit = 100) }.getOrNull()
-            page?.let {
-                remote += it.collection
-                var guard = 0
-                var next = it.next_href
-                while (next != null && guard++ < 2) {
-                    val more = runCatching { api.nextLikes(next) }.getOrNull() ?: break
-                    remote += more.collection
-                    next = more.next_href
-                }
-            }
-        }
-        val tracks = remote.mapNotNull { it.track }
-        if (tracks.isNotEmpty()) {
-            music.cacheTracks(tracks)
-            tracks
-        } else {
-            music.cachedLikedTracks()
-        }
-    }
-
     suspend fun myPlaylists(): List<Playlist> = withContext(Dispatchers.IO) {
         val me = session.userId.value ?: return@withContext emptyList()
         runCatching { api.userPlaylists(me, limit = 50).collection }.getOrDefault(emptyList())

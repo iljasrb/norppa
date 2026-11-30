@@ -25,7 +25,6 @@ import javax.inject.Singleton
 
 /** One export in flight, or the last one that finished for a track. */
 data class ExportProgress(
-    val trackId: Long,
     val bytes: Long = 0L,
     /** -1 while the server has not said how large the file is. */
     val total: Long = -1L,
@@ -96,7 +95,7 @@ class OriginalDownloadRepository @Inject constructor(
             ?.takeIf { it.isNotBlank() }
             ?: return@withContext ExportResult.Refused
 
-        _exports.update { it + (track.id to ExportProgress(track.id)) }
+        _exports.update { it + (track.id to ExportProgress()) }
         try {
             val response = runCatching { client.newCall(Request.Builder().url(signed).build()).execute() }
                 .getOrNull()
@@ -143,11 +142,11 @@ class OriginalDownloadRepository @Inject constructor(
             val step = if (total > 0L) (total / 100).coerceAtLeast(MIN_STEP) else MIN_STEP
             if (written - lastReport >= step) {
                 lastReport = written
-                _exports.update { it + (trackId to ExportProgress(trackId, written, total)) }
+                _exports.update { it + (trackId to ExportProgress(written, total)) }
             }
         }
         output.flush()
-        _exports.update { it + (trackId to ExportProgress(trackId, written, if (total > 0L) total else written)) }
+        _exports.update { it + (trackId to ExportProgress(written, if (total > 0L) total else written)) }
     }
 
     /**

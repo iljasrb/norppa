@@ -1,6 +1,5 @@
 package app.norppa.ui.screens
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -49,7 +48,6 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
             .fillMaxSize()
             .statusBarsPadding(),
         contentPadding = PaddingValues(bottom = bottom + 24.dp, top = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item {
             Row(

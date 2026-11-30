@@ -47,6 +47,7 @@ import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LoadingBox
 import app.norppa.ui.components.PlaylistRow
+import app.norppa.ui.components.countLabel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -172,7 +173,7 @@ fun PlaylistsScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Playlists", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        if (state.playlists.size == 1) "1 playlist" else "${state.playlists.size} playlists",
+                        countLabel(state.playlists.size, "playlist"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

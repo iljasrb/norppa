@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -120,8 +119,6 @@ fun SectionHeader(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    onAction: (() -> Unit)? = null,
-    actionLabel: String? = null,
 ) {
     Row(
         modifier
@@ -147,17 +144,6 @@ fun SectionHeader(
                 )
             }
         }
-        if (onAction != null && actionLabel != null) {
-            Text(
-                actionLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onAction)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-        }
     }
 }
 
@@ -169,7 +155,6 @@ fun TrackRow(
     modifier: Modifier = Modifier,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
-    onLongClick: (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     Row(
@@ -357,8 +342,10 @@ private fun ShelfCard(
     }
 }
 
-/** "1 track", "12 tracks". */
-fun trackCountLabel(count: Int): String = if (count == 1) "1 track" else "$count tracks"
+/** "1 track", "12 tracks", "1 playlist", "12 playlists". */
+fun countLabel(count: Int, noun: String): String = if (count == 1) "1 $noun" else "$count ${noun}s"
+
+fun trackCountLabel(count: Int): String = countLabel(count, "track")
 
 @Composable
 fun PlaylistRow(playlist: Playlist, onClick: () -> Unit) {
