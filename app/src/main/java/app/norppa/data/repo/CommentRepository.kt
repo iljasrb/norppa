@@ -1,43 +1,56 @@
 package app.norppa.data.repo
 
 import app.norppa.data.model.Comment
+import app.norppa.data.remote.CommentGraph
+import app.norppa.data.remote.CommentPage
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.WebBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** One page of a track's comments. [hasMore] mirrors the presence of a `next_href`. */
-data class CommentsPage(val comments: List<Comment>, val hasMore: Boolean)
+/**
+ * One page of a track's comments. [cursor] is where the next page starts — null once the list has
+ * been read to its end — and [failed] separates "could not be read" from "there are none".
+ */
+data class CommentsPage(
+    val comments: List<Comment>,
+    val cursor: String? = null,
+    val failed: Boolean = false,
+) {
+    val hasMore: Boolean get() = cursor != null
+}
 
 /**
  * Reading and writing the comments on a track.
  *
- * Writes go through [WebBridge] for the same reason likes and follows do (see [LibraryRepository]):
- * SoundCloud's edge protection fingerprints plain HTTP clients and answers a create with a captcha
- * page instead of the API, while a `fetch` from the logged-in WebView is let through. Deleting is
- * not walled off — `DELETE comments/{id}` answers 204 to a plain client — so that one falls back to
- * Retrofit when the WebView is not up yet.
+ * The list is read from `graph.soundcloud.com` ([CommentGraph]): api-v2 describes a comment as body,
+ * id, timestamp and author, and carries no like data at all, while the list the web player shows
+ * states each comment's reactions beside its body. Likes are written back to the same schema.
  *
- * The wire shape is api-v2's own: `POST tracks/{id}/comments` with `body` and `timestamp` as
- * **query parameters** (a JSON body is a 400) and `DELETE comments/{id}` for removal. The web
- * player writes the same comments through a GraphQL `createTrackComment` mutation.
+ * Creates and deletes stay on api-v2, whose shape this app already speaks: `POST
+ * tracks/{id}/comments` with `body` and `timestamp` as **query parameters** (a JSON body is a 400)
+ * and `DELETE comments/{id}`.
  *
- * There is no reply tree and there are no comment likes in api-v2: a comment comes back flat with no
- * parent field, `createTrackComment` accepts no parent either (checked field by field against the
- * live schema), and every like path under api-v2 answers 404 or has no like fields at all. What the
- * web player calls a reply is a normal comment that opens with `@name: ` — [replyPrefix] is that
- * whole feature. Comment likes do exist, but only in `graph.soundcloud.com`'s `upsertInteraction`
- * mutation, which this app does not speak; its reads would have to move there first.
+ * Both writes go through [WebBridge] for the same reason likes and follows do (see
+ * [LibraryRepository]) — SoundCloud's edge protection fingerprints plain HTTP clients and answers
+ * them with a captcha page instead of the API — with one exception: a delete is answered with 204 to
+ * a plain client, so it falls back to Retrofit when the WebView is not up yet.
+ *
+ * Replies cannot be created by anyone: `CreateTrackCommentInput` accepts only trackUrn, timestamp,
+ * body and token, checked field by field against the live schema. What the web player calls a reply
+ * is a normal comment that opens with `@name: ` — [replyPrefix] is that whole feature.
  */
 @Singleton
 class CommentRepository @Inject constructor(
     private val api: SoundCloudApi,
+    private val graph: CommentGraph,
     private val webBridge: WebBridge,
     private val session: SessionStore,
     private val json: Json,
@@ -49,13 +62,10 @@ class CommentRepository @Inject constructor(
     /** What the web player prefixes a public reply with; SoundCloud keeps no parent id. */
     fun replyPrefix(username: String?): String = "@${username.orEmpty()}: "
 
-    suspend fun page(trackId: Long, limit: Int = PAGE_SIZE, offset: Int = 0): CommentsPage =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val page = api.trackComments(trackId, limit = limit, offset = offset)
-                CommentsPage(comments = page.collection, hasMore = page.next_href != null)
-            }.getOrDefault(CommentsPage(emptyList(), hasMore = false))
-        }
+    suspend fun page(trackId: Long, limit: Int = PAGE_SIZE, after: String? = null): CommentsPage {
+        val page: CommentPage = graph.page(trackId, limit, after)
+        return CommentsPage(page.comments, page.cursor, page.failed)
+    }
 
     /**
      * Posts [body] at [atMs] (null or non-positive means "no timestamp") and returns it as stored.
@@ -87,6 +97,25 @@ class CommentRepository @Inject constructor(
         }
     }
 
+    /**
+     * Likes or unlikes one comment. Same bargain as liking a track: the UI has already flipped it,
+     * so the answer only says whether the server agreed.
+     */
+    suspend fun setLiked(trackId: Long, comment: Comment, liked: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val payload = graph.reaction(trackId, comment.urn, liked)
+            runCatching { webBridge.request("POST", REACTION_URL, payload) }
+                .getOrNull()
+                ?.takeIf { it.ok }
+                ?.let { graphAccepted(it.body) }
+                ?: false
+        }
+
+    /** A GraphQL answer carries `data` on success and `errors` (with no data) when it refuses. */
+    private fun graphAccepted(body: String): Boolean = runCatching {
+        json.parseToJsonElement(body).jsonObject["data"] != null
+    }.getOrDefault(false)
+
     private fun createUrl(trackId: Long, body: String, timestamp: Long?): String = buildString {
         append("https://api-v2.soundcloud.com/tracks/$trackId/comments")
         append("?body=").append(URLEncoder.encode(body, StandardCharsets.UTF_8.name()))
@@ -107,5 +136,6 @@ class CommentRepository @Inject constructor(
         /** The web player's own limit: its form refuses anything past this. */
         const val MAX_BODY = 1_000
         private const val PAGE_SIZE = 50
+        private const val REACTION_URL = "https://graph.soundcloud.com/graphql"
     }
 }
