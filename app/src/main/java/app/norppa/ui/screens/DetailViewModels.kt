@@ -116,6 +116,8 @@ data class ArtistUiState(
     val latest: List<Track> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val following: Boolean = false,
+    /** A follow the server refused, shown once by the screen. */
+    val message: String? = null,
 )
 
 @HiltViewModel
@@ -147,15 +149,48 @@ class ArtistViewModel @Inject constructor(
         }
     }
 
+    /** One write at a time; a second tap while the first is in flight would fight it. */
+    private var writing = false
+
+    /**
+     * Optimistic, like a like: the label and the count flip on the tap, because the write may have
+     * to wait for the WebView bridge to become usable — seconds, on the first write after a launch —
+     * and a button that sits grey for that long reads as broken. A refusal puts both back and says
+     * why.
+     */
     fun toggleFollow() {
         val current = _state.value
         val user = current.user ?: return
+        if (writing) return
+        val target = !current.following
+        val before = user.followers_count
+        writing = true
+        _state.update {
+            it.copy(
+                following = target,
+                // The number above the button is the artist's follower count, so it moves with the
+                // follow instead of waiting for a reload.
+                user = it.user?.copy(
+                    followers_count = (before + if (target) 1 else -1).coerceAtLeast(0L),
+                ),
+            )
+        }
         viewModelScope.launch {
-            val target = !current.following
-            val ok = library.follow(user.id, target)
-            if (ok) _state.update { it.copy(following = target) }
+            val ok = runCatching { library.follow(user.id, target) }.getOrDefault(false)
+            writing = false
+            if (!ok) {
+                _state.update {
+                    it.copy(
+                        following = !target,
+                        user = it.user?.copy(followers_count = before),
+                        message = "SoundCloud refused that — try again in a moment",
+                    )
+                }
+            }
         }
     }
+
+    fun consumeMessage() = _state.update { it.copy(message = null) }
 }
 
 data class FeedUiState(

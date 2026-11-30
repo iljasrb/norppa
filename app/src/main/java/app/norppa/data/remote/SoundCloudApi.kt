@@ -186,11 +186,16 @@ interface SoundCloudApi {
     @DELETE("users/{userId}/track_likes/{trackId}")
     suspend fun unlikeTrack(@Path("userId") userId: Long, @Path("trackId") trackId: Long): Response<Unit>
 
-    @PUT("https://api.soundcloud.com/me/followings/{urn}")
-    suspend fun follow(@Path("urn") urn: String): Response<Unit>
+    /**
+     * Follow and unfollow, on the paths the web player uses: `POST` creates, `DELETE` removes.
+     * The public API's `PUT /me/followings/{urn}` on api.soundcloud.com answers 403 to anything
+     * that is not a browser, which is what made every follow attempt fail silently.
+     */
+    @POST("me/followings/{id}")
+    suspend fun follow(@Path("id") userId: Long): Response<Unit>
 
-    @DELETE("https://api.soundcloud.com/me/followings/{urn}")
-    suspend fun unfollow(@Path("urn") urn: String): Response<Unit>
+    @DELETE("me/followings/{id}")
+    suspend fun unfollow(@Path("id") userId: Long): Response<Unit>
 
     @POST("playlists")
     suspend fun createPlaylist(@Body body: okhttp3.RequestBody): okhttp3.ResponseBody

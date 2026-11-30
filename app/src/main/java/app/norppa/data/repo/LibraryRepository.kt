@@ -130,13 +130,34 @@ class LibraryRepository @Inject constructor(
 
     suspend fun toggleLike(track: Track): Boolean = setLiked(track, !isLiked(track.id))
 
+    /**
+     * Follow or unfollow, through the bridge for the same reason likes are: the edge refuses writes
+     * from a plain HTTP client. The path and the verb are the web player's — `POST` on
+     * `me/followings/{id}` creates a follow, `DELETE` on the same path removes it.
+     */
     suspend fun follow(targetUserId: Long, follow: Boolean): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val response = if (follow) api.follow("soundcloud:users:$targetUserId")
-            else api.unfollow("soundcloud:users:$targetUserId")
-            response.isSuccessful || response.code() == 404
-        }.getOrDefault(false).also { ok -> if (ok) music.forgetFollowings() }
+        val method = if (follow) "POST" else "DELETE"
+        val path = "https://api-v2.soundcloud.com/me/followings/$targetUserId"
+        // Unfollowing someone you do not follow is the state we wanted, so 404 counts as done.
+        fun accepted(code: Int): Boolean = code in 200..299 || (!follow && code == 404)
+
+        val viaBridge = runCatching { webBridge.request(method, path) }.getOrNull()
+        val ok = when {
+            viaBridge == null -> okHttpFollow(targetUserId, follow)
+            accepted(viaBridge.code) -> true
+            // No usable WebView: a plain client is usually refused, but it costs one request.
+            viaBridge.transport -> okHttpFollow(targetUserId, follow)
+            else -> false
+        }
+        if (ok) music.forgetFollowings()
+        ok
     }
+
+    private suspend fun okHttpFollow(targetUserId: Long, follow: Boolean): Boolean =
+        runCatching {
+            val response = if (follow) api.follow(targetUserId) else api.unfollow(targetUserId)
+            response.isSuccessful || (!follow && response.code() == 404)
+        }.getOrDefault(false)
 
     suspend fun likedTracks(): List<Track> = withContext(Dispatchers.IO) {
         val remote = mutableListOf<LikeItem>()

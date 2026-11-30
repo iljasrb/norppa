@@ -22,6 +22,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,13 @@ fun ArtistScreen(
     val playback = LocalPlayback.current
     val playbackState by playback.state.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
+
+    // A refused follow used to change nothing and say nothing; the button looked broken.
+    LaunchedEffect(state.message) {
+        val message = state.message ?: return@LaunchedEffect
+        playback.showMessage(message)
+        viewModel.consumeMessage()
+    }
 
     LazyColumn(
         modifier = Modifier
