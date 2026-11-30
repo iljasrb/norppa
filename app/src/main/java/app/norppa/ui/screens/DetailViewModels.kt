@@ -9,6 +9,7 @@ import app.norppa.data.model.Comment
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
+import app.norppa.data.repo.CommentRepository
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.remote.SessionStore
@@ -227,28 +228,178 @@ class FeedViewModel @Inject constructor(
 }
 
 data class CommentsUiState(
+    val trackId: Long = 0L,
     val loading: Boolean = true,
     val comments: List<Comment> = emptyList(),
-)
+    /** Server-side total for the track; comments are paged, so the list length is only a window. */
+    val total: Long = 0L,
+    val hasMore: Boolean = false,
+    val loadingMore: Boolean = false,
+    val draft: String = "",
+    /** Username a reply is addressed to, or null for a plain comment. */
+    val replyTo: String? = null,
+    val posting: Boolean = false,
+    /** Signed-in user; the composer is hidden and delete is offered only on their own comments. */
+    val myUserId: Long? = null,
+    val message: String? = null,
+) {
+    val canPost: Boolean get() = myUserId != null
+}
 
 @HiltViewModel
 class CommentsViewModel @Inject constructor(
-    private val music: MusicRepository,
+    private val comments: CommentRepository,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(CommentsUiState())
     val state: StateFlow<CommentsUiState> = _state.asStateFlow()
 
-    /** The track the current list belongs to; a track with no comments still must not re-ask. */
+    /** The track the current list belongs to, and when it was pulled, so reopening is cheap. */
     private var loadedFor = 0L
+    private var loadedAt = 0L
 
-    fun load(trackId: Long) {
-        if (trackId == loadedFor) return
-        loadedFor = trackId
-        viewModelScope.launch {
-            val comments = music.comments(trackId)
-            _state.value = CommentsUiState(loading = false, comments = comments)
+    /**
+     * Opens the list for [trackId]. A different track, or the same one after a minute, refetches:
+     * other people comment too, and a cached list would silently hide them for the whole session.
+     */
+    fun load(trackId: Long, total: Long) {
+        val fresh = trackId == loadedFor && System.currentTimeMillis() - loadedAt < REFRESH_AFTER_MS
+        if (fresh) {
+            _state.update { it.copy(trackId = trackId, total = maxOf(it.total, total)) }
+            return
         }
+        loadedFor = trackId
+        loadedAt = System.currentTimeMillis()
+        _state.value = CommentsUiState(
+            trackId = trackId,
+            loading = true,
+            total = total,
+            myUserId = comments.myUserId,
+        )
+        viewModelScope.launch {
+            val page = comments.page(trackId)
+            _state.update { current ->
+                // Keep a comment the user posted while this page was in flight; the server list
+                // below predates it and would otherwise make their own post vanish.
+                val posted = current.comments.filter { it.id < 0L }
+                current.copy(
+                    loading = false,
+                    comments = posted + page.comments,
+                    total = maxOf(current.total, (posted.size + page.comments.size).toLong()),
+                    hasMore = page.hasMore,
+                    myUserId = comments.myUserId,
+                )
+            }
+        }
+    }
+
+    fun loadMore() {
+        val current = _state.value
+        if (current.loadingMore || !current.hasMore || current.trackId == 0L) return
+        _state.update { it.copy(loadingMore = true) }
+        viewModelScope.launch {
+            val page = comments.page(current.trackId, offset = current.comments.count { it.id > 0L })
+            _state.update {
+                it.copy(
+                    loadingMore = false,
+                    comments = it.comments + page.comments,
+                    hasMore = page.hasMore,
+                )
+            }
+        }
+    }
+
+    fun setDraft(text: String) = _state.update { it.copy(draft = text.take(MAX_BODY)) }
+
+    /** Reply as the web player does it: address [username] in the body, since there is no parent. */
+    fun startReply(username: String?) {
+        val prefix = comments.replyPrefix(username ?: return)
+        _state.update {
+            if (it.draft.startsWith(prefix)) it else it.copy(draft = prefix, replyTo = username)
+        }
+    }
+
+    fun cancelReply() = _state.update {
+        val prefix = comments.replyPrefix(it.replyTo) 
+        it.copy(draft = it.draft.removePrefix(prefix), replyTo = null)
+    }
+
+    /**
+     * Posts the draft at [atMs] (the playhead when the send button was pressed) and shows the
+     * comment immediately under a temporary negative id — the server copy replaces it in place, and
+     * a refusal removes it again with an explanation, so nothing starts looking posted when it is not.
+     */
+    fun post(atMs: Long?) {
+        val current = _state.value
+        val body = current.draft.trim()
+        if (body.isEmpty() || current.posting || current.trackId == 0L) return
+        val tempId = nextTempId--
+        val optimistic = Comment(
+            id = tempId,
+            body = body,
+            created_at = null,
+            timestamp = atMs?.takeIf { it > 0L },
+            user = User(id = comments.myUserId ?: 0L, username = "you"),
+        )
+        _state.update {
+            it.copy(
+                posting = true,
+                draft = "",
+                replyTo = null,
+                comments = listOf(optimistic) + it.comments,
+                total = it.total + 1,
+            )
+        }
+        viewModelScope.launch {
+            val created = comments.post(current.trackId, body, atMs)
+            loadedAt = System.currentTimeMillis()
+            _state.update { state ->
+                if (created == null) {
+                    state.copy(
+                        posting = false,
+                        comments = state.comments.filterNot { it.id == tempId },
+                        total = (state.total - 1).coerceAtLeast(0),
+                        draft = body,
+                        message = "SoundCloud refused that comment — try again in a moment",
+                    )
+                } else {
+                    state.copy(
+                        posting = false,
+                        comments = state.comments.map { if (it.id == tempId) created else it },
+                    )
+                }
+            }
+        }
+    }
+
+    fun delete(comment: Comment) {
+        if (comment.id <= 0L) return
+        val snapshot = _state.value
+        _state.update {
+            it.copy(
+                comments = it.comments.filterNot { c -> c.id == comment.id },
+                total = (it.total - 1).coerceAtLeast(0),
+            )
+        }
+        viewModelScope.launch {
+            if (comments.delete(comment.id)) {
+                loadedAt = System.currentTimeMillis()
+            } else {
+                _state.update {
+                    it.copy(comments = snapshot.comments, total = snapshot.total, message = "Could not delete that comment")
+                }
+            }
+        }
+    }
+
+    fun consumeMessage() = _state.update { it.copy(message = null) }
+
+    private var nextTempId = -1L
+
+    private companion object {
+        /** Comment bodies are refused past this by the web player's own form. */
+        const val MAX_BODY = 1_000
+        const val REFRESH_AFTER_MS = 60_000L
     }
 }
 

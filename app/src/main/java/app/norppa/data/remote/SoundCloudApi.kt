@@ -87,9 +87,25 @@ interface SoundCloudApi {
     suspend fun trackComments(
         @Path("id") id: Long,
         @Query("limit") limit: Int = 50,
+        @Query("offset") offset: Int = 0,
         @Query("threaded") threaded: Int = 0,
-        @Query("filter_replies") filterReplies: Int = 1,
+        @Query("filter_replies") filterReplies: Int = 0,
     ): Collection<Comment>
+
+    /**
+     * New comments carry their fields as *query* parameters, not as a JSON body: that is the shape
+     * the web player's `commentCreate` route declares, and a JSON body is refused with 400. Only
+     * used as the fallback when the bridge cannot run — see [app.norppa.data.repo.CommentRepository].
+     */
+    @POST("tracks/{id}/comments")
+    suspend fun postComment(
+        @Path("id") id: Long,
+        @Query("body") body: String,
+        @Query("timestamp") timestamp: Long? = null,
+    ): Comment
+
+    @DELETE("comments/{id}")
+    suspend fun deleteComment(@Path("id") id: Long): Response<Unit>
 
     @GET("users/{id}")
     suspend fun user(@Path("id") id: Long): User

@@ -34,9 +34,13 @@ import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Comment
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -90,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.norppa.data.model.Comment
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.playback.AudioStats
@@ -162,12 +167,29 @@ fun PlayerScreen(
         )
     }
 
+    // A refused post or delete is rolled back in the list; the sentence explaining it travels with
+    // the player's own message channel so it cannot end up painted over the sheet.
+    LaunchedEffect(commentsState.message) {
+        val message = commentsState.message ?: return@LaunchedEffect
+        playback.showMessage(message)
+        commentsViewModel.consumeMessage()
+    }
+
     if (showComments && track != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = { showComments = false }, sheetState = sheetState) {
             CommentsSheetContent(
-                loading = commentsState.loading,
-                comments = commentsState.comments,
+                state = commentsState,
+                onDraft = commentsViewModel::setDraft,
+                onPost = { commentsViewModel.post(state.positionMs) },
+                onReply = commentsViewModel::startReply,
+                onCancelReply = commentsViewModel::cancelReply,
+                onDelete = commentsViewModel::delete,
+                onSeek = { target ->
+                    pendingSeekMs = target
+                    playback.seekTo(target)
+                },
+                onLoadMore = commentsViewModel::loadMore,
             )
         }
     }
@@ -536,14 +558,20 @@ fun PlayerScreen(
                             indication = ripple(bounded = false, radius = 24.dp),
                             onClick = {
                                 showComments = true
-                                commentsViewModel.load(track.id)
+                                commentsViewModel.load(track.id, track.comment_count ?: 0L)
                             },
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     BadgedBox(
                         badge = {
-                            val count = track.comment_count ?: 0L
+                            // The sheet's total is live: posting or deleting inside it changes the
+                            // count, and the track object still carries the snapshot from queueing.
+                            val count = if (commentsState.trackId == track.id) {
+                                commentsState.total
+                            } else {
+                                track.comment_count ?: 0L
+                            }
                             if (count > 0) {
                                 Badge(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -810,55 +838,230 @@ private fun StreamDetailRow(label: String, value: String) {
     }
 }
 
+/** An `OutlinedTextField`'s minimum height; the send button matches it so the row reads as one line. */
+private val FIELD_HEIGHT = 56.dp
+
 @Composable
 private fun CommentsSheetContent(
-    loading: Boolean,
-    comments: List<app.norppa.data.model.Comment>,
+    state: CommentsUiState,
+    onDraft: (String) -> Unit,
+    onPost: () -> Unit,
+    onReply: (String?) -> Unit,
+    onCancelReply: () -> Unit,
+    onDelete: (Comment) -> Unit,
+    onSeek: (Long) -> Unit,
+    onLoadMore: () -> Unit,
 ) {
     Column(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 24.dp),
     ) {
-        Text(
-            "Comments",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
-        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Comments",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.total > 0) {
+                Text(
+                    formatCount(state.total),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         when {
-            loading -> LoadingBox()
-            comments.isEmpty() -> EmptyState("No comments")
+            state.loading -> LoadingBox()
+            state.comments.isEmpty() -> EmptyState("No comments yet")
             else -> LazyColumn(Modifier.height(420.dp)) {
-                items(comments, key = { it.id }) { comment ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
-                    ) {
-                        Artwork(comment.user?.avatar_url, 32.dp, radius = 50.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Row {
-                                Text(
-                                    comment.user?.username ?: "someone",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                comment.timestamp?.let { at ->
-                                    Text(
-                                        formatDuration(at),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                items(state.comments, key = { it.id }) { comment ->
+                    CommentRow(
+                        comment = comment,
+                        mine = state.myUserId != null && comment.user?.id == state.myUserId,
+                        canReply = state.canPost,
+                        onSeek = onSeek,
+                        onReply = { onReply(comment.user?.username) },
+                        onDelete = { onDelete(comment) },
+                    )
+                }
+                if (state.hasMore) {
+                    item {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (state.loadingMore) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            } else {
+                                // Arriving at the end is the request for the next page; no button.
+                                LaunchedEffect(state.comments.size) { onLoadMore() }
                             }
-                            Text(
-                                comment.body.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
                         }
                     }
+                }
+            }
+        }
+        CommentComposer(
+            state = state,
+            onDraft = onDraft,
+            onPost = onPost,
+            onCancelReply = onCancelReply,
+        )
+    }
+}
+
+@Composable
+private fun CommentRow(
+    comment: Comment,
+    mine: Boolean,
+    canReply: Boolean,
+    onSeek: (Long) -> Unit,
+    onReply: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
+    ) {
+        Artwork(comment.user?.avatar_url, 32.dp, radius = 50.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    comment.user?.username ?: "someone",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                // A comment's timestamp is a seek target. The tint alone did not say that, so it
+                // gets a chip's body: something with an edge reads as pressable.
+                comment.timestamp?.takeIf { it > 0L }?.let { at ->
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        formatDuration(at),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            .clickable { onSeek(at) }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Text(
+                comment.body.orEmpty(),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+            // Actions live under the comment they belong to, labelled. An icon pinned to the header
+            // row's right edge floats free of the text and reads as decoration.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (canReply) {
+                    CommentAction("Reply", Icons.AutoMirrored.Filled.Reply, onReply)
+                }
+                if (mine) {
+                    CommentAction(
+                        "Delete",
+                        Icons.Filled.Delete,
+                        onDelete,
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentAction(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    TextButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 6.dp),
+        modifier = Modifier.height(32.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = tint)
+    }
+}
+
+@Composable
+private fun CommentComposer(
+    state: CommentsUiState,
+    onDraft: (String) -> Unit,
+    onPost: () -> Unit,
+    onCancelReply: () -> Unit,
+) {
+    if (!state.canPost) {
+        Text(
+            "Sign in to comment",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp),
+        )
+        return
+    }
+    Column(Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp)) {
+        state.replyTo?.let { name ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Replying to @$name",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onCancelReply, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Cancel reply",
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            OutlinedTextField(
+                value = state.draft,
+                onValueChange = onDraft,
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Write a comment") },
+                textStyle = MaterialTheme.typography.bodyMedium,
+                maxLines = 3,
+                shape = RoundedCornerShape(20.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            // Same height as the text field it sits next to, or it reads as a smaller second
+            // element rather than the field's action.
+            FilledIconButton(
+                onClick = onPost,
+                enabled = state.draft.isNotBlank() && !state.posting,
+                modifier = Modifier.size(FIELD_HEIGHT),
+            ) {
+                if (state.posting) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Post comment",
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
         }
