@@ -54,6 +54,7 @@ import app.norppa.data.model.ArtworkUrls
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.Artwork
+import app.norppa.ui.components.countLabel
 import app.norppa.ui.theme.Dimens
 import coil.compose.AsyncImage
 
@@ -155,9 +156,6 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
         }
     }
 }
-
-private fun countLabel(count: Int, noun: String): String =
-    if (count == 1) "1 $noun" else "$count ${noun}s"
 
 /**
  * One row of the hub: a cover stack, what is inside, and where it goes.

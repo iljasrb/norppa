@@ -49,6 +49,7 @@ import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LikeButton
 import app.norppa.ui.components.LoadingBox
 import app.norppa.ui.components.TrackRow
+import app.norppa.ui.components.trackCountLabel
 import app.norppa.ui.theme.Dimens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -148,7 +149,7 @@ fun LikedTracksScreen(
                     Text("Liked tracks", style = MaterialTheme.typography.titleLarge)
                     Text(
                         buildString {
-                            append(if (state.tracks.size == 1) "1 track" else "${state.tracks.size} tracks")
+                            append(trackCountLabel(state.tracks.size))
                             append("  ·  ").append(state.sort.label)
                         },
                         style = MaterialTheme.typography.bodySmall,

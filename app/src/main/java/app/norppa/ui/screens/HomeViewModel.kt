@@ -7,7 +7,6 @@ import app.norppa.data.local.TrackEntity
 import app.norppa.data.model.Shelf
 import app.norppa.data.model.Track
 import app.norppa.data.remote.SessionStore
-import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.SettingsStore
 import app.norppa.data.repo.MusicRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -24,19 +23,17 @@ data class HomeUiState(
     val loading: Boolean = true,
     val shelves: List<Shelf> = emptyList(),
     val message: String? = null,
-    val signedIn: Boolean = false,
 )
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val music: MusicRepository,
-    private val library: LibraryRepository,
     private val session: SessionStore,
     private val settings: SettingsStore,
     private val db: NorppaDb,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(HomeUiState(signedIn = session.accessToken != null))
+    private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
     private var serverShelves: List<Shelf> = emptyList()
@@ -122,7 +119,7 @@ class HomeViewModel @Inject constructor(
                 loading = !fetchedOnce,
                 shelves = shelves,
                 message = if (fetchedOnce && shelves.isEmpty()) {
-                    "Nothing loaded — check the connection and pull to retry"
+                    "Nothing loaded — check the connection and try again"
                 } else {
                     null
                 },
@@ -130,9 +127,6 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun onLike(track: Track) {
-        viewModelScope.launch { library.toggleLike(track) }
-    }
 }
 
 private const val URN_RECENTS = "soundcloud:selections:recently-played"

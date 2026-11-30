@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
@@ -86,11 +85,7 @@ fun LoginScreen(
     LaunchedEffect(Unit) { onShown() }
     LaunchedEffect(state.signedIn) {
         if (state.signedIn) {
-            if (guest) {
-                session.guest = true
-            } else {
-                session.guest = false
-            }
+            session.guest = guest
             onSignedIn()
         }
     }

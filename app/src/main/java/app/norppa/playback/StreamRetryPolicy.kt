@@ -22,7 +22,7 @@ class StreamRetryPolicy(
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long {
         val status = (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode
             ?: return super.getRetryDelayMsFor(loadErrorInfo)
-        if (status !in RETRYABLE) return super.getRetryDelayMsFor(loadErrorInfo)
+        if (status !in RETRYABLE_HTTP_STATUS) return super.getRetryDelayMsFor(loadErrorInfo)
         // 400 ms, 800 ms, 1200 ms — long enough to land on a different edge, short enough to feel
         // like buffering.
         if (loadErrorInfo.errorCount > retries) {
@@ -32,11 +32,6 @@ class StreamRetryPolicy(
         val delay = firstDelayMs * loadErrorInfo.errorCount
         android.util.Log.d("NorppaPlayback", "retrying $status in ${delay}ms (#${loadErrorInfo.errorCount})")
         return delay
-    }
-
-    private companion object {
-        /** The URL was refused, not the track: a fresh request can succeed. */
-        val RETRYABLE = RETRYABLE_HTTP_STATUS
     }
 }
 

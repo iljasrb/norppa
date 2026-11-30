@@ -59,8 +59,6 @@ class WebBridge @Inject constructor(
     private var versionForGeneration = -1
     private var appVersion: String? = null
 
-    val available: Boolean get() = webView != null
-
     @SuppressLint("SetJavaScriptEnabled")
     fun attach(activity: Activity) {
         if (webView != null) return

@@ -24,7 +24,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -178,20 +177,6 @@ class MusicRepository @Inject constructor(
         }.getOrDefault(emptyList())
     }
 
-    suspend fun feed(limit: Int = 30): List<Track> = withContext(Dispatchers.IO) {
-        if (session.accessToken == null) return@withContext emptyList()
-        val raw = runCatching { api.homeFeed(limit) }.getOrNull() ?: return@withContext emptyList()
-        val items = raw.collection ?: return@withContext emptyList()
-        items.mapNotNull { element ->
-            runCatching {
-                val obj = element.jsonObject
-                // The feed wraps each post in an activity; the track itself may be the object.
-                val track = obj["track"] ?: obj
-                json.decodeFromJsonElement(Track.serializer(), track)
-            }.getOrNull()
-        }.filter { it.id != 0L && it.title.isNotBlank() }
-    }
-
     suspend fun searchTracks(query: String, offset: Int = 0, limit: Int = 30): List<Track> =
         withContext(Dispatchers.IO) {
             runCatching { api.searchTracks(query, limit, offset).collection }.getOrDefault(emptyList())
@@ -203,10 +188,6 @@ class MusicRepository @Inject constructor(
 
     suspend fun searchPlaylists(query: String): List<Playlist> = withContext(Dispatchers.IO) {
         runCatching { api.searchPlaylists(query).collection }.getOrDefault(emptyList())
-    }
-
-    suspend fun track(id: Long): Track? = withContext(Dispatchers.IO) {
-        runCatching { api.track(id) }.getOrNull()
     }
 
     suspend fun related(trackId: Long, limit: Int = 20, offset: Int = 0): List<Track> =
@@ -231,10 +212,6 @@ class MusicRepository @Inject constructor(
 
     suspend fun userPlaylists(id: Long): List<Playlist> = withContext(Dispatchers.IO) {
         runCatching { api.userPlaylists(id).collection }.getOrDefault(emptyList())
-    }
-
-    suspend fun playlist(id: Long): Playlist? = withContext(Dispatchers.IO) {
-        runCatching { api.playlist(id) }.getOrNull()
     }
 
     /**
@@ -485,10 +462,6 @@ class MusicRepository @Inject constructor(
 
     fun decodeCached(entity: TrackEntity): Track? =
         runCatching { json.decodeFromString(Track.serializer(), entity.json) }.getOrNull()
-
-    suspend fun cachedLikedTracks(): List<Track> = withContext(Dispatchers.IO) {
-        db.likedTracksOnce().mapNotNull { decodeCached(it) }
-    }
 
     private companion object {
         /** Where the web player sends its Widevine challenges; the ticket goes on the query string. */

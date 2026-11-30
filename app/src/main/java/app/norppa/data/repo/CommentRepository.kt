@@ -3,6 +3,7 @@ package app.norppa.data.repo
 import app.norppa.data.model.Comment
 import app.norppa.data.remote.CommentGraph
 import app.norppa.data.remote.CommentPage
+import app.norppa.data.remote.GRAPHQL_ENDPOINT
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.WebBridge
@@ -14,18 +15,6 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import javax.inject.Inject
 import javax.inject.Singleton
-
-/**
- * One page of a track's comments. [cursor] is where the next page starts — null once the list has
- * been read to its end — and [failed] separates "could not be read" from "there are none".
- */
-data class CommentsPage(
-    val comments: List<Comment>,
-    val cursor: String? = null,
-    val failed: Boolean = false,
-) {
-    val hasMore: Boolean get() = cursor != null
-}
 
 /**
  * Reading and writing the comments on a track.
@@ -62,10 +51,8 @@ class CommentRepository @Inject constructor(
     /** What the web player prefixes a public reply with; SoundCloud keeps no parent id. */
     fun replyPrefix(username: String?): String = "@${username.orEmpty()}: "
 
-    suspend fun page(trackId: Long, limit: Int = PAGE_SIZE, after: String? = null): CommentsPage {
-        val page: CommentPage = graph.page(trackId, limit, after)
-        return CommentsPage(page.comments, page.cursor, page.failed)
-    }
+    suspend fun page(trackId: Long, limit: Int = PAGE_SIZE, after: String? = null): CommentPage =
+        graph.page(trackId, limit, after)
 
     /**
      * Posts [body] at [atMs] (null or non-positive means "no timestamp") and returns it as stored.
@@ -104,7 +91,7 @@ class CommentRepository @Inject constructor(
     suspend fun setLiked(trackId: Long, comment: Comment, liked: Boolean): Boolean =
         withContext(Dispatchers.IO) {
             val payload = graph.reaction(trackId, comment.urn, liked)
-            runCatching { webBridge.request("POST", REACTION_URL, payload) }
+            runCatching { webBridge.request("POST", GRAPHQL_ENDPOINT, payload) }
                 .getOrNull()
                 ?.takeIf { it.ok }
                 ?.let { graphAccepted(it.body) }
@@ -136,6 +123,5 @@ class CommentRepository @Inject constructor(
         /** The web player's own limit: its form refuses anything past this. */
         const val MAX_BODY = 1_000
         private const val PAGE_SIZE = 50
-        private const val REACTION_URL = "https://graph.soundcloud.com/graphql"
     }
 }

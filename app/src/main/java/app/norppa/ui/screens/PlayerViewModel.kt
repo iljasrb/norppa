@@ -128,5 +128,4 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    fun cancelDownload(trackId: Long) = downloads.remove(trackId)
 }

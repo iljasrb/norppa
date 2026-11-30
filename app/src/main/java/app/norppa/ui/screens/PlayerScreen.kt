@@ -97,7 +97,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -367,8 +366,7 @@ fun PlayerScreen(
                     Dimens.playerArtworkMax,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(16.dp)),
+                        .aspectRatio(1f),
                     radius = 16.dp,
                 )
             }
@@ -532,7 +530,7 @@ fun PlayerScreen(
                     IconButton(
                         onClick = {
                             when {
-                                pending || active -> viewModel.cancelDownload(track.id)
+                                pending || active -> viewModel.removeDownload(track.id)
                                 exporting != null -> Unit
                                 hasChoice -> menuOpen = true
                                 else -> viewModel.download(track)
@@ -892,7 +890,7 @@ private fun dateOf(timestamp: String?): String? =
     timestamp?.substringBefore('T')?.takeIf { it.length >= 10 } ?: timestamp
 
 private fun durationOf(track: Track): String =
-    formatDuration(track.full_duration ?: track.duration).ifEmpty { "—" }
+    formatDuration(track.full_duration ?: track.duration)
 
 /** Exact digits: "21,267", not "21.3K" — this panel is meant to be read, not skimmed. */
 private fun grouped(value: Long): String = "%,d".format(value)

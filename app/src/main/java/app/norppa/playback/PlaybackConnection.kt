@@ -22,8 +22,8 @@ import app.norppa.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,7 +45,6 @@ data class AudioStats(
 )
 
 data class PlaybackUiState(
-    val connected: Boolean = false,
     val isPlaying: Boolean = false,
     val buffering: Boolean = false,
     val preparing: Boolean = false,
@@ -58,8 +57,6 @@ data class PlaybackUiState(
     val repeatAll: Boolean = false,
     val message: String? = null,
     val audio: AudioStats? = null,
-    /** The queue keeps growing with similar sounds instead of ending at its last item. */
-    val autoExtend: Boolean = false,
 ) {
     val current: Track? get() = queue.getOrNull(index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
 }
@@ -226,7 +223,6 @@ class PlaybackConnection @Inject constructor(
             bound.onSuccess { c ->
                 controller = c
                 c.addListener(listener)
-                _state.update { it.copy(connected = true) }
                 sync()
                 startTicker()
             }
@@ -238,8 +234,11 @@ class PlaybackConnection @Inject constructor(
         }, ContextCompat.getMainExecutor(context))
     }
 
+    private var ticker: Job? = null
+
     private fun startTicker() {
-        mainScope.launch {
+        ticker?.cancel()
+        ticker = mainScope.launch {
             while (isActive) {
                 delay(500)
                 val c = controller ?: continue
@@ -293,7 +292,6 @@ class PlaybackConnection @Inject constructor(
                 isPlaying = c.isPlaying,
                 shuffle = shuffle,
                 repeatAll = repeatAll,
-                autoExtend = autoExtend,
             )
         }
     }
@@ -541,7 +539,6 @@ class PlaybackConnection @Inject constructor(
                     queue = queue,
                     index = index,
                     message = notice,
-                    autoExtend = autoExtend,
                 )
             }
             // A single-track queue (the last item of an album, a one-song playlist) has to reach for
@@ -701,10 +698,16 @@ class PlaybackConnection @Inject constructor(
     /** Surfaces a one-off notice in the app's snackbar (library edits use it too). */
     fun showMessage(text: String) = _state.update { it.copy(message = text) }
 
+    /**
+     * Drops the controller when the activity goes away. The scope stays alive: this object is a
+     * singleton and the activity comes back, and a cancelled scope would leave the next bind with a
+     * ticker that never runs and controls that do nothing.
+     */
     fun release() {
         runCatching { controller?.release() }
         controller = null
-        mainScope.cancel()
+        ticker?.cancel()
+        ticker = null
     }
 }
 

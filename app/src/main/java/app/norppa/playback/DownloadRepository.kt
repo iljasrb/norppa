@@ -30,7 +30,6 @@ import javax.inject.Singleton
 
 /** What the UI needs to draw one download: its Media3 state plus a 0..1 progress value. */
 data class DownloadStatus(
-    val trackId: Long,
     val state: Int,
     val progress: Float,
 ) {
@@ -105,7 +104,7 @@ class DownloadRepository @Inject constructor(
     fun statuses(): Flow<Map<Long, DownloadStatus>> = downloads().map { list ->
         list.mapNotNull { download ->
             val id = download.request.id.toLongOrNull() ?: return@mapNotNull null
-            id to DownloadStatus(id, download.state, (download.percentDownloaded / 100f).coerceIn(0f, 1f))
+            id to DownloadStatus(download.state, (download.percentDownloaded / 100f).coerceIn(0f, 1f))
         }.toMap()
     }
 
@@ -142,9 +141,9 @@ class DownloadRepository @Inject constructor(
         }.isSuccess
         // Hold the spinner until Media3 actually reports the download, so the UI never flickers back
         // to the "not downloaded" icon for the ~second the request sits in the service queue.
-        repeat(20) {
+        for (attempt in 0 until 20) {
             if (runCatching { manager.downloadIndex.getDownload(track.id.toString()) }.getOrNull() != null) {
-                return@repeat
+                break
             }
             delay(100)
         }

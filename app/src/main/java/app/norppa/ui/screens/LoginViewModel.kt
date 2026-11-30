@@ -2,7 +2,6 @@ package app.norppa.ui.screens
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import app.norppa.data.model.User
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.MusicRepository
@@ -17,7 +16,6 @@ data class LoginUiState(
     val busy: Boolean = false,
     val signedIn: Boolean = false,
     val error: String? = null,
-    val profile: User? = null,
 )
 
 @HiltViewModel
@@ -45,7 +43,7 @@ class LoginViewModel @Inject constructor(
                 _state.value = LoginUiState(error = "Signed in, but SoundCloud rejected the session")
             } else {
                 runCatching { library.syncLikes(force = true) }
-                _state.value = LoginUiState(signedIn = true, profile = profile)
+                _state.value = LoginUiState(signedIn = true)
             }
         }
     }

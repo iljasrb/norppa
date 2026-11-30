@@ -30,7 +30,6 @@ data class LibraryUiState(
     val signedIn: Boolean = false,
     val username: String? = null,
     val avatarUrl: String? = null,
-    val userId: Long? = null,
     val likedCount: Int = 0,
     val likedCovers: List<String?> = emptyList(),
     val playlistCount: Int = 0,
@@ -51,7 +50,6 @@ class LibraryViewModel @Inject constructor(
             signedIn = session.accessToken != null,
             username = session.username,
             avatarUrl = session.avatarUrl,
-            userId = session.userId.value,
         )
     )
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
@@ -69,7 +67,6 @@ class LibraryViewModel @Inject constructor(
                         signedIn = signedIn,
                         username = session.username,
                         avatarUrl = session.avatarUrl,
-                        userId = session.userId.value,
                     )
                 }
                 refresh()
@@ -108,7 +105,6 @@ class LibraryViewModel @Inject constructor(
                     }.take(4),
                     username = profile?.username ?: session.username,
                     avatarUrl = profile?.avatar_url ?: session.avatarUrl,
-                    userId = profile?.id ?: session.userId.value,
                 )
             }
         }

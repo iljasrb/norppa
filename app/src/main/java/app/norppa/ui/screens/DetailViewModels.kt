@@ -201,7 +201,6 @@ class ArtistViewModel @Inject constructor(
 data class FeedUiState(
     val loading: Boolean = true,
     val tracks: List<Track> = emptyList(),
-    val empty: Boolean = false,
 )
 
 @HiltViewModel
@@ -221,7 +220,7 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(loading = it.tracks.isEmpty()) }
             val tracks = runCatching { music.followingFeed(force) }.getOrDefault(emptyList())
-            _state.value = FeedUiState(loading = false, tracks = tracks, empty = tracks.isEmpty())
+            _state.value = FeedUiState(loading = false, tracks = tracks)
             runCatching { music.cacheTracks(tracks) }
         }
     }
