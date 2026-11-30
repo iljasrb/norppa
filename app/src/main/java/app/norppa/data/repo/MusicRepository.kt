@@ -79,6 +79,25 @@ class MusicRepository @Inject constructor(
     private val resolving = ConcurrentHashMap<Long, Deferred<PlayableStream?>>()
 
     /**
+     * Tracks that are on disk, with the URI Media3 wrote them under. Downloads and playback share
+     * one cache, so playing a finished download means asking for that exact URI again: the cache
+     * answers every read and nothing is resolved — or refused by the quota — over the network.
+     * [DownloadRepository][app.norppa.playback.DownloadRepository] keeps this in step with what is
+     * actually downloaded.
+     */
+    private val offline = ConcurrentHashMap<Long, PlayableStream>()
+
+    fun rememberDownload(trackId: Long, stream: PlayableStream) {
+        offline[trackId] = stream
+    }
+
+    fun forgetDownload(trackId: Long) {
+        offline.remove(trackId)
+    }
+
+    fun isDownloaded(trackId: Long): Boolean = offline.containsKey(trackId)
+
+    /**
      * Which transcoding actually works, learned from what resolved. SoundCloud often answers the
      * first candidate with a 404 while the second plays, and trying the dead one again for every
      * track is one wasted request each time.
@@ -307,6 +326,9 @@ class MusicRepository @Inject constructor(
         // Checked before the caches too: a 30 s snippet cached from an earlier build must not be
         // served for a track the account is not entitled to.
         if (track.isGoPlusLocked) return@withContext null
+        // Before the caches and before the quota gate: a track that is already on disk plays from
+        // the cache, online or not, without spending one of the day's stream lookups.
+        if (!track.isDrm) offline[track.id]?.let { return@withContext it }
         val now = System.currentTimeMillis()
         // A licence ticket is single-use-ish, so DRM streams are never cached: re-resolve every time.
         if (!track.isDrm) {
