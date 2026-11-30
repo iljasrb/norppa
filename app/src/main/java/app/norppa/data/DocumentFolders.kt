@@ -6,7 +6,7 @@ import android.provider.DocumentsContract
 
 /**
  * A tree URI's own name. `content://com.android.externalstorage.documents/tree/primary%3ADownload`
- * says nothing to a person, and Settings has to show which folder was picked.
+ * says nothing to a person, and the confirmation after a download names the folder it landed in.
  */
 fun folderDisplayName(resolver: ContentResolver, tree: Uri): String? = runCatching {
     val document = DocumentsContract.buildDocumentUriUsingTree(

@@ -1,8 +1,8 @@
 package app.norppa.ui.screens
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import android.net.Uri
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.repo.ExportProgress
@@ -65,6 +65,7 @@ class PlayerViewModel @Inject constructor(
                     "Exported “${result.name}”" + (folderName?.let { " to $it" } ?: ""),
                 )
                 ExportResult.Refused -> playback.showMessage("SoundCloud has no file to download for this track")
+                ExportResult.Busy -> playback.showMessage("That track is already being exported")
                 ExportResult.Failed -> playback.showMessage("Could not save the file — check the folder")
             }
         }

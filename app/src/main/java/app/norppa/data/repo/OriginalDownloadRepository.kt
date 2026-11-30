@@ -42,16 +42,19 @@ sealed interface ExportResult {
     data class Saved(val name: String) : ExportResult
     /** The artist allows no more downloads, or SoundCloud refused the request. */
     data object Refused : ExportResult
+    /** This track is already on its way out; one copy at a time is enough. */
+    data object Busy : ExportResult
     /** The link was issued, but the bytes could not be written or fetched. */
     data object Failed : ExportResult
 }
 
 /**
  * Downloads a track's original file — the one the artist uploaded — into a folder the user picks
- * for that download, as a plain file they own. Deliberately unrelated to the offline cache: [app.norppa.playback.
- * DownloadRepository] fills a Media3 cache for playing inside the app, while an export is a single
- * copy that leaves the app's world (it can be moved, shared, or played by any other app). Nothing
- * about it is stored in the database, so the files outlive the app and need no bookkeeping.
+ * for that download, as a plain file they own. Deliberately unrelated to the offline cache:
+ * [app.norppa.playback.DownloadRepository] fills a Media3 cache for playing inside the app, while an
+ * export is a single copy that leaves the app's world (it can be moved, shared, or played by any
+ * other app). Nothing about it is stored in the database, so the files outlive the app and need no
+ * bookkeeping.
  *
  * Only tracks the artist marked downloadable carry one; the API answers
  * `GET tracks/{id}/download` with a signed S3 URL that expires in about two minutes, so the link is
@@ -80,14 +83,14 @@ class OriginalDownloadRepository @Inject constructor(
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
-    fun isExporting(trackId: Long): Boolean = _exports.value.containsKey(trackId)
+    private fun isExporting(trackId: Long): Boolean = _exports.value.containsKey(trackId)
 
     /** Whether this track has an original file at all. */
     fun available(track: Track): Boolean = track.downloadable && track.has_downloads_left != false
 
     suspend fun export(track: Track, folder: Uri): ExportResult = withContext(Dispatchers.IO) {
         if (!available(track)) return@withContext ExportResult.Refused
-        if (isExporting(track.id)) return@withContext ExportResult.Refused
+        if (isExporting(track.id)) return@withContext ExportResult.Busy
 
         val signed = runCatching { api.trackDownload(track.id) }.getOrNull()?.redirectUri
             ?.takeIf { it.isNotBlank() }
