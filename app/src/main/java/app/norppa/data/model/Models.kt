@@ -68,6 +68,9 @@ data class Track(
     val monetization_model: String? = null,
     val access: String? = null,
     val streamable: Boolean = true,
+    /** The artist published a file for download, and SoundCloud still has quota for it. */
+    val downloadable: Boolean = false,
+    val has_downloads_left: Boolean? = null,
     val isrc: String? = null,
     val label_name: String? = null,
     val publisher_metadata: PublisherMetadata? = null,
@@ -201,6 +204,12 @@ data class LikeItem(
 data class Collection<T>(
     val collection: List<T> = emptyList(),
     val next_href: String? = null,
+)
+
+/** Where a downloadable track's original file lives; the signed URL expires within minutes. */
+@Serializable
+data class DownloadRedirect(
+    val redirectUri: String = "",
 )
 
 @Serializable

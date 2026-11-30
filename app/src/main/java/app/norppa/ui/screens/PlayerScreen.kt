@@ -1,6 +1,8 @@
 package app.norppa.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -54,6 +56,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -83,6 +87,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -94,6 +99,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.norppa.data.folderDisplayName
 import app.norppa.data.model.Comment
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
@@ -143,6 +149,8 @@ fun PlayerScreen(
         }
     }
     val commentsState by commentsViewModel.state.collectAsStateWithLifecycle()
+    val exports by viewModel.exports.collectAsStateWithLifecycle()
+    val askForFolder by viewModel.askForFolder.collectAsStateWithLifecycle()
 
     if (showDetails && track != null) {
         val detailsState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -165,6 +173,21 @@ fun PlayerScreen(
                 viewModel.createPlaylistWith(title, track)
             },
         )
+    }
+
+    // A download leaves the app's world, so where it lands is asked per download: the picker opens
+    // on every export and the download starts the moment a folder comes back.
+    val resolver = LocalContext.current.contentResolver
+    val pickDownloadFolder =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri == null) {
+                viewModel.consumeFolderRequest()
+            } else {
+                viewModel.exportTo(uri, folderDisplayName(resolver, uri))
+            }
+        }
+    LaunchedEffect(askForFolder) {
+        if (askForFolder != null) pickDownloadFolder.launch(null)
     }
 
     // A refused post or delete is rolled back in the list; the sentence explaining it travels with
@@ -495,47 +518,102 @@ fun PlayerScreen(
                 val status = downloadStatuses[track.id]
                 val pending = track.id in pendingDownloads
                 val active = status != null && status.isActive
-                IconButton(
-                    onClick = {
-                        when {
-                            pending || active -> viewModel.cancelDownload(track.id)
-                            status?.isComplete == true -> viewModel.removeDownload(track.id)
-                            else -> viewModel.download(track)
-                        }
-                    },
-                ) {
-                    // Fixed 40dp slot: the progress ring replaces the icon in place, so starting a
-                    // download never reflows the row.
-                    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                        when {
-                            pending -> CircularProgressIndicator(
-                                Modifier.size(22.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            active -> {
-                                CircularProgressIndicator(
-                                    progress = { status.progress },
-                                    modifier = Modifier.size(30.dp),
-                                    strokeWidth = 3.dp,
+                val cached = status?.isComplete == true
+                val exporting = exports[track.id]
+                val canExport = viewModel.hasOriginal(track)
+                var menuOpen by remember { mutableStateOf(false) }
+                // Tapping the button only opens a menu when there is actually a choice to make;
+                // otherwise it keeps meaning "save this one for offline".
+                val hasChoice = canExport || cached || active || pending || exporting != null
+                Box {
+                    IconButton(
+                        onClick = {
+                            when {
+                                pending || active -> viewModel.cancelDownload(track.id)
+                                exporting != null -> Unit
+                                hasChoice -> menuOpen = true
+                                else -> viewModel.download(track)
+                            }
+                        },
+                    ) {
+                        // Fixed 40dp slot: the progress ring replaces the icon in place, so starting a
+                        // download never reflows the row.
+                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                            when {
+                                pending -> CircularProgressIndicator(
+                                    Modifier.size(22.dp),
+                                    strokeWidth = 2.dp,
                                     color = MaterialTheme.colorScheme.primary,
-                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 )
-                                Text(
-                                    "${(status.progress * 100).toInt()}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
-                                    color = MaterialTheme.colorScheme.primary,
+                                exporting != null -> {
+                                    CircularProgressIndicator(
+                                        progress = { exporting.fraction },
+                                        modifier = Modifier.size(30.dp),
+                                        strokeWidth = 3.dp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    )
+                                    Text(
+                                        "${(exporting.fraction * 100).toInt()}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                active -> {
+                                    CircularProgressIndicator(
+                                        progress = { status.progress },
+                                        modifier = Modifier.size(30.dp),
+                                        strokeWidth = 3.dp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    )
+                                    Text(
+                                        "${(status.progress * 100).toInt()}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                cached -> Icon(
+                                    Icons.Filled.CheckCircle,
+                                    contentDescription = "Downloaded",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                else -> Icon(
+                                    Icons.Filled.Download,
+                                    contentDescription = "Download",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            status?.isComplete == true -> Icon(
-                                Icons.Filled.CheckCircle,
-                                contentDescription = "Downloaded",
-                                tint = MaterialTheme.colorScheme.primary,
+                        }
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        // The cache copy and the exported original are different things: one plays
+                        // inside the app with no network, the other is a file you own.
+                        if (!cached && !active && !pending) {
+                            DropdownMenuItem(
+                                text = { Text("Download") },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.download(track)
+                                },
                             )
-                            else -> Icon(
-                                Icons.Filled.Download,
-                                contentDescription = "Download",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        }
+                        if (cached) {
+                            DropdownMenuItem(
+                                text = { Text("Delete download") },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.removeDownload(track.id)
+                                },
+                            )
+                        }
+                        if (canExport) {
+                            DropdownMenuItem(
+                                text = { Text("Export Original (Free DL)") },
+                                onClick = {
+                                    menuOpen = false
+                                    viewModel.exportOriginal(track)
+                                },
                             )
                         }
                     }
