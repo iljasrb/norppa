@@ -91,6 +91,10 @@ interface SoundCloudApi {
     @GET("tracks/{id}/download")
     suspend fun trackDownload(@Path("id") id: Long): DownloadRedirect
 
+    /**
+     * A track's comments, as a flat list. `threaded=0` is not optional — api-v2 answers 400 without
+     * it — and `filter_replies` is what the web player sends alongside it.
+     */
     @GET("tracks/{id}/comments")
     suspend fun trackComments(
         @Path("id") id: Long,
@@ -101,17 +105,10 @@ interface SoundCloudApi {
     ): Collection<Comment>
 
     /**
-     * New comments carry their fields as *query* parameters, not as a JSON body: that is the shape
-     * the web player's `commentCreate` route declares, and a JSON body is refused with 400. Only
-     * used as the fallback when the bridge cannot run — see [app.norppa.data.repo.CommentRepository].
+     * Removal only. Creating a comment over plain HTTP is refused by the edge wall with a captcha
+     * page — the create goes through [app.norppa.data.remote.WebBridge] instead — but a delete is
+     * answered with 204, so it is worth having when the WebView is not up yet.
      */
-    @POST("tracks/{id}/comments")
-    suspend fun postComment(
-        @Path("id") id: Long,
-        @Query("body") body: String,
-        @Query("timestamp") timestamp: Long? = null,
-    ): Comment
-
     @DELETE("comments/{id}")
     suspend fun deleteComment(@Path("id") id: Long): Response<Unit>
 

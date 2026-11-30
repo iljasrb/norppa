@@ -19,19 +19,21 @@ data class CommentsPage(val comments: List<Comment>, val hasMore: Boolean)
  * Reading and writing the comments on a track.
  *
  * Writes go through [WebBridge] for the same reason likes and follows do (see [LibraryRepository]):
- * SoundCloud's edge protection fingerprints plain HTTP clients and answers their writes with a
- * captcha page instead of the API. A `fetch` from the logged-in WebView is allowed.
+ * SoundCloud's edge protection fingerprints plain HTTP clients and answers a create with a captcha
+ * page instead of the API, while a `fetch` from the logged-in WebView is let through. Deleting is
+ * not walled off — `DELETE comments/{id}` answers 204 to a plain client — so that one falls back to
+ * Retrofit when the WebView is not up yet.
  *
- * The wire shape is the web player's `commentCreate`/`commentDelete` pair from its own route table:
- * `POST tracks/{id}/comments` with `body` and `timestamp` as **query parameters** (a JSON body is a
- * 400) and `DELETE comments/{id}` for removal. The current web client posts the same comment through
- * a GraphQL `PostTrackComment` mutation; api-v2 is the API this app already speaks, and both were
- * checked against a live session.
+ * The wire shape is api-v2's own: `POST tracks/{id}/comments` with `body` and `timestamp` as
+ * **query parameters** (a JSON body is a 400) and `DELETE comments/{id}` for removal. The web
+ * player writes the same comments through a GraphQL `createTrackComment` mutation.
  *
- * There is no reply tree and there are no comment likes to model: comments come back flat with no
- * parent field, the create route accepts no parent, and every like path (`comments/{id}/likes`,
- * `me/comment_likes/{id}`) answers 404. A public "reply" is what the web player itself posts — a
- * normal comment that opens with `@name: ` — so [replyPrefix] is the whole feature.
+ * There is no reply tree and there are no comment likes in api-v2: a comment comes back flat with no
+ * parent field, `createTrackComment` accepts no parent either (checked field by field against the
+ * live schema), and every like path under api-v2 answers 404 or has no like fields at all. What the
+ * web player calls a reply is a normal comment that opens with `@name: ` — [replyPrefix] is that
+ * whole feature. Comment likes do exist, but only in `graph.soundcloud.com`'s `upsertInteraction`
+ * mutation, which this app does not speak; its reads would have to move there first.
  */
 @Singleton
 class CommentRepository @Inject constructor(
@@ -55,22 +57,19 @@ class CommentRepository @Inject constructor(
             }.getOrDefault(CommentsPage(emptyList(), hasMore = false))
         }
 
-    /** Posts [body] at [atMs] (null or non-positive means "no timestamp") and returns it as stored. */
+    /**
+     * Posts [body] at [atMs] (null or non-positive means "no timestamp") and returns it as stored.
+     * Null means the comment did not land, which for a create means the edge refused it.
+     */
     suspend fun post(trackId: Long, body: String, atMs: Long?): Comment? =
         withContext(Dispatchers.IO) {
             val text = body.trim().take(MAX_BODY)
             if (text.isEmpty()) return@withContext null
             val timestamp = atMs?.takeIf { it > 0L }
-            val viaBridge = runCatching { webBridge.request("POST", createUrl(trackId, text, timestamp)) }
+            runCatching { webBridge.request("POST", createUrl(trackId, text, timestamp)) }
                 .getOrNull()
-            when {
-                viaBridge == null -> postDirect(trackId, text, timestamp)
-                viaBridge.ok -> decode(viaBridge.body)
-                // No usable WebView is not a refusal: a plain client is usually walled off, but the
-                // one request is cheap and settles it (same reasoning as LibraryRepository).
-                viaBridge.transport -> postDirect(trackId, text, timestamp)
-                else -> null
-            }
+                ?.takeIf { it.ok }
+                ?.let { decode(it.body) }
         }
 
     /**
@@ -94,9 +93,6 @@ class CommentRepository @Inject constructor(
         timestamp?.let { append("&timestamp=").append(it) }
     }
 
-    private suspend fun postDirect(trackId: Long, body: String, timestamp: Long?): Comment? =
-        runCatching { api.postComment(trackId, body, timestamp) }.getOrNull()
-
     private suspend fun deleteDirect(commentId: Long): Boolean = runCatching {
         val response = api.deleteComment(commentId)
         response.isSuccessful || response.code() == 404
@@ -107,9 +103,9 @@ class CommentRepository @Inject constructor(
     private fun decode(body: String): Comment? =
         runCatching { json.decodeFromString<Comment>(body) }.getOrNull()
 
-    private companion object {
+    companion object {
         /** The web player's own limit: its form refuses anything past this. */
         const val MAX_BODY = 1_000
-        const val PAGE_SIZE = 50
+        private const val PAGE_SIZE = 50
     }
 }

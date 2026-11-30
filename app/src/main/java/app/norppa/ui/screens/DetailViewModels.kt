@@ -311,16 +311,20 @@ class CommentsViewModel @Inject constructor(
 
     fun setDraft(text: String) = _state.update { it.copy(draft = text.take(MAX_BODY)) }
 
-    /** Reply as the web player does it: address [username] in the body, since there is no parent. */
+    /**
+     * Reply as the web player does it: address [username] in the body, since there is no parent.
+     * Anything already typed stays behind the mention rather than being thrown away.
+     */
     fun startReply(username: String?) {
         val prefix = comments.replyPrefix(username ?: return)
         _state.update {
-            if (it.draft.startsWith(prefix)) it else it.copy(draft = prefix, replyTo = username)
+            val rest = it.draft.removePrefix(prefix)
+            it.copy(draft = prefix + rest, replyTo = username)
         }
     }
 
     fun cancelReply() = _state.update {
-        val prefix = comments.replyPrefix(it.replyTo) 
+        val prefix = comments.replyPrefix(it.replyTo)
         it.copy(draft = it.draft.removePrefix(prefix), replyTo = null)
     }
 
@@ -359,7 +363,10 @@ class CommentsViewModel @Inject constructor(
                         posting = false,
                         comments = state.comments.filterNot { it.id == tempId },
                         total = (state.total - 1).coerceAtLeast(0),
-                        draft = body,
+                        // The draft comes back exactly as it was sent, mention and all, so the
+                        // composer still knows it was a reply.
+                        draft = current.draft,
+                        replyTo = current.replyTo,
                         message = "SoundCloud refused that comment — try again in a moment",
                     )
                 } else {
@@ -374,7 +381,8 @@ class CommentsViewModel @Inject constructor(
 
     fun delete(comment: Comment) {
         if (comment.id <= 0L) return
-        val snapshot = _state.value
+        val index = _state.value.comments.indexOfFirst { it.id == comment.id }
+        if (index < 0) return
         _state.update {
             it.copy(
                 comments = it.comments.filterNot { c -> c.id == comment.id },
@@ -385,8 +393,16 @@ class CommentsViewModel @Inject constructor(
             if (comments.delete(comment.id)) {
                 loadedAt = System.currentTimeMillis()
             } else {
+                // Restored at its old position instead of from a snapshot: anything posted or
+                // loaded while the request was in flight stays.
                 _state.update {
-                    it.copy(comments = snapshot.comments, total = snapshot.total, message = "Could not delete that comment")
+                    val restored = it.comments.toMutableList()
+                    restored.add(index.coerceAtMost(restored.size), comment)
+                    it.copy(
+                        comments = restored,
+                        total = it.total + 1,
+                        message = "Could not delete that comment",
+                    )
                 }
             }
         }
@@ -398,7 +414,7 @@ class CommentsViewModel @Inject constructor(
 
     private companion object {
         /** Comment bodies are refused past this by the web player's own form. */
-        const val MAX_BODY = 1_000
+        const val MAX_BODY = CommentRepository.MAX_BODY
         const val REFRESH_AFTER_MS = 60_000L
     }
 }
