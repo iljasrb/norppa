@@ -19,14 +19,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -116,7 +114,6 @@ class MusicRepository @Inject constructor(
     private val _usage = MutableStateFlow(StreamUsage())
     val streamUsage: StateFlow<StreamUsage> = _usage.asStateFlow()
 
-
     /** Set when SoundCloud answers 429; while it is in the future, no stream call is attempted. */
     @Volatile private var rateLimitedUntil = 0L
 
@@ -147,8 +144,6 @@ class MusicRepository @Inject constructor(
         session.avatarUrl = user.avatar_url
     }
 
-    /** SoundCloud's own "for you" stream. Empty when signed out. */
-    /** SoundCloud's own home feed: "More of what you like", Mixes, Daily Drops, Liked By, … */
     /** A playlist by numeric id, or by urn when it is one of the generated ones. */
     suspend fun playlist(key: String): Playlist? = withContext(Dispatchers.IO) {
         runCatching {
@@ -191,17 +186,12 @@ class MusicRepository @Inject constructor(
         items.mapNotNull { element ->
             runCatching {
                 val obj = element.jsonObject
-                if (obj["track"] != null) json.decodeFromJsonElement(Track.serializer(), obj["track"]!!)
-                else json.decodeFromJsonElement(Track.serializer(), obj)
+                // The feed wraps each post in an activity; the track itself may be the object.
+                val track = obj["track"] ?: obj
+                json.decodeFromJsonElement(Track.serializer(), track)
             }.getOrNull()
         }.filter { it.id != 0L && it.title.isNotBlank() }
     }
-
-    suspend fun charts(limit: Int = 30, genre: String = "soundcloud:genres:all-music"): List<Track> =
-        withContext(Dispatchers.IO) {
-            runCatching { api.charts(genre = genre, limit = limit).collection.mapNotNull { it.track } }
-                .getOrDefault(emptyList())
-        }
 
     suspend fun searchTracks(query: String, offset: Int = 0, limit: Int = 30): List<Track> =
         withContext(Dispatchers.IO) {
@@ -250,15 +240,6 @@ class MusicRepository @Inject constructor(
 
     suspend fun playlist(id: Long): Playlist? = withContext(Dispatchers.IO) {
         runCatching { api.playlist(id) }.getOrNull()
-    }
-
-    /** Resolve a soundcloud.com permalink into whatever object it points at. */
-    suspend fun resolveUrl(url: String): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val body = api.resolve(url).string()
-            val obj = json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
-            obj["kind"]?.toString()?.trim('"')
-        }.getOrNull()
     }
 
     /**
@@ -513,12 +494,6 @@ class MusicRepository @Inject constructor(
     suspend fun cachedLikedTracks(): List<Track> = withContext(Dispatchers.IO) {
         db.likedTracksOnce().mapNotNull { decodeCached(it) }
     }
-
-    suspend fun randomLikedTrack(): Track? = withContext(Dispatchers.IO) {
-        db.likedTracksOnce().shuffled().firstOrNull()?.let { decodeCached(it) }
-    }
-
-    suspend fun firstFollowingArtist(): User? = followings().firstOrNull()
 
     private companion object {
         /** Where the web player sends its Widevine challenges; the ticket goes on the query string. */

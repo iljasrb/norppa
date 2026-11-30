@@ -65,8 +65,9 @@ class LibraryRepository @Inject constructor(
         var page = runCatching { api.userLikes(me, limit = 200) }.getOrNull() ?: return@withContext
         remote += page.collection
         var guard = 0
-        while (page.next_href != null && guard++ < 4) {
-            page = runCatching { api.nextLikes(page.next_href!!) }.getOrNull() ?: break
+        while (guard++ < 4) {
+            val next = page.next_href ?: break
+            page = runCatching { api.nextLikes(next) }.getOrNull() ?: break
             remote += page.collection
         }
         val ids = remote.mapNotNull { it.track?.id }.toSet()
@@ -274,9 +275,6 @@ class LibraryRepository @Inject constructor(
         session.clear()
         _likedIds.value = emptySet()
     }
-
-    suspend fun refreshProfile(): app.norppa.data.model.User? =
-        runCatching { music.me() }.getOrNull()
 
     private companion object {
         /** How long a locally stored like survives a server list that does not mention it yet. */

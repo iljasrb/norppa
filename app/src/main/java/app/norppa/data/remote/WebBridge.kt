@@ -67,7 +67,6 @@ class WebBridge @Inject constructor(
         val wv = WebView(activity).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.databaseEnabled = true
             settings.userAgentString = BROWSER_USER_AGENT
             setBackgroundColor(0x00000000)
             alpha = 0.01f
@@ -332,6 +331,3 @@ class WebBridge @Inject constructor(
                 "(document.readyState === 'interactive' || document.readyState === 'complete'))"
     }
 }
-
-/** Browser-shaped UA shared by the client_id scraper and the API client. */
-internal const val WEB_UA = BROWSER_USER_AGENT
