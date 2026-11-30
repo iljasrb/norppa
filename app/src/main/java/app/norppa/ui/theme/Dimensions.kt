@@ -13,8 +13,6 @@ object Dimens {
     val thumbnail = 48.dp
     val thumbnailRadius = 6.dp
     val screenPadding = 16.dp
-    val rowGap = 2.dp
-    val sectionGap = 24.dp
     val shelfCardWidth = 148.dp
     val shelfArtwork = 148.dp
     val heroArtwork = 148.dp

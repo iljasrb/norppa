@@ -82,16 +82,6 @@ class SearchViewModel @Inject constructor(
         job = viewModelScope.launch { run(query) }
     }
 
-    fun loadMoreTracks() {
-        val current = _state.value
-        if (current.query.isBlank() || current.loading || current.tracks.isEmpty()) return
-        viewModelScope.launch {
-            val more = music.searchTracks(current.query, offset = current.tracks.size)
-            val existing = current.tracks.map { it.id }.toSet()
-            _state.update { it.copy(tracks = it.tracks + more.filter { track -> track.id !in existing }) }
-        }
-    }
-
     /**
      * Search the visible tab only. Tracks, artists and playlists each cost a request, and two of
      * the three were thrown away on every typing pause because one tab is on screen.

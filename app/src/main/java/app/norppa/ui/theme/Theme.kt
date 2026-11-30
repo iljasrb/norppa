@@ -19,8 +19,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
-val SoundCloudOrange = Color(0xFFFF5500)
-
 private val DarkScheme = darkColorScheme(
     primary = Color(0xFFFF8A50),
     onPrimary = Color(0xFF2A1000),

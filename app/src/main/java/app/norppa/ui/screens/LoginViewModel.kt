@@ -50,10 +50,6 @@ class LoginViewModel @Inject constructor(
         }
     }
 
-    fun onError(message: String) {
-        _state.value = _state.value.copy(busy = false, error = message)
-    }
-
     fun browseAsGuest() {
         _state.value = _state.value.copy(signedIn = true)
     }
