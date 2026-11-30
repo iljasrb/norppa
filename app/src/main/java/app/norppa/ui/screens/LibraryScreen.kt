@@ -23,12 +23,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -102,7 +102,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                 }
                 if (state.signedIn) {
                     IconButton(onClick = { viewModel.logout { actions.openLogin() } }) {
-                        Icon(Icons.Filled.Logout, contentDescription = "Sign out")
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Sign out")
                     }
                 } else {
                     Icon(
@@ -137,7 +137,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                     else -> countLabel(state.playlistCount, "playlist")
                 },
                 covers = state.playlistCovers,
-                icon = Icons.Filled.QueueMusic,
+                icon = Icons.AutoMirrored.Filled.QueueMusic,
                 onClick = { if (state.signedIn) actions.openPlaylists() else actions.openLogin() },
             )
         }

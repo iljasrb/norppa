@@ -109,10 +109,6 @@ class DownloadRepository @Inject constructor(
         }.toMap()
     }
 
-    fun downloadedIds(): Flow<Set<Long>> = statuses().map { map ->
-        map.filterValues { it.isComplete }.keys
-    }
-
     /** The track a download belongs to, recovered from the request's data blob. */
     fun trackOf(download: Download): Track? {
         val bytes = download.request.data ?: return null

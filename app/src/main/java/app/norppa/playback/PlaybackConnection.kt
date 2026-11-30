@@ -77,9 +77,6 @@ private const val MAX_LOOKAHEAD = 12
 /** How long a queue that ran out of playable tracks waits before asking the recommender again. */
 private const val EXTEND_BACKOFF_MS = 30_000L
 
-/** HTTP statuses that mean "this URL is no longer good", not "this track cannot play". */
-private val RETRYABLE_HTTP = setOf(401, 403, 404, 410)
-
 /**
  * What the notification, the lock screen and a headset ask for.
  *
@@ -204,7 +201,7 @@ class PlaybackConnection @Inject constructor(
                 "${track.id} failed (${http ?: error.errorCodeName}) " +
                     (dataError?.dataSpec?.uri?.toString() ?: ""),
             )
-            if (http != null && http in RETRYABLE_HTTP && retried.add(track.id)) {
+            if (http != null && http in RETRYABLE_HTTP_STATUS && retried.add(track.id)) {
                 // A signed URL that has gone stale answers 401/403/404/410. Ask for a new one once.
                 refreshItem(track, item)
             } else {
@@ -497,7 +494,7 @@ class PlaybackConnection @Inject constructor(
             val seed = tracks.getOrNull(startIndex)
             val station = asStation && settings.stationMode.value && seed != null
             val source = if (station) {
-                listOf(seed!!) + similarCandidates(seed.id, want = 12, exclude = setOf(seed.id))
+                listOf(seed) + similarCandidates(seed.id, want = 12, exclude = setOf(seed.id))
             } else {
                 tracks
             }

@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.nio.charset.StandardCharsets
 import javax.inject.Inject
 
 data class PlaylistUiState(
@@ -45,7 +46,10 @@ class PlaylistViewModel @Inject constructor(
 
     // Urns carry ':' and the nav route may hand them back percent-encoded.
     private val playlistKey: String = savedStateHandle.get<String>("playlistKey").orEmpty()
-        .let { if (it.contains('%')) runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) else it }
+        .let { key ->
+            if ('%' !in key) return@let key
+            runCatching { java.net.URLDecoder.decode(key, StandardCharsets.UTF_8) }.getOrDefault(key)
+        }
     private val _state = MutableStateFlow(PlaylistUiState())
     val state: StateFlow<PlaylistUiState> = _state.asStateFlow()
 

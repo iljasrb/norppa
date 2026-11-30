@@ -36,6 +36,12 @@ class StreamRetryPolicy(
 
     private companion object {
         /** The URL was refused, not the track: a fresh request can succeed. */
-        val RETRYABLE = setOf(401, 403, 404, 410)
+        val RETRYABLE = RETRYABLE_HTTP_STATUS
     }
 }
+
+/**
+ * HTTP statuses that mean "this URL is no longer good", not "this track cannot play". The retry
+ * policy above retries them in place; [PlaybackConnection] re-resolves the track once instead.
+ */
+internal val RETRYABLE_HTTP_STATUS = setOf(401, 403, 404, 410)
