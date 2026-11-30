@@ -7,11 +7,11 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
-// CI passes these from the tag: `-PnorppaVersionName=0.0.2 -PnorppaVersionCode=2`. The fallback is
+// CI passes these from the tag: `-PnorppaVersionName=0.0.4 -PnorppaVersionCode=4`. The fallback is
 // the last released version, so a debug or local build reports what it actually is instead of a
-// placeholder version nobody ever shipped.
-val appVersionName = (findProperty("norppaVersionName") as String?) ?: "0.0.2"
-val appVersionCode = (findProperty("norppaVersionCode") as String?)?.toInt() ?: 2
+// placeholder version nobody ever shipped. Bump both with each tag.
+val appVersionName = (findProperty("norppaVersionName") as String?) ?: "0.0.4"
+val appVersionCode = (findProperty("norppaVersionCode") as String?)?.toInt() ?: 4
 
 // The release keystore only exists in CI (or on the maintainer's machine); without it the release
 // build stays unsigned instead of silently picking up the debug key.
