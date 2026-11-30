@@ -52,8 +52,6 @@ fun SettingsScreen(
     val stationMode by viewModel.stationMode.collectAsStateWithLifecycle()
     val continueAfterQueue by viewModel.continueAfterQueue.collectAsStateWithLifecycle()
     val deviceRecents by viewModel.deviceRecents.collectAsStateWithLifecycle()
-    val quota by viewModel.streamQuota.collectAsStateWithLifecycle()
-    val usage by viewModel.streamUsage.collectAsStateWithLifecycle()
 
     Column(
         Modifier
@@ -109,32 +107,45 @@ fun SettingsScreen(
             onCheckedChange = viewModel::setContinueAfterQueue,
         )
 
-        // SoundCloud allows 1,500 stream lookups per 24 h for a client id. Showing what is left beats
-        // finding out through a 429.
-        Text(
-            "STREAM QUOTA",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = Dimens.screenPadding, top = 16.dp, bottom = 4.dp),
-        )
-        Column(Modifier.padding(horizontal = Dimens.screenPadding, vertical = 4.dp)) {
-            Text(
-                quota?.let { "${formatCount(it.remaining.toLong())} of ${formatCount(it.limit.toLong())} lookups left" }
-                    ?: "${usage.lookups} lookups · ${usage.cacheHits} answered from cache",
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (quota?.remaining == 0) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                quota?.let { "Resets at ${resetClock(it.resetEpochSeconds)}" }
-                    ?: "This session. Stream URLs are reused while SoundCloud keeps accepting them.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
+        // Debug builds only: what is left of the request budget is a development aid, and a
+        // release should not advertise it. BuildConfig.DEBUG is a constant there, so R8 drops this
+        // branch, the section and what it pulls in.
+        if (BuildConfig.DEBUG) StreamQuotaSection(viewModel)
 
         AboutSection()
+    }
+}
+
+/**
+ * SoundCloud allows 1,500 stream lookups per 24 h for a client id, so a debug build shows what is
+ * left of it instead of finding out through a 429.
+ */
+@Composable
+private fun StreamQuotaSection(viewModel: SettingsViewModel) {
+    val quota by viewModel.streamQuota.collectAsStateWithLifecycle()
+    val usage by viewModel.streamUsage.collectAsStateWithLifecycle()
+
+    Text(
+        "STREAM QUOTA",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = Dimens.screenPadding, top = 16.dp, bottom = 4.dp),
+    )
+    Column(Modifier.padding(horizontal = Dimens.screenPadding, vertical = 4.dp)) {
+        Text(
+            quota?.let { "${formatCount(it.remaining.toLong())} of ${formatCount(it.limit.toLong())} lookups left" }
+                ?: "${usage.lookups} lookups · ${usage.cacheHits} answered from cache",
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (quota?.remaining == 0) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            quota?.let { "Resets at ${resetClock(it.resetEpochSeconds)}" }
+                ?: "This session. Stream URLs are reused while SoundCloud keeps accepting them.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp),
+        )
     }
 }
 
