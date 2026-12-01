@@ -115,4 +115,7 @@ dependencies {
     implementation(libs.okhttp.logging)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+
+    // Only the model miner in src/test uses this; nothing ships.
+    testImplementation(libs.junit)
 }
