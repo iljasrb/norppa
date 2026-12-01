@@ -3,6 +3,7 @@ package app.norppa.data.scrobble
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -76,4 +77,19 @@ class BundledModelTest {
         assertEquals("Kontor Records", ScrobbleRules.normalize(label, model)?.artist)
     }
 
+    /**
+     * An X-separated credit list names several acts. A catalogue files the recording under one credit
+     * string, so the list is worth a lookup, queried by its first act.
+     */
+    @Test
+    fun recognisesAnXSeparatedCreditList() {
+        val list = "DJ Distortion X Mc Raw X Bass D X King Matthew"
+        assertTrue(ScrobbleRules.isXSeparated(list))
+        assertEquals("dj distortion", ScrobbleRules.firstCreditName(list))
+
+        // One name that happens to start with the letter is not a credit list.
+        assertFalse(ScrobbleRules.isXSeparated("DJ Promo"))
+        assertFalse(ScrobbleRules.isXSeparated("Xzibit"))
+        assertEquals("dj promo", ScrobbleRules.firstCreditName("DJ Promo"))
+    }
 }

@@ -707,6 +707,19 @@ object ScrobbleRules {
     fun creditsOverlap(first: String, second: String): Boolean =
         credits(first).any { it in credits(second) }
 
+    /**
+     * The first act of a credit list, folded. A catalogue query asks for one name, and a SoundCloud
+     * blob like "DJ Distortion X Mc Raw X Bass D X King Matthew" never matches anything as a whole —
+     * the first credit is the one a catalogue entry is most likely to name.
+     */
+    fun firstCreditName(name: String): String = credits(name).firstOrNull() ?: fold(name)
+
+    /**
+     * Several acts joined by a stylised x — "DJ Distortion X Mc Raw X Bass D X King Matthew". It is a
+     * credit list an uploader typed, not a name any catalogue holds, so it is worth asking one what
+     * the recording is actually filed under.
+     */
+    fun isXSeparated(name: String): Boolean = X_SEPARATED.containsMatchIn(name)
 
     private fun credits(name: String): Set<String> = CREDIT_SPLIT.split(name)
         .mapNotNull { part -> fold(part).takeIf { it.isNotEmpty() } }
@@ -815,6 +828,9 @@ object ScrobbleRules {
         "\\s*\\((?:remixed|remix|prod\\.?|produced)\\b[^)]*\\)",
         RegexOption.IGNORE_CASE,
     )
+    /** The stylised x between credits: written with spaces, unlike "Xzibit" or "Skrillex". */
+    private val X_SEPARATED = Regex("\\s+(?:x|×)\\s+", RegexOption.IGNORE_CASE)
+
     private val CREDIT_SPLIT = Regex(
         "\\s*(?:,|;|&|\\bx\\b|×|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b)\\s*",
         RegexOption.IGNORE_CASE,
