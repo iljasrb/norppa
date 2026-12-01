@@ -52,13 +52,14 @@ class TrackNormalizer @Inject constructor(
 
     suspend fun normalize(track: Track, allowNetwork: Boolean): ScrobbleIdentity {
         val model = model()
-        ScrobbleRules.normalize(track, model)?.let { local ->
+        val local = ScrobbleRules.normalize(track, model)
+        if (local != null && !worthACatalogueCredit(local)) {
             log(track, local)
             return local
         }
 
         val cleaned = ScrobbleRules.cleanTitle(track.title, model)
-        val guess = ScrobbleRules.artistGuess(track, model)
+        val guess = local?.artist ?: ScrobbleRules.artistGuess(track, model)
         // "Artist - Title" splits into the artist and the title, and catalogues only ever hold the
         // title: querying the whole string asks for a recording literally named "Dr. Dre - The Next
         // Episode", which nothing answers.
@@ -70,18 +71,27 @@ class TrackNormalizer @Inject constructor(
 
         when (val cached = cached(key)) {
             is Cached.Hit -> return cached.identity
-            Cached.Miss -> return raw(track)
+            Cached.Miss -> return local ?: raw(track)
             Cached.Absent -> Unit
         }
         // Now-playing has no time to wait for a lookup, and a scrobble must not be held up by one
-        // either: it is sent raw now and the answer is cached for the next play of this track.
-        if (!allowNetwork) return raw(track)
+        // either: the upload's own answer goes out now and the lookup is cached for the next play.
+        if (!allowNetwork) return local ?: raw(track)
 
         val found = lookUp(guess, target, isrc)
         remember(key, found)
         found?.let { log(track, it) }
-        return found ?: raw(track)
+        return found ?: local ?: raw(track)
     }
+
+    /**
+     * Publisher metadata that names several acts at once is a credit list the uploader typed, not a
+     * name a catalogue holds: "DJ Distortion X Mc Raw X Bass D X King Matthew" scrobbles a recording
+     * to a string no artist page answers to. Everything else the rules place is taken as final — a
+     * lookup per play is not what a public one-request-per-second service is for.
+     */
+    private fun worthACatalogueCredit(local: ScrobbleIdentity): Boolean =
+        local.source == IdentitySource.PUBLISHER && ScrobbleRules.isXSeparated(local.artist)
 
     private suspend fun lookUp(guess: String, target: String, isrc: String?): ScrobbleIdentity? {
         // An ISRC is an exact key: whatever MusicBrainz returns for it is the recording.
@@ -90,7 +100,9 @@ class TrackNormalizer @Inject constructor(
                 return ScrobbleIdentity(match.artist, match.title, IdentitySource.MUSICBRAINZ)
             }
         }
-        val match = musicBrainz.search(guess, target) ?: return null
+        // A credit list asks for its first act: the recording credited to that act is the one whose
+        // other credits the overlap check below still has to match.
+        val match = musicBrainz.search(ScrobbleRules.firstCreditName(guess), target) ?: return null
         if (match.score < MIN_SCORE) return null
         // A search hit is only trusted when the title comes back the way we cleaned it and the artist
         // is one we were already guessing at; otherwise it is a different recording of the same name.
