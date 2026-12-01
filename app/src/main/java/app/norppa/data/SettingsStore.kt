@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Behaviour switches that decide how a tap turns into a queue. */
+/** Behaviour switches that decide how a tap turns into a queue, and how a play turns into a scrobble. */
 @Singleton
 class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
 
@@ -35,6 +35,35 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
      */
     val deviceRecents: StateFlow<Boolean> = _deviceRecents.asStateFlow()
 
+    /** On (default): a scrobbling service is told what started playing, before it counts. */
+    private val _sendNowPlaying = MutableStateFlow(prefs.getBoolean(KEY_NOW_PLAYING, true))
+    val sendNowPlaying: StateFlow<Boolean> = _sendNowPlaying.asStateFlow()
+
+    /** How much of a track has to play before it is scrobbled; half is the Last.fm rule. */
+    private val _scrobblePercent = MutableStateFlow(prefs.getInt(KEY_SCROBBLE_PERCENT, 50))
+    val scrobblePercent: StateFlow<Int> = _scrobblePercent.asStateFlow()
+
+    /** …but never more than this, however long the track is. */
+    private val _scrobbleCapMinutes = MutableStateFlow(prefs.getInt(KEY_SCROBBLE_CAP, 4))
+    val scrobbleCapMinutes: StateFlow<Int> = _scrobbleCapMinutes.asStateFlow()
+
+    fun setSendNowPlaying(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_NOW_PLAYING, enabled).apply()
+        _sendNowPlaying.value = enabled
+    }
+
+    fun setScrobblePercent(percent: Int) {
+        val bounded = percent.coerceIn(5, 100)
+        prefs.edit().putInt(KEY_SCROBBLE_PERCENT, bounded).apply()
+        _scrobblePercent.value = bounded
+    }
+
+    fun setScrobbleCapMinutes(minutes: Int) {
+        val bounded = minutes.coerceIn(1, 15)
+        prefs.edit().putInt(KEY_SCROBBLE_CAP, bounded).apply()
+        _scrobbleCapMinutes.value = bounded
+    }
+
     fun setDeviceRecents(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DEVICE_RECENTS, enabled).apply()
         _deviceRecents.value = enabled
@@ -54,5 +83,8 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         const val KEY_STATION = "station_mode"
         const val KEY_CONTINUE = "continue_after_queue"
         const val KEY_DEVICE_RECENTS = "device_recents"
+        const val KEY_NOW_PLAYING = "scrobble_now_playing"
+        const val KEY_SCROBBLE_PERCENT = "scrobble_percent"
+        const val KEY_SCROBBLE_CAP = "scrobble_cap_minutes"
     }
 }

@@ -18,6 +18,7 @@ import app.norppa.data.SettingsStore
 import app.norppa.data.model.Track
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.repo.PlayableStream
+import app.norppa.data.scrobble.Scrobbler
 import app.norppa.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -105,6 +106,7 @@ class PlaybackConnection @Inject constructor(
     @ApplicationContext private val context: Context,
     private val music: MusicRepository,
     private val settings: SettingsStore,
+    private val scrobbler: Scrobbler,
     private val commands: QueueCommands,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
@@ -179,11 +181,12 @@ class PlaybackConnection @Inject constructor(
             val logical = windowStart + player.currentMediaItemIndex
             if (logical in queue.indices) index = logical
             sync()
-            mediaItem?.mediaId?.toLongOrNull()?.let { id ->
-                queue.firstOrNull { it.id == id }?.let { track ->
-                    scope.launch(Dispatchers.IO) { music.markPlayed(track) }
-                }
-            }
+            val track = mediaItem?.mediaId?.toLongOrNull()
+                ?.let { id -> queue.firstOrNull { it.id == id } }
+            // Scrobbling follows the queue, not the player's window: this is the one place a play
+            // starts, and the ticker below is where its minutes are counted.
+            scrobbler.onTrackChanged(track)
+            if (track != null) scope.launch(Dispatchers.IO) { music.markPlayed(track) }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -249,6 +252,7 @@ class PlaybackConnection @Inject constructor(
                         durationMs = c.duration.takeIf { d -> d > 0 } ?: it.durationMs,
                     )
                 }
+                scrobbler.sample(queue.getOrNull(index), c.isPlaying, c.currentPosition, c.duration)
                 val remaining = c.duration - c.currentPosition
                 if (c.duration <= 0 || remaining <= PREFETCH_MS) prepareNext()
             }

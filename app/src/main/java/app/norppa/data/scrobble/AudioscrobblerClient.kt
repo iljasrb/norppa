@@ -1,0 +1,157 @@
+package app.norppa.data.scrobble
+
+import app.norppa.BuildConfig
+import app.norppa.di.PlainClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.IOException
+import java.security.MessageDigest
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** A refusal from the service, with the API error number or HTTP status it came with. */
+class ScrobbleException(
+    message: String,
+    val apiError: Int? = null,
+    val httpStatus: Int? = null,
+) : IOException(message)
+
+/**
+ * The Audioscrobbler 2.0 API as Last.fm and GNU FM (Libre.fm) implement it: form-encoded POSTs whose
+ * `api_sig` is `md5(sorted-key-value-pairs + secret)`, and a session key that stands in for the user
+ * after a browser round-trip.
+ *
+ * The signing secret is the user's own, entered in settings: this app registers no API account of its
+ * own, so there is no key to ship or get rate-limited.
+ */
+@Singleton
+class AudioscrobblerClient @Inject constructor(
+    @PlainClient private val client: OkHttpClient,
+    private val json: Json,
+) {
+
+    suspend fun requestToken(
+        service: ScrobbleService,
+        apiKey: String,
+        secret: String,
+    ): Result<String> = call(service.apiHost, apiKey, secret, "auth.getToken")
+        .mapCatching { body ->
+            body["token"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: throw ScrobbleException("No token in the reply")
+        }
+
+    suspend fun session(
+        service: ScrobbleService,
+        apiKey: String,
+        secret: String,
+        token: String,
+    ): Result<ScrobbleSession> = call(
+        service.apiHost,
+        apiKey,
+        secret,
+        "auth.getSession",
+        mapOf("token" to token),
+    ).mapCatching { body ->
+        val session = body["session"]?.jsonObject ?: throw ScrobbleException("No session in the reply")
+        val key = session["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val name = session["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (key.isBlank()) throw ScrobbleException("No session key in the reply")
+        ScrobbleSession(key = key, username = name.ifBlank { "you" })
+    }
+
+    suspend fun nowPlaying(
+        service: ScrobbleService,
+        apiKey: String,
+        secret: String,
+        sessionKey: String,
+        track: ScrobbleTrack,
+    ): Result<Unit> {
+        val params = buildMap {
+            put("sk", sessionKey)
+            put("artist", track.artist)
+            put("track", track.title)
+            put("duration", track.durationSeconds.toString())
+            track.album?.let { put("album", it) }
+        }
+        return call(service.apiHost, apiKey, secret, "track.updateNowPlaying", params).map { }
+    }
+
+    suspend fun scrobble(
+        service: ScrobbleService,
+        apiKey: String,
+        secret: String,
+        sessionKey: String,
+        track: ScrobbleTrack,
+    ): Result<Unit> {
+        val params = buildMap {
+            put("sk", sessionKey)
+            put("artist[0]", track.artist)
+            put("track[0]", track.title)
+            put("timestamp[0]", track.startedAt.toString())
+            put("duration[0]", track.durationSeconds.toString())
+            track.album?.let { put("album[0]", it) }
+        }
+        return call(service.apiHost, apiKey, secret, "track.scrobble", params).map { }
+    }
+
+    private suspend fun call(
+        host: String,
+        apiKey: String,
+        secret: String,
+        method: String,
+        params: Map<String, String> = emptyMap(),
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            val fields = linkedMapOf(
+                "method" to method,
+                "api_key" to apiKey,
+                "format" to "json",
+            ).apply { putAll(params) }
+            val form = FormBody.Builder().apply {
+                fields.forEach { (name, value) -> add(name, value) }
+                add("api_sig", sign(fields, secret))
+            }.build()
+            val request = Request.Builder()
+                .url(host)
+                .header("User-Agent", "norppa/${BuildConfig.VERSION_NAME}")
+                .post(form)
+                .build()
+            client.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                val body = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+                // Both services report a bad key, signature or session as a JSON error with HTTP 200,
+                // so the body is checked before the status code.
+                val apiError = body?.get("error")?.jsonPrimitive?.intOrNull
+                if (apiError != null) {
+                    throw ScrobbleException(
+                        body["message"]?.jsonPrimitive?.contentOrNull ?: "error $apiError",
+                        apiError,
+                    )
+                }
+                if (!response.isSuccessful) {
+                    throw ScrobbleException("HTTP ${response.code}", httpStatus = response.code)
+                }
+                body ?: throw ScrobbleException("Unexpected reply")
+            }
+        }
+    }
+
+    /** `md5` of the parameters in key order with the shared secret appended, per the API docs. */
+    private fun sign(fields: Map<String, String>, secret: String): String {
+        val raw = fields.toSortedMap()
+            .entries
+            .joinToString(separator = "") { (name, value) -> name + value } + secret
+        return MessageDigest.getInstance("MD5")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString(separator = "") { "%02x".format(it.toInt() and 0xff) }
+    }
+}
