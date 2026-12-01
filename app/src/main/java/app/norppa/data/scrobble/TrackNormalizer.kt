@@ -1,5 +1,6 @@
 package app.norppa.data.scrobble
 
+import android.content.Context
 import app.norppa.BuildConfig
 import app.norppa.data.local.LookupEntity
 import app.norppa.data.local.NorppaDb
@@ -8,7 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -22,12 +23,13 @@ import javax.inject.Singleton
  */
 @Singleton
 class TrackNormalizer @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val db: NorppaDb,
     private val musicBrainz: MusicBrainzClient,
-    private val json: Json,
 ) {
 
     @Volatile private var learned: ScrobbleModel? = null
+    @Volatile private var bundled: ScrobbleModel? = null
     @Volatile private var samplesSinceBuild = 0
     private val building = Mutex()
 
@@ -108,16 +110,22 @@ class TrackNormalizer @Inject constructor(
     }
 
     private suspend fun buildModel(): ScrobbleModel = withContext(Dispatchers.IO) {
-        val likes = db.likedJson().mapNotNull { row ->
-            runCatching { json.decodeFromString(Track.serializer(), row) }.getOrNull()
-        }
-        // Mixes, stations and the feed: the same uploaders and the same naming habits as the likes,
-        // an order of magnitude more of them, and most of them carry a publisher credit.
+        val base = bundledModel()
+        // Mixes, stations and the feed: what this phone has actually seen. It only ever adds
+        // per-account habits — which artist an account uploads, how it writes a credit, which bracket
+        // text is promo — and never changes which names count as artists.
         val corpus = db.learnSamples(CORPUS_SAMPLES).map { row ->
             ScrobbleRules.CorpusSample(row.title, row.uploader, row.artist, row.album, row.genre)
         }
-        ScrobbleRules.modelFrom(likes, corpus)
+        ScrobbleRules.merge(base, corpus)
     }
+
+    /** The model mined offline from public SoundCloud data and shipped in the APK. */
+    private fun bundledModel(): ScrobbleModel = bundled ?: runCatching {
+        context.assets.open(BUNDLED_MODEL).bufferedReader().use { reader ->
+            ScrobbleRules.fromBundled(reader.readText())
+        }
+    }.getOrDefault(ScrobbleModel()).also { bundled = it }
 
     private suspend fun cached(key: String): Cached = withContext(Dispatchers.IO) {
         val row = db.lookup(key) ?: return@withContext Cached.Absent
@@ -175,5 +183,8 @@ class TrackNormalizer @Inject constructor(
 
         /** New samples worth a rebuild of the model. */
         const val REBUILD_AFTER = 64
+
+        /** The shipped model: mined from public tracks only, no user data in it. */
+        const val BUNDLED_MODEL = "scrobble_model.json"
     }
 }

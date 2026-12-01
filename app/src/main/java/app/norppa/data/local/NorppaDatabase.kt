@@ -92,10 +92,6 @@ interface NorppaDb {
     @Query("SELECT * FROM track_cache WHERE id = :id")
     suspend fun track(id: Long): TrackEntity?
 
-    /** The liked set, which is what the smart scrobble rules learn from. */
-    @Query("SELECT json FROM track_cache WHERE liked = 1")
-    suspend fun likedJson(): List<String>
-
     @Query("SELECT * FROM scrobble_lookup WHERE key = :key")
     suspend fun lookup(key: String): LookupEntity?
 

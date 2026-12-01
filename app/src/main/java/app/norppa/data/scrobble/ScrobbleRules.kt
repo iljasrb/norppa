@@ -1,6 +1,8 @@
 package app.norppa.data.scrobble
 
 import app.norppa.data.model.Track
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.text.Normalizer
 
 /** Where a cleaned artist/title came from. Also what the debug log prints. */
@@ -130,9 +132,12 @@ object ScrobbleRules {
     /** The empty model: [cleanTitle] with this behaves exactly like the pre-model rules. */
     private val NO_MODEL = ScrobbleModel()
 
+    /** Lenient by design: a newer bundled model may carry keys this build does not read yet. */
+    private val BUNDLED_JSON = Json { ignoreUnknownKeys = true }
+
     /**
-     * One track reduced to the four fields the rules learn from, so a corpus of seen tracks can be
-     * mined without keeping their JSON around.
+     * One track reduced to the fields the rules learn from, so a corpus of seen tracks can be mined
+     * without keeping their JSON around.
      */
     data class CorpusSample(
         val title: String,
@@ -154,37 +159,90 @@ object ScrobbleRules {
         }
     }
 
-    fun modelFrom(tracks: List<Track>): ScrobbleModel = mine(tracks, corpus = null)
+    /**
+     * What a corpus says about how people name things, with no vocabulary in it: which artist an
+     * account uploads, how it writes a credit, which bracket text is promo, which words decorate an
+     * account name. These are per-uploader facts, so they are the part that is safe to learn on a
+     * phone — they never decide what counts as an artist's name.
+     */
+    private class Habits(
+        val uploaderArtists: Map<String, String> = emptyMap(),
+        val dashCreditUploaders: Set<String> = emptySet(),
+        val noisePhrases: Set<String> = emptySet(),
+        val decorations: Set<String> = emptySet(),
+    )
+
+    /** The model mined from the given tracks alone: vocabulary and habits from the same set. */
+    fun modelFrom(tracks: List<Track>): ScrobbleModel {
+        val samples = tracks.map(CorpusSample::of)
+        return build(vocabulary(samples), habits(samples))
+    }
+
+    /** …and from those tracks plus a wider corpus, which only ever adds habits. */
+    fun modelFrom(tracks: List<Track>, corpus: List<CorpusSample>): ScrobbleModel {
+        val samples = tracks.map(CorpusSample::of)
+        return build(vocabulary(samples), habits(samples + corpus))
+    }
 
     /**
-     * Learns from the likes and from everything else the app has seen.
+     * The bundled public model plus what this phone has seen.
      *
-     * The wider corpus only ever adds habits — which artist an account uploads, how it writes a
-     * credit, which bracket text is promo — because those are per-uploader facts, and a track from a
-     * mix is exactly as good evidence about its uploader as a liked one.
-     *
-     * The artist vocabulary is not widened: a name that only the corpus has ever carried was measured
-     * to swing orientation decisions on the likes without resolving anything, so the likes stay the
-     * only source for "is this a name the user knows".
+     * The vocabulary is the bundled one and only the bundled one: nothing the user listens to may
+     * change which names count as artists. The habits are unioned, and this phone's own observation
+     * wins for an account both know, because it is the more recent evidence about that account.
      */
-    fun modelFrom(tracks: List<Track>, corpus: List<CorpusSample>): ScrobbleModel =
-        mine(tracks, corpus)
+    fun merge(base: ScrobbleModel, corpus: List<CorpusSample>): ScrobbleModel {
+        if (corpus.isEmpty()) return base
+        val local = habits(corpus)
+        return ScrobbleModel(
+            knownArtists = base.knownArtists,
+            knownCredits = base.knownCredits,
+            uploaderArtists = base.uploaderArtists + local.uploaderArtists,
+            noisePhrases = base.noisePhrases + local.noisePhrases,
+            dashCreditUploaders = base.dashCreditUploaders + local.dashCreditUploaders,
+            decorations = base.decorations + local.decorations,
+        )
+    }
 
-    private fun mine(likes: List<Track>, corpus: List<CorpusSample>?): ScrobbleModel {
+    /** The shipped, mined-from-public-data model. Empty when the asset is missing or unreadable. */
+    fun fromBundled(text: String): ScrobbleModel {
+        val dto = runCatching {
+            BUNDLED_JSON.decodeFromString(BundledModel.serializer(), text)
+        }.getOrNull() ?: return NO_MODEL
+        val artists = mutableSetOf<String>()
+        val artistCredits = mutableSetOf<String>()
+        dto.artists.forEach { raw ->
+            val artist = clearArtist(raw)
+            val folded = fold(artist)
+            if (artist.isEmpty() || folded.isEmpty()) return@forEach
+            artists += folded
+            artistCredits += credits(artist)
+        }
+        return ScrobbleModel(
+            knownArtists = artists,
+            uploaderArtists = dto.uploaders.filterKeys { it.isNotEmpty() },
+            noisePhrases = dto.noise.toSet(),
+            dashCreditUploaders = dto.dash.toSet(),
+            decorations = dto.decorations.toSet(),
+            knownCredits = artistCredits,
+        )
+    }
+
+    private fun build(vocabulary: Pair<Set<String>, Set<String>>, habits: Habits) = ScrobbleModel(
+        knownArtists = vocabulary.first,
+        uploaderArtists = habits.uploaderArtists,
+        noisePhrases = habits.noisePhrases,
+        dashCreditUploaders = habits.dashCreditUploaders,
+        decorations = habits.decorations,
+        knownCredits = vocabulary.second,
+    )
+
+    /** The artist names a corpus carries, folded, plus the individual credits inside them. */
+    private fun vocabulary(samples: List<CorpusSample>): Pair<Set<String>, Set<String>> {
         val known = mutableSetOf<String>()
         val knownCredits = mutableSetOf<String>()
-        val labelled = mutableMapOf<String, MutableMap<String, Int>>()
-        val dashCredits = mutableMapOf<String, Int>()
-        val dashRejects = mutableMapOf<String, Int>()
-        val noiseSeen = mutableMapOf<String, Int>()
-        val usersOfWord = mutableMapOf<String, MutableSet<String>>()
-        val labelText = StringBuilder()
-
-        val liked = likes.map(CorpusSample::of)
-
-        // The vocabulary: artist names the user's own likes have carried. Never the corpus.
-        liked.forEach { sample ->
-            // A label that folds to nothing ("." , "=(") is junk, and an empty fold in the vocabulary
+        samples.forEach { sample ->
+            // A label that folds to nothing (".", "=(") is junk, and an empty fold in the vocabulary
             // would make every piece of punctuation look like a known artist.
             val artist = clearArtist(sample.artist)
             val folded = fold(artist)
@@ -192,10 +250,19 @@ object ScrobbleRules {
             known += folded
             knownCredits += credits(artist)
         }
+        return known to knownCredits
+    }
 
-        val all = if (corpus == null) liked else liked + corpus
+    /** The per-account habits of a corpus. Never widens the vocabulary. */
+    private fun habits(samples: List<CorpusSample>): Habits {
+        val labelled = mutableMapOf<String, MutableMap<String, Int>>()
+        val dashCredits = mutableMapOf<String, Int>()
+        val dashRejects = mutableMapOf<String, Int>()
+        val noiseSeen = mutableMapOf<String, Int>()
+        val usersOfWord = mutableMapOf<String, MutableSet<String>>()
+        val labelText = StringBuilder()
 
-        all.forEach { sample ->
+        samples.forEach { sample ->
             // Everything a publisher artist or album title ever contains: a phrase that shows up here
             // is part of a name, so it can never be learned as noise or as decoration.
             labelText.append(fold(sample.artist + " | " + sample.album)).append(" || ")
@@ -220,7 +287,7 @@ object ScrobbleRules {
             }
         }
 
-        all.forEach { sample ->
+        samples.forEach { sample ->
             // The upload's own genre word is content, not promo debris.
             val genreWords = fold(sample.genre).split(' ').filter { it.isNotEmpty() }.toSet()
             segmentMatches(sample.title).forEach { segment ->
@@ -244,10 +311,10 @@ object ScrobbleRules {
             val share = best.value.toDouble() / total
             if (total >= MIN_LABELLED && share >= CONSENSUS) uploader to best.key else null
         }.toMap()
-        val dashTrusted = dashCredits.mapNotNull { (uploader, credits) ->
+        val dashTrusted = dashCredits.mapNotNull { (uploader, granted) ->
             val rejected = dashRejects[uploader] ?: 0
-            val seen = credits + rejected
-            val share = credits.toDouble() / seen
+            val seen = granted + rejected
+            val share = granted.toDouble() / seen
             if (seen >= MIN_DASH && share >= DASH_SHARE) uploader else null
         }.toSet()
         val noise = noiseSeen.mapNotNull { (phrase, seen) ->
@@ -256,16 +323,20 @@ object ScrobbleRules {
         val decorations = usersOfWord.mapNotNull { (word, users) ->
             if (users.size >= MIN_DECOR_USERS && word.length >= 2 && !labels.contains(word)) word else null
         }.toSet()
-
-        return ScrobbleModel(
-            knownArtists = known,
-            uploaderArtists = uploaders,
-            noisePhrases = noise,
-            dashCreditUploaders = dashTrusted,
-            decorations = decorations,
-            knownCredits = knownCredits,
-        )
+        return Habits(uploaders, dashTrusted, noise, decorations)
     }
+
+    /** The on-disk shape of the bundled model, written by the mining script in the repo. */
+    @Serializable
+    private data class BundledModel(
+        val version: Int = 1,
+        val tracks: Int = 0,
+        val artists: List<String> = emptyList(),
+        val uploaders: Map<String, String> = emptyMap(),
+        val dash: List<String> = emptyList(),
+        val noise: List<String> = emptyList(),
+        val decorations: List<String> = emptyList(),
+    )
 
     /** Null when nothing local is confident enough; the caller may ask MusicBrainz, then fall back. */
     fun normalize(track: Track, model: ScrobbleModel): ScrobbleIdentity? {
