@@ -22,16 +22,16 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
      */
     val stationMode: StateFlow<Boolean> = _stationMode.asStateFlow()
 
-    private val _continueAfterQueue = MutableStateFlow(prefs.getBoolean(KEY_CONTINUE, false))
+    private val _continueAfterQueue = MutableStateFlow(prefs.getBoolean(KEY_CONTINUE, true))
 
-    /** On: a playlist or the liked list keeps playing into similar sounds when it runs out. */
+    /** On (default): a playlist or the liked list keeps playing into similar sounds when it runs out. */
     val continueAfterQueue: StateFlow<Boolean> = _continueAfterQueue.asStateFlow()
 
-    private val _deviceRecents = MutableStateFlow(prefs.getBoolean(KEY_DEVICE_RECENTS, false))
+    private val _deviceRecents = MutableStateFlow(prefs.getBoolean(KEY_DEVICE_RECENTS, true))
 
     /**
-     * Off (default): the "Recently Played" shelf is the one SoundCloud keeps for the account.
-     * On: this device's own history, which also works offline and while signed out.
+     * On (default): the "Recently Played" shelf is this device's own history, which also works
+     * offline and while signed out. Off: the one SoundCloud keeps for the account.
      */
     val deviceRecents: StateFlow<Boolean> = _deviceRecents.asStateFlow()
 
@@ -46,6 +46,30 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
     /** …but never more than this, however long the track is. */
     private val _scrobbleCapMinutes = MutableStateFlow(prefs.getInt(KEY_SCROBBLE_CAP, 4))
     val scrobbleCapMinutes: StateFlow<Int> = _scrobbleCapMinutes.asStateFlow()
+
+    /**
+     * Off (default): a scrobble carries the upload metadata as SoundCloud gave it. On: the normaliser
+     * may clean it, which is experimental and therefore opt-in.
+     */
+    private val _smartScrobble = MutableStateFlow(prefs.getBoolean(KEY_SMART_SCROBBLE, false))
+    val smartScrobble: StateFlow<Boolean> = _smartScrobble.asStateFlow()
+
+    /**
+     * Off (default): the normaliser stays offline, using only what the liked set taught it. On: a track
+     * it cannot place is asked of MusicBrainz — once, cached, behind the smart scrobbling switch.
+     */
+    private val _musicBrainzLookup = MutableStateFlow(prefs.getBoolean(KEY_MUSICBRAINZ, false))
+    val musicBrainzLookup: StateFlow<Boolean> = _musicBrainzLookup.asStateFlow()
+
+    fun setMusicBrainzLookup(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_MUSICBRAINZ, enabled).apply()
+        _musicBrainzLookup.value = enabled
+    }
+
+    fun setSmartScrobble(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SMART_SCROBBLE, enabled).apply()
+        _smartScrobble.value = enabled
+    }
 
     fun setSendNowPlaying(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_NOW_PLAYING, enabled).apply()
@@ -86,5 +110,7 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         const val KEY_NOW_PLAYING = "scrobble_now_playing"
         const val KEY_SCROBBLE_PERCENT = "scrobble_percent"
         const val KEY_SCROBBLE_CAP = "scrobble_cap_minutes"
+        const val KEY_SMART_SCROBBLE = "smart_scrobble"
+        const val KEY_MUSICBRAINZ = "smart_scrobble_musicbrainz"
     }
 }

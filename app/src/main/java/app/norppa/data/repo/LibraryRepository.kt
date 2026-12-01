@@ -7,6 +7,7 @@ import app.norppa.data.model.Track
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.WebBridge
+import app.norppa.data.scrobble.TrackNormalizer
 import app.norppa.di.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,7 @@ class LibraryRepository @Inject constructor(
     private val session: SessionStore,
     private val music: MusicRepository,
     private val webBridge: WebBridge,
+    private val normalizer: TrackNormalizer,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -89,6 +91,8 @@ class LibraryRepository @Inject constructor(
         db.likedStamps()
             .filter { it.id !in ids && it.likedAt < staleBefore }
             .forEach { db.setLiked(it.id, false, 0L) }
+        // The liked set is what smart scrobbling learns from, so a sync invalidates what it learned.
+        normalizer.invalidate()
     }
 
     /** `"2024-05-31T09:12:47Z"` → epoch millis. */
@@ -120,6 +124,7 @@ class LibraryRepository @Inject constructor(
             else -> false
         }
         if (!ok) db.setLiked(track.id, !liked, System.currentTimeMillis())
+        normalizer.invalidate()
         ok
     }
 

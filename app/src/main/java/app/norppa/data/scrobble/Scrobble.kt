@@ -73,8 +73,6 @@ data class ScrobbleSession(val key: String, val username: String)
 data class ScrobbleAccount(
     val service: ScrobbleService,
     val enabled: Boolean = false,
-    /** An API key and secret (or a token) are on file. */
-    val configured: Boolean = false,
     /** A session key (or token) is on file and submissions can be signed. */
     val connected: Boolean = false,
     val username: String? = null,

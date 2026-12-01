@@ -103,7 +103,6 @@ class ScrobbleAccountStore @Inject constructor(@ApplicationContext context: Cont
             ScrobbleAccount(
                 service = service,
                 enabled = enabled,
-                configured = !apiKey(service).isNullOrBlank() && !secret(service).isNullOrBlank(),
                 connected = !session.isNullOrBlank(),
                 username = username,
                 error = error,
@@ -113,7 +112,6 @@ class ScrobbleAccountStore @Inject constructor(@ApplicationContext context: Cont
             ScrobbleAccount(
                 service = service,
                 enabled = enabled,
-                configured = !token.isNullOrBlank(),
                 connected = !token.isNullOrBlank(),
                 username = username,
                 error = error,

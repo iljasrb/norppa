@@ -1,0 +1,155 @@
+package app.norppa.data.scrobble
+
+import app.norppa.BuildConfig
+import app.norppa.data.local.LookupEntity
+import app.norppa.data.local.NorppaDb
+import app.norppa.data.model.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Turns what SoundCloud says about a track into what a scrobbling service should be told.
+ *
+ * Local rules run first: they resolve most of a real liked set and cost nothing. What they cannot place
+ * is worth one MusicBrainz question, answered from a cache afterwards so a track is never looked up
+ * twice. Everything unresolved ends up exactly as uploaded — this is gated by design, because a wrong
+ * artist is worse than a messy one.
+ */
+@Singleton
+class TrackNormalizer @Inject constructor(
+    private val db: NorppaDb,
+    private val musicBrainz: MusicBrainzClient,
+    private val json: Json,
+) {
+
+    @Volatile private var learned: ScrobbleModel? = null
+    private val building = Mutex()
+
+    /** The likes changed, so the next scrobble learns from them again. */
+    fun invalidate() {
+        learned = null
+    }
+
+    suspend fun normalize(track: Track, allowNetwork: Boolean): ScrobbleIdentity {
+        val model = model()
+        ScrobbleRules.normalize(track, model)?.let { local ->
+            log(track, local)
+            return local
+        }
+
+        val cleaned = ScrobbleRules.cleanTitle(track.title, model)
+        val guess = ScrobbleRules.artistGuess(track, model)
+        // "Artist - Title" splits into the artist and the title, and catalogues only ever hold the
+        // title: querying the whole string asks for a recording literally named "Dr. Dre - The Next
+        // Episode", which nothing answers.
+        val target = ScrobbleRules.splitArtist(cleaned)?.second ?: cleaned
+        val isrc = (track.isrc ?: track.publisher_metadata?.isrc)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val key = keyFor(isrc, guess, target)
+
+        when (val cached = cached(key)) {
+            is Cached.Hit -> return cached.identity
+            Cached.Miss -> return raw(track)
+            Cached.Absent -> Unit
+        }
+        // Now-playing has no time to wait for a lookup, and a scrobble must not be held up by one
+        // either: it is sent raw now and the answer is cached for the next play of this track.
+        if (!allowNetwork) return raw(track)
+
+        val found = lookUp(guess, target, isrc)
+        remember(key, found)
+        found?.let { log(track, it) }
+        return found ?: raw(track)
+    }
+
+    private suspend fun lookUp(guess: String, target: String, isrc: String?): ScrobbleIdentity? {
+        // An ISRC is an exact key: whatever MusicBrainz returns for it is the recording.
+        if (isrc != null) {
+            musicBrainz.byIsrc(isrc)?.let { match ->
+                return ScrobbleIdentity(match.artist, match.title, IdentitySource.MUSICBRAINZ)
+            }
+        }
+        val match = musicBrainz.search(guess, target) ?: return null
+        if (match.score < MIN_SCORE) return null
+        // A search hit is only trusted when the title comes back the way we cleaned it and the artist
+        // is one we were already guessing at; otherwise it is a different recording of the same name.
+        if (ScrobbleRules.fold(match.title) != ScrobbleRules.fold(target)) return null
+        if (!ScrobbleRules.creditsOverlap(match.artist, guess)) return null
+        return ScrobbleIdentity(match.artist, match.title, IdentitySource.MUSICBRAINZ)
+    }
+
+    private fun raw(track: Track) =
+        ScrobbleIdentity(track.artist, track.title, IdentitySource.RAW)
+
+    private suspend fun model(): ScrobbleModel {
+        learned?.let { return it }
+        return building.withLock {
+            learned ?: buildModel().also { learned = it }
+        }
+    }
+
+    private suspend fun buildModel(): ScrobbleModel = withContext(Dispatchers.IO) {
+        val tracks = db.likedJson().mapNotNull { row ->
+            runCatching { json.decodeFromString(Track.serializer(), row) }.getOrNull()
+        }
+        ScrobbleRules.modelFrom(tracks)
+    }
+
+    private suspend fun cached(key: String): Cached = withContext(Dispatchers.IO) {
+        val row = db.lookup(key) ?: return@withContext Cached.Absent
+        val age = System.currentTimeMillis() - row.fetchedAt
+        // A miss is remembered for a week only: MusicBrainz gains recordings, and a title that was
+        // unknown when it was played may well be there next month.
+        val fresh = if (row.artist.isBlank()) age < MISS_TTL_MS else age < HIT_TTL_MS
+        when {
+            !fresh -> Cached.Absent
+            row.artist.isBlank() -> Cached.Miss
+            else -> Cached.Hit(ScrobbleIdentity(row.artist, row.title, IdentitySource.MUSICBRAINZ))
+        }
+    }
+
+    private suspend fun remember(key: String, found: ScrobbleIdentity?) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        db.putLookup(
+            LookupEntity(
+                key = key,
+                artist = found?.artist.orEmpty(),
+                title = found?.title.orEmpty(),
+                score = 0,
+                fetchedAt = now,
+            )
+        )
+        db.pruneLookups(now - HIT_TTL_MS)
+    }
+
+    private fun keyFor(isrc: String?, artist: String, title: String): String =
+        if (isrc != null) "isrc:$isrc"
+        else "q:${ScrobbleRules.fold(artist)}|${ScrobbleRules.fold(title)}"
+
+    private fun log(track: Track, identity: ScrobbleIdentity) {
+        if (!BuildConfig.DEBUG) return
+        android.util.Log.d(
+            "NorppaScrobble",
+            "${track.artist} — ${track.title}  ->  ${identity.artist} — ${identity.title} " +
+                "[${identity.source}]",
+        )
+    }
+
+    private sealed interface Cached {
+        data class Hit(val identity: ScrobbleIdentity) : Cached
+        data object Miss : Cached
+        data object Absent : Cached
+    }
+
+    private companion object {
+        const val MIN_SCORE = 90
+        const val HIT_TTL_MS = 90L * 24 * 60 * 60 * 1000
+        const val MISS_TTL_MS = 7L * 24 * 60 * 60 * 1000
+    }
+}

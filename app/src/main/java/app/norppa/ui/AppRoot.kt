@@ -70,6 +70,7 @@ import app.norppa.ui.screens.PlayerScreen
 import app.norppa.ui.screens.PlaylistScreen
 import app.norppa.ui.screens.PlaylistsScreen
 import app.norppa.ui.screens.SearchScreen
+import app.norppa.ui.screens.ScrobblingScreen
 import app.norppa.ui.screens.SettingsScreen
 import app.norppa.ui.theme.Dimens
 
@@ -194,7 +195,13 @@ fun AppRoot(
                 composable("liked") { LikedTracksScreen(onBack = { nav.popBackStack() }) }
                 composable("playlists") { PlaylistsScreen(onBack = { nav.popBackStack() }) }
                 composable("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
-                composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
+                composable("settings") {
+                    SettingsScreen(
+                        onBack = { nav.popBackStack() },
+                        onScrobbling = { nav.navigate("scrobbling") },
+                    )
+                }
+                composable("scrobbling") { ScrobblingScreen(onBack = { nav.popBackStack() }) }
                 composable("playlist/{playlistKey}") { PlaylistScreen(onBack = { nav.popBackStack() }) }
                 composable("artist/{artistId}") { ArtistScreen(onBack = { nav.popBackStack() }) }
             }

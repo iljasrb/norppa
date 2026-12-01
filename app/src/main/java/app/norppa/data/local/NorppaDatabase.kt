@@ -25,6 +25,19 @@ data class TrackEntity(
     val playedAt: Long = 0L,
 )
 
+/**
+ * A MusicBrainz answer for one messy upload, or a remembered miss ([artist] empty). Keyed by ISRC when
+ * the track has one and by folded artist+title otherwise, so a track is looked up once in its life.
+ */
+@Entity(tableName = "scrobble_lookup")
+data class LookupEntity(
+    @PrimaryKey val key: String,
+    val artist: String,
+    val title: String,
+    val score: Int,
+    val fetchedAt: Long,
+)
+
 /** Just the like timestamp of a cached track, for keeping order stable across syncs. */
 data class LikedStamp(val id: Long, val likedAt: Long)
 
@@ -58,11 +71,24 @@ interface NorppaDb {
     @Query("SELECT * FROM track_cache WHERE id = :id")
     suspend fun track(id: Long): TrackEntity?
 
+    /** The liked set, which is what the smart scrobble rules learn from. */
+    @Query("SELECT json FROM track_cache WHERE liked = 1")
+    suspend fun likedJson(): List<String>
+
+    @Query("SELECT * FROM scrobble_lookup WHERE key = :key")
+    suspend fun lookup(key: String): LookupEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putLookup(row: LookupEntity)
+
+    @Query("DELETE FROM scrobble_lookup WHERE fetchedAt < :before")
+    suspend fun pruneLookups(before: Long)
+
 }
 
 @Database(
-    entities = [TrackEntity::class],
-    version = 4,
+    entities = [TrackEntity::class, LookupEntity::class],
+    version = 5,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -91,6 +117,21 @@ abstract class NorppaDatabase : RoomDatabase() {
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("DROP TABLE IF EXISTS `stream_cache`")
+            }
+        }
+
+        /**
+         * Adds the smart-scrobble lookup cache. Nothing else changes: likes and play history are what
+         * the rules learn from and they stay where they are.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `scrobble_lookup` (" +
+                        "`key` TEXT NOT NULL, `artist` TEXT NOT NULL, `title` TEXT NOT NULL, " +
+                        "`score` INTEGER NOT NULL, `fetchedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`key`))"
+                )
             }
         }
 
