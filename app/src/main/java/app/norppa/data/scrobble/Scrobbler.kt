@@ -27,6 +27,7 @@ class Scrobbler @Inject constructor(
     private val accounts: ScrobbleAccountStore,
     private val audioscrobbler: AudioscrobblerClient,
     private val listenBrainz: ListenBrainzClient,
+    private val smartScrobble: TrackNormalizer,
     private val settings: SettingsStore,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
@@ -117,8 +118,9 @@ class Scrobbler @Inject constructor(
         scrobbleThresholdMs(durationMs, settings.scrobblePercent.value, settings.scrobbleCapMinutes.value)
 
     private fun sendNowPlaying(track: Track) {
-        val audio = payloadFor(track, startedAt = 0) ?: return
         scope.launch(Dispatchers.IO) {
+            // No lookup for now-playing: it should appear the moment the track does.
+            val audio = payloadFor(track, startedAt = 0, allowNetwork = false) ?: return@launch
             enabledAccounts().forEach { service ->
                 // Now-playing is worth one try: a late "playing now" is noise, not history.
                 dispatch(service, audio, nowPlaying = true)
@@ -127,8 +129,8 @@ class Scrobbler @Inject constructor(
     }
 
     private fun send(track: Track, startedAt: Long) {
-        val audio = payloadFor(track, startedAt) ?: return
         scope.launch(Dispatchers.IO) {
+            val audio = payloadFor(track, startedAt, allowNetwork = true) ?: return@launch
             enabledAccounts().forEach { service ->
                 if (dispatch(service, audio, nowPlaying = false) == Outcome.TRANSIENT) {
                     enqueue(service, audio)
@@ -141,12 +143,25 @@ class Scrobbler @Inject constructor(
         .filter { it.enabled && it.connected }
         .map { it.service }
 
-    private fun payloadFor(track: Track, startedAt: Long): ScrobbleTrack? {
-        val artist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
-        if (artist.isBlank() || track.title.isBlank()) return null
+    private suspend fun payloadFor(
+        track: Track,
+        startedAt: Long,
+        allowNetwork: Boolean,
+    ): ScrobbleTrack? {
+        val uploadedArtist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
+        // The experimental switch: off means the upload metadata goes out exactly as before.
+        val identity = if (settings.smartScrobble.value) {
+            // The network is its own switch: rules-only unless the user let MusicBrainz be asked.
+            smartScrobble.normalize(track, allowNetwork && settings.musicBrainzLookup.value)
+        } else {
+            null
+        }
+        val artist = (identity?.artist ?: uploadedArtist).trim()
+        val title = (identity?.title ?: track.title).trim()
+        if (artist.isBlank() || title.isBlank()) return null
         return ScrobbleTrack(
             artist = artist,
-            title = track.title,
+            title = title,
             album = track.publisher_metadata?.album_title?.takeIf { it.isNotBlank() },
             durationSeconds = durationOf(track).coerceAtLeast(0L) / 1000,
             isrc = track.isrc ?: track.publisher_metadata?.isrc,

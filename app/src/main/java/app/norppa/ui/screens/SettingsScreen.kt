@@ -47,6 +47,7 @@ import app.norppa.R
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
+    onScrobbling: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val stationMode by viewModel.stationMode.collectAsStateWithLifecycle()
@@ -86,29 +87,26 @@ fun SettingsScreen(
         )
 
         SettingSwitch(
-            title = "Continue with similar tracks",
-            description = "When you tap a track, similar tracks play after it. Off: the rest of the " +
-                "list you tapped in plays instead.",
+            title = "Start a station from a single track",
+            description = "Play similar tracks after a search result or a single track.",
             checked = stationMode,
             onCheckedChange = viewModel::setStationMode,
         )
         SettingSwitch(
-            title = "Recent history from this phone",
-            description = "Show what you played on this phone. Off: use the history from your " +
-                "SoundCloud account.",
-            checked = deviceRecents,
-            onCheckedChange = viewModel::setDeviceRecents,
-        )
-        SettingSwitch(
-            title = "Keep playing when a list ends",
-            description = "When a playlist, a mix or your liked tracks end, keep going with similar " +
-                "tracks. Off: playback stops.",
+            title = "Start a station after the playlist ends",
+            description = "When the playlist reaches the end, populate the queue with recommended tracks.",
             checked = continueAfterQueue,
             onCheckedChange = viewModel::setContinueAfterQueue,
         )
+        SettingSwitch(
+            title = "Local history for “Recently Played”",
+            description = "Disable to use server-sided history.",
+            checked = deviceRecents,
+            onCheckedChange = viewModel::setDeviceRecents,
+        )
 
         Spacer(Modifier.height(8.dp))
-        ScrobbleSection(viewModel)
+        ScrobbleSection(viewModel, onOpenScrobbling = onScrobbling)
 
         // Debug builds only: what is left of the request budget is a development aid, and a
         // release should not advertise it. BuildConfig.DEBUG is a constant there, so R8 drops this
@@ -272,27 +270,35 @@ private fun resetClock(epochSeconds: Long): String = runCatching {
 @Composable
 internal fun SettingSwitch(
     title: String,
-    description: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    description: String? = null,
+    enabled: Boolean = true,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = Dimens.screenPadding, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
-                description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp),
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            description?.let { hint ->
+                Text(
+                    hint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
         }
         Spacer(Modifier.width(16.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
