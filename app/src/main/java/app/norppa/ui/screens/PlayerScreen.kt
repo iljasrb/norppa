@@ -839,6 +839,7 @@ private fun StreamDetailsSheet(
             }
             Text(
                 when {
+                    !preview.connected -> "No service connected — this is the reading that would be sent."
                     !preview.smart -> "Sent as uploaded — smart scrobbling is off."
                     preview.pending -> "Several credits — MusicBrainz names this when it is scrobbled."
                     preview.rewritten -> "Artist and title rewritten by smart scrobbling."
