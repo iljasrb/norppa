@@ -2,6 +2,7 @@ package app.norppa.data.local
 
 import androidx.room.Dao
 import androidx.room.Database
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -59,6 +60,25 @@ data class SampleEntity(
     val seenAt: Long,
 )
 
+/**
+ * One play, as it happened — a listening history rather than the `track_cache` row's last-played
+ * stamp, so the same track can appear at every time it was heard.
+ */
+@Entity(tableName = "play_history")
+data class HistoryEntity(
+    @PrimaryKey(autoGenerate = true) val rowId: Long = 0L,
+    val trackId: Long,
+    val playedAt: Long,
+)
+
+/** A page of the history: when a cached track was played, newest first. */
+data class HistoryEntry(
+    val rowId: Long,
+    val playedAt: Long,
+    /** Prefixed, because the cached track carries a `playedAt` of its own. */
+    @Embedded(prefix = "t_") val track: TrackEntity,
+)
+
 /** Just the like timestamp of a cached track, for keeping order stable across syncs. */
 data class LikedStamp(val id: Long, val likedAt: Long)
 
@@ -88,6 +108,34 @@ interface NorppaDb {
 
     @Query("UPDATE track_cache SET playedAt = :at WHERE id = :id")
     suspend fun markPlayed(id: Long, at: Long)
+
+    @Insert
+    suspend fun insertPlay(row: HistoryEntity)
+
+    @Query(
+        "SELECT h.rowId AS rowId, h.playedAt AS playedAt, t.id AS t_id, t.title AS t_title, " +
+            "t.artist AS t_artist, t.artworkUrl AS t_artworkUrl, t.duration AS t_duration, " +
+            "t.json AS t_json, t.liked AS t_liked, t.likedAt AS t_likedAt, " +
+            "t.playedAt AS t_playedAt FROM play_history h " +
+            "JOIN track_cache t ON t.id = h.trackId ORDER BY h.playedAt DESC LIMIT :limit OFFSET :offset"
+    )
+    suspend fun history(limit: Int, offset: Int): List<HistoryEntry>
+
+    @Query("SELECT COUNT(*) FROM play_history")
+    fun historyCount(): Flow<Int>
+
+    @Query(
+        "SELECT t.artworkUrl FROM play_history h JOIN track_cache t ON t.id = h.trackId " +
+            "ORDER BY h.playedAt DESC LIMIT 4"
+    )
+    fun historyCovers(): Flow<List<String?>>
+
+    /** Keeps the history bounded — everything older than the newest [keep] plays goes. */
+    @Query(
+        "DELETE FROM play_history WHERE rowId IN " +
+            "(SELECT rowId FROM play_history ORDER BY playedAt DESC LIMIT -1 OFFSET :keep)"
+    )
+    suspend fun pruneHistory(keep: Int)
 
     @Query("SELECT * FROM track_cache WHERE id = :id")
     suspend fun track(id: Long): TrackEntity?
@@ -128,8 +176,8 @@ interface NorppaDb {
 }
 
 @Database(
-    entities = [TrackEntity::class, LookupEntity::class, SampleEntity::class],
-    version = 6,
+    entities = [TrackEntity::class, LookupEntity::class, SampleEntity::class, HistoryEntity::class],
+    version = 7,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -201,6 +249,25 @@ abstract class NorppaDatabase : RoomDatabase() {
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("DROP TABLE IF EXISTS `playlist_cache`")
+            }
+        }
+
+        /**
+         * Adds the listening history. The old `track_cache.playedAt` column only ever held the last
+         * play of a track, so each of those stamps becomes one history row — the moments the app
+         * already knew about — and every play from here on adds its own.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `play_history` (" +
+                        "`rowId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`trackId` INTEGER NOT NULL, `playedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT INTO play_history (trackId, playedAt) " +
+                        "SELECT id, playedAt FROM track_cache WHERE playedAt > 0"
+                )
             }
         }
     }

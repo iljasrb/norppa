@@ -62,6 +62,7 @@ import app.norppa.ui.components.Artwork
 import app.norppa.ui.screens.ArtistScreen
 import app.norppa.ui.screens.DownloadsScreen
 import app.norppa.ui.screens.FeedScreen
+import app.norppa.ui.screens.HistoryScreen
 import app.norppa.ui.screens.HomeScreen
 import app.norppa.ui.screens.LibraryScreen
 import app.norppa.ui.screens.LikedTracksScreen
@@ -87,6 +88,7 @@ class AppActions(
     val openPlaylist: (String) -> Unit,
     val openArtist: (Long) -> Unit,
     val openLiked: () -> Unit,
+    val openHistory: () -> Unit,
     val openPlaylists: () -> Unit,
     val openDownloads: () -> Unit,
     val openSettings: () -> Unit,
@@ -134,6 +136,7 @@ fun AppRoot(
             openPlaylist = { key -> nav.navigate("playlist/$key") },
             openArtist = { id -> nav.navigate("artist/$id") },
             openLiked = { nav.navigate("liked") },
+            openHistory = { nav.navigate("history") },
             openPlaylists = { nav.navigate("playlists") },
             openDownloads = { nav.navigate("downloads") },
             openSettings = { nav.navigate("settings") },
@@ -193,6 +196,7 @@ fun AppRoot(
                 composable("search") { SearchScreen() }
                 composable("library") { LibraryScreen() }
                 composable("liked") { LikedTracksScreen(onBack = { nav.popBackStack() }) }
+                composable("history") { HistoryScreen(onBack = { nav.popBackStack() }) }
                 composable("playlists") { PlaylistsScreen(onBack = { nav.popBackStack() }) }
                 composable("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
                 composable("settings") {

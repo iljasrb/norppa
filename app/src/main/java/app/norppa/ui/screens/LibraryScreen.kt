@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -126,6 +127,19 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                 covers = state.likedCovers,
                 icon = Icons.Filled.Favorite,
                 onClick = { if (state.signedIn) actions.openLiked() else actions.openLogin() },
+            )
+        }
+
+        item {
+            CollectionCard(
+                title = "History",
+                subtitle = when (state.historyCount) {
+                    0 -> "Tracks you play show up here"
+                    else -> "${countLabel(state.historyCount, "play")} · this device"
+                },
+                covers = state.historyCovers,
+                icon = Icons.Filled.History,
+                onClick = actions.openHistory,
             )
         }
 
