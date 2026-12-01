@@ -176,8 +176,7 @@ class Scrobbler @Inject constructor(
         val uploadedArtist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
         // The experimental switch: off means the upload metadata goes out exactly as before.
         val identity = if (settings.smartScrobble.value) {
-            // The network is its own switch: rules-only unless the user let MusicBrainz be asked.
-            smartScrobble.normalize(track, allowNetwork && settings.musicBrainzLookup.value)
+            smartScrobble.normalize(track, allowNetwork)
         } else {
             null
         }
