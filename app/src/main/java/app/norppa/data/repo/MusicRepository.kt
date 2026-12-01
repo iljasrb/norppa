@@ -1,6 +1,7 @@
 package app.norppa.data.repo
 
 import app.norppa.data.local.NorppaDb
+import app.norppa.data.local.SampleEntity
 import app.norppa.data.local.TrackEntity
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Selection
@@ -8,6 +9,8 @@ import app.norppa.data.model.Track
 import app.norppa.data.model.User
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.SessionStore
+import app.norppa.data.scrobble.ScrobbleRules
+import app.norppa.data.scrobble.TrackNormalizer
 import app.norppa.di.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -56,6 +59,7 @@ class MusicRepository @Inject constructor(
     private val json: Json,
     private val db: NorppaDb,
     private val session: SessionStore,
+    private val normalizer: TrackNormalizer,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -453,6 +457,25 @@ class MusicRepository @Inject constructor(
         rows.forEach { row ->
             db.updateTrackMeta(row.id, row.title, row.artist, row.artworkUrl, row.duration, row.json)
         }
+        // Everything cached here — a mix, a station's next tracks, the feed, a like — is also evidence
+        // of how its uploader names things, which is what smart scrobbling learns from. Stored without
+        // the JSON: this corpus is thousands of rows, the play cache is hundreds.
+        db.putSamples(
+            tracks.filter { it.id != 0L }.map { track ->
+                val sample = ScrobbleRules.CorpusSample.of(track)
+                SampleEntity(
+                    id = track.id,
+                    title = sample.title,
+                    uploader = sample.uploader,
+                    artist = sample.artist,
+                    album = sample.album,
+                    genre = sample.genre,
+                    seenAt = System.currentTimeMillis(),
+                )
+            },
+        )
+        db.pruneSamples(SAMPLE_KEEP)
+        normalizer.observe(tracks.size)
     }
 
     suspend fun markPlayed(track: Track) = withContext(Dispatchers.IO) {
@@ -466,6 +489,9 @@ class MusicRepository @Inject constructor(
     private companion object {
         /** Where the web player sends its Widevine challenges; the ticket goes on the query string. */
         const val LICENSE_HOST = "https://license.media-streaming.soundcloud.cloud"
+
+        /** How many seen tracks the learning corpus keeps. A few months of browsing, ~100 bytes each. */
+        const val SAMPLE_KEEP = 4000
 
         /** Long enough for the prefetch window, short enough that no play reuses a stale signature. */
         const val STREAM_TTL_MS = 60_000L

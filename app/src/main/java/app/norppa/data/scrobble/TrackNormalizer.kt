@@ -28,11 +28,24 @@ class TrackNormalizer @Inject constructor(
 ) {
 
     @Volatile private var learned: ScrobbleModel? = null
+    @Volatile private var samplesSinceBuild = 0
     private val building = Mutex()
 
     /** The likes changed, so the next scrobble learns from them again. */
     fun invalidate() {
         learned = null
+        samplesSinceBuild = 0
+    }
+
+    /**
+     * [count] more tracks were seen — a mix opened, a station extended, the feed refreshed — so the
+     * corpus grew. Rebuilding is a walk over thousands of rows, so it waits until enough has piled up
+     * to be worth it: the model is only ever needed at the next scrobble anyway.
+     */
+    fun observe(count: Int) {
+        if (learned == null) return
+        samplesSinceBuild += count
+        if (samplesSinceBuild >= REBUILD_AFTER) invalidate()
     }
 
     suspend fun normalize(track: Track, allowNetwork: Boolean): ScrobbleIdentity {
@@ -95,10 +108,15 @@ class TrackNormalizer @Inject constructor(
     }
 
     private suspend fun buildModel(): ScrobbleModel = withContext(Dispatchers.IO) {
-        val tracks = db.likedJson().mapNotNull { row ->
+        val likes = db.likedJson().mapNotNull { row ->
             runCatching { json.decodeFromString(Track.serializer(), row) }.getOrNull()
         }
-        ScrobbleRules.modelFrom(tracks)
+        // Mixes, stations and the feed: the same uploaders and the same naming habits as the likes,
+        // an order of magnitude more of them, and most of them carry a publisher credit.
+        val corpus = db.learnSamples(CORPUS_SAMPLES).map { row ->
+            ScrobbleRules.CorpusSample(row.title, row.uploader, row.artist, row.album, row.genre)
+        }
+        ScrobbleRules.modelFrom(likes, corpus)
     }
 
     private suspend fun cached(key: String): Cached = withContext(Dispatchers.IO) {
@@ -151,5 +169,11 @@ class TrackNormalizer @Inject constructor(
         const val MIN_SCORE = 90
         const val HIT_TTL_MS = 90L * 24 * 60 * 60 * 1000
         const val MISS_TTL_MS = 7L * 24 * 60 * 60 * 1000
+
+        /** How much of the seen corpus the model learns from: thousands of rows are still a hot build. */
+        const val CORPUS_SAMPLES = 4000
+
+        /** New samples worth a rebuild of the model. */
+        const val REBUILD_AFTER = 64
     }
 }

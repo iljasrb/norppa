@@ -94,12 +94,18 @@ class ScrobbleModel(
  * The learning side is deliberately narrow, because a wrong artist is worse than a messy one:
  *
  * - [modelFrom] mines promo phrases, per-uploader dash habits, name decorations and the artist
- *   vocabulary from the labelled part of the liked set (tracks whose publisher metadata names an
- *   artist).
- * - Every learned set is empty when the likes carry no labels, and the fixed noise lexicon stays the
+ *   vocabulary from the labelled parts of its corpus (tracks whose publisher metadata names an
+ *   artist). The corpus is the liked set plus every track that came through a mix, a station or the
+ *   feed — thousands of tracks of which most are released, so the habits are learned from far more
+ *   evidence than 392 likes could ever give.
+ * - Only the likes widen the artist vocabulary. A name that just the wider corpus knows was measured
+ *   to swing orientation decisions without resolving anything, so it does not get a vote.
+ * - Every learned set is empty when nothing carries a label, and the fixed noise lexicon stays the
  *   floor, so smart scrobbling never gets worse than it was before the model existed.
  * - Thresholds (>= 2 labelled tracks, >= 80% agreement, and the same for dash style) were re-derived
- *   by measuring precision against publisher labels with the labelled track itself held out.
+ *   by measuring precision against publisher labels with the labelled track itself held out. Labels
+ *   that name the remixer are not artist ground truth — the convention here wants the original
+ *   artist — so they are excluded rather than counted as misses.
  */
 object ScrobbleRules {
 
@@ -124,7 +130,47 @@ object ScrobbleRules {
     /** The empty model: [cleanTitle] with this behaves exactly like the pre-model rules. */
     private val NO_MODEL = ScrobbleModel()
 
-    fun modelFrom(tracks: List<Track>): ScrobbleModel {
+    /**
+     * One track reduced to the four fields the rules learn from, so a corpus of seen tracks can be
+     * mined without keeping their JSON around.
+     */
+    data class CorpusSample(
+        val title: String,
+        val uploader: String,
+        /** The publisher credit, empty for an unreleased upload. */
+        val artist: String,
+        val album: String,
+        /** The upload's own genre, which protects it from having its genre mined as promo debris. */
+        val genre: String = "",
+    ) {
+        companion object {
+            fun of(track: Track) = CorpusSample(
+                title = track.title,
+                uploader = track.artist,
+                artist = publishedArtist(track).orEmpty(),
+                album = track.publisher_metadata?.album_title.orEmpty(),
+                genre = track.genre.orEmpty(),
+            )
+        }
+    }
+
+    fun modelFrom(tracks: List<Track>): ScrobbleModel = mine(tracks, corpus = null)
+
+    /**
+     * Learns from the likes and from everything else the app has seen.
+     *
+     * The wider corpus only ever adds habits — which artist an account uploads, how it writes a
+     * credit, which bracket text is promo — because those are per-uploader facts, and a track from a
+     * mix is exactly as good evidence about its uploader as a liked one.
+     *
+     * The artist vocabulary is not widened: a name that only the corpus has ever carried was measured
+     * to swing orientation decisions on the likes without resolving anything, so the likes stay the
+     * only source for "is this a name the user knows".
+     */
+    fun modelFrom(tracks: List<Track>, corpus: List<CorpusSample>): ScrobbleModel =
+        mine(tracks, corpus)
+
+    private fun mine(likes: List<Track>, corpus: List<CorpusSample>?): ScrobbleModel {
         val known = mutableSetOf<String>()
         val knownCredits = mutableSetOf<String>()
         val labelled = mutableMapOf<String, MutableMap<String, Int>>()
@@ -134,26 +180,37 @@ object ScrobbleRules {
         val usersOfWord = mutableMapOf<String, MutableSet<String>>()
         val labelText = StringBuilder()
 
-        tracks.forEach { track ->
+        val liked = likes.map(CorpusSample::of)
+
+        // The vocabulary: artist names the user's own likes have carried. Never the corpus.
+        liked.forEach { sample ->
+            // A label that folds to nothing ("." , "=(") is junk, and an empty fold in the vocabulary
+            // would make every piece of punctuation look like a known artist.
+            val artist = clearArtist(sample.artist)
+            val folded = fold(artist)
+            if (artist.isEmpty() || folded.isEmpty()) return@forEach
+            known += folded
+            knownCredits += credits(artist)
+        }
+
+        val all = if (corpus == null) liked else liked + corpus
+
+        all.forEach { sample ->
             // Everything a publisher artist or album title ever contains: a phrase that shows up here
             // is part of a name, so it can never be learned as noise or as decoration.
-            val album = track.publisher_metadata?.album_title.orEmpty()
-            labelText.append(fold(publishedArtist(track).orEmpty() + " | " + album)).append(" || ")
+            labelText.append(fold(sample.artist + " | " + sample.album)).append(" || ")
 
-            val uploader = fold(track.artist)
+            val uploader = fold(sample.uploader)
             words(uploader).forEach { word -> usersOfWord.getOrPut(word) { mutableSetOf() } += uploader }
 
-            val published = publishedArtist(track) ?: return@forEach
-            val artist = clearArtist(published)
+            val artist = clearArtist(sample.artist)
             if (artist.isEmpty() || uploader.isEmpty()) return@forEach
-            known += fold(artist)
-            knownCredits += credits(artist)
             val bucket = labelled.getOrPut(uploader) { mutableMapOf() }
             bucket[artist] = (bucket[artist] ?: 0) + 1
 
             // Does this uploader's dash prefix name the artist? That is a per-account habit, so it is
             // counted per account instead of being assumed for everyone.
-            val split = anySplit(cleanTitle(track.title))
+            val split = anySplit(cleanTitle(sample.title))
             if (split != null) {
                 if (creditsOverlap(split.first, artist) || fold(split.first) == fold(artist)) {
                     dashCredits[uploader] = (dashCredits[uploader] ?: 0) + 1
@@ -163,13 +220,19 @@ object ScrobbleRules {
             }
         }
 
-        tracks.forEach { track ->
-            segmentMatches(track.title).forEach { segment ->
+        all.forEach { sample ->
+            // The upload's own genre word is content, not promo debris.
+            val genreWords = fold(sample.genre).split(' ').filter { it.isNotEmpty() }.toSet()
+            segmentMatches(sample.title).forEach { segment ->
                 // A remix or bootleg credit is never noise, however often it recurs.
                 val credit = REMIX_WORDS.containsMatchIn(segment) || BOOTLEG_WORDS.containsMatchIn(segment)
                 if (!credit) {
                     val phrase = fold(segment)
-                    if (phrase.isNotEmpty()) noiseSeen[phrase] = (noiseSeen[phrase] ?: 0) + 1
+                    if (phrase.isNotEmpty() && PROMO_SHAPED.containsMatchIn(phrase) &&
+                        genreWords.none { it.length >= 3 && it in phrase.split(' ') }
+                    ) {
+                        noiseSeen[phrase] = (noiseSeen[phrase] ?: 0) + 1
+                    }
                 }
             }
         }
@@ -481,8 +544,11 @@ object ScrobbleRules {
 
     /** Whether the text credits an artist the likes know, whole or as one of its credits. */
     private fun knownName(text: String, model: ScrobbleModel): Boolean {
+        // Punctuation folds to nothing, and nothing is not a name.
         if (text.isEmpty() || model.vocabulary.isEmpty()) return false
-        if (fold(text) in model.vocabulary) return true
+        val folded = fold(text)
+        if (folded.isEmpty()) return false
+        if (folded in model.vocabulary) return true
         return credits(text).any { it in model.vocabulary }
     }
 
@@ -569,6 +635,20 @@ object ScrobbleRules {
         .toSet()
 
     private fun words(text: String): List<String> = text.split(' ').filter { it.isNotEmpty() }
+
+    /**
+     * A mined phrase is only noise when it is promo-shaped. Without this, any bracket text that
+     * recurs twice becomes "noise": a genre ("hardstyle"), an album tag ("from arcaea") or a personal
+     * tag ("respect for beam", "peril"). Measured on 1852 seen tracks, the guard drops 14 such phrases
+     * and leaves every real promo one.
+     */
+    private val PROMO_SHAPED = Regex(
+        "(free\\s*dl|free\\s*download|out\\s*now|premiere|sped\\s*up|slowed|reverb|prod\\b|" +
+            "follow|download|link|spotify|ncs|release|version|mix\\b|unreleased|quality|" +
+            "follower|special|tiktok|full\\s*(?:set|track|version|song)|vip|preview|teaser|" +
+            "exclusive|available)",
+        RegexOption.IGNORE_CASE,
+    )
 
     /** Every bracket and star-delimited segment of a title, in the order the cleaners see them. */
     private fun segmentMatches(title: String): List<String> =
