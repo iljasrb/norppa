@@ -1,0 +1,260 @@
+package app.norppa.data.scrobble
+
+import app.norppa.data.SettingsStore
+import app.norppa.data.model.Track
+import app.norppa.di.ApplicationScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Turns playback into scrobbles.
+ *
+ * The accounting is deliberately dumb: [sample] is called on the playback ticker, and only the part of
+ * a position step that looks like a tick is counted as listening. A pause stops the samples, a seek
+ * shows up as a step that is too big (or negative) to count, and neither can inflate a play.
+ *
+ * A scrobble is submitted once, when [settings]'s threshold has been reached — by default half the
+ * track, at most four minutes, which is Last.fm's rule. Tracks under thirty seconds never count.
+ * Everything here is memory-only: a scrobble that cannot be sent survives retries for the life of the
+ * process, which is what a session queue is.
+ */
+@Singleton
+class Scrobbler @Inject constructor(
+    private val accounts: ScrobbleAccountStore,
+    private val audioscrobbler: AudioscrobblerClient,
+    private val listenBrainz: ListenBrainzClient,
+    private val settings: SettingsStore,
+    @ApplicationScope private val scope: CoroutineScope,
+) {
+
+    // Touched from the main thread only: PlaybackConnection's listener and ticker.
+    private var current: Track? = null
+    private var playedMs = 0L
+    private var lastPositionMs = 0L
+    private var startedAt = 0L
+    private var submitted = false
+    private var nowPlayingSent = false
+
+    private class Pending(
+        val service: ScrobbleService,
+        val track: ScrobbleTrack,
+        var attempts: Int = 0,
+    )
+
+    private val pending = mutableListOf<Pending>()
+    private var draining = false
+
+    /** Called when the player moves to another track, and with null when nothing is playing. */
+    fun onTrackChanged(track: Track?) {
+        if (current?.id == track?.id && current != null) return
+        startNewPlay(track)
+    }
+
+    private fun startNewPlay(track: Track?) {
+        if (current != null) finishCurrent()
+        current = track
+        playedMs = 0L
+        lastPositionMs = 0L
+        startedAt = 0L
+        submitted = false
+        nowPlayingSent = false
+    }
+
+    /**
+     * One tick of playback. [positionMs] and [durationMs] are the player's; [track] is what the queue
+     * says is playing, which is what the metadata comes from.
+     */
+    fun sample(track: Track?, isPlaying: Boolean, positionMs: Long, durationMs: Long) {
+        if (track == null) {
+            onTrackChanged(null)
+            return
+        }
+        if (current?.id != track.id) {
+            startNewPlay(track)
+        } else if (positionMs + TICK_MS < lastPositionMs) {
+            // Repeated on purpose, or dragged back to the start: that is a new play of the same track,
+            // not a seek inside the old one.
+            startNewPlay(track)
+        }
+        if (!isPlaying) {
+            lastPositionMs = positionMs
+            return
+        }
+        if (startedAt == 0L) startedAt = System.currentTimeMillis() / 1000
+        val delta = positionMs - lastPositionMs
+        lastPositionMs = positionMs
+        if (delta in 1..TICK_MS) playedMs += delta
+        if (settings.sendNowPlaying.value && !nowPlayingSent) {
+            nowPlayingSent = true
+            sendNowPlaying(track)
+        }
+        val duration = durationOf(track).takeIf { it > 0 } ?: durationMs
+        if (!submitted && duration >= MIN_TRACK_MS && playedMs >= thresholdMs(duration)) {
+            submitted = true
+            send(track, startedAt)
+        }
+    }
+
+    private fun finishCurrent() {
+        val track = current ?: return
+        if (submitted || startedAt == 0L) return
+        val duration = durationOf(track)
+        if (duration >= MIN_TRACK_MS && playedMs >= thresholdMs(duration)) {
+            submitted = true
+            send(track, startedAt)
+        }
+    }
+
+    private fun durationOf(track: Track): Long =
+        (track.full_duration ?: track.duration).takeIf { it > 0 } ?: track.duration
+
+    /** Half the track by default, never more than the configured cap. */
+    private fun thresholdMs(durationMs: Long): Long =
+        scrobbleThresholdMs(durationMs, settings.scrobblePercent.value, settings.scrobbleCapMinutes.value)
+
+    private fun sendNowPlaying(track: Track) {
+        val audio = payloadFor(track, startedAt = 0) ?: return
+        scope.launch(Dispatchers.IO) {
+            enabledAccounts().forEach { service ->
+                // Now-playing is worth one try: a late "playing now" is noise, not history.
+                dispatch(service, audio, nowPlaying = true)
+            }
+        }
+    }
+
+    private fun send(track: Track, startedAt: Long) {
+        val audio = payloadFor(track, startedAt) ?: return
+        scope.launch(Dispatchers.IO) {
+            enabledAccounts().forEach { service ->
+                if (dispatch(service, audio, nowPlaying = false) == Outcome.TRANSIENT) {
+                    enqueue(service, audio)
+                }
+            }
+        }
+    }
+
+    private fun enabledAccounts(): List<ScrobbleService> = accounts.accounts.value
+        .filter { it.enabled && it.connected }
+        .map { it.service }
+
+    private fun payloadFor(track: Track, startedAt: Long): ScrobbleTrack? {
+        val artist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
+        if (artist.isBlank() || track.title.isBlank()) return null
+        return ScrobbleTrack(
+            artist = artist,
+            title = track.title,
+            album = track.publisher_metadata?.album_title?.takeIf { it.isNotBlank() },
+            durationSeconds = durationOf(track).coerceAtLeast(0L) / 1000,
+            isrc = track.isrc ?: track.publisher_metadata?.isrc,
+            startedAt = startedAt.takeIf { it > 0 } ?: System.currentTimeMillis() / 1000,
+        )
+    }
+
+    private enum class Outcome { OK, AUTH, TRANSIENT }
+
+    private suspend fun dispatch(
+        service: ScrobbleService,
+        audio: ScrobbleTrack,
+        nowPlaying: Boolean,
+    ): Outcome {
+        val result: Result<Unit> = if (service.isAudioscrobbler) {
+            val key = accounts.apiKey(service)
+            val secret = accounts.secret(service)
+            val session = accounts.sessionKey(service)
+            if (key.isNullOrBlank() || secret.isNullOrBlank() || session.isNullOrBlank()) {
+                return Outcome.AUTH
+            }
+            if (nowPlaying) audioscrobbler.nowPlaying(service, key, secret, session, audio)
+            else audioscrobbler.scrobble(service, key, secret, session, audio)
+        } else {
+            val token = accounts.token(service)
+            if (token.isNullOrBlank()) return Outcome.AUTH
+            if (nowPlaying) listenBrainz.nowPlaying(token, audio) else listenBrainz.submit(token, audio)
+        }
+        val error = result.exceptionOrNull() ?: return Outcome.OK
+        val refusal = error as? ScrobbleException
+        val rejected = refusal?.httpStatus == 401 ||
+            refusal?.httpStatus == 403 ||
+            refusal?.apiError?.let { it in AUTH_ERROR_CODES } == true
+        // A refused session is worth saying out loud in settings; a now-playing that did not make it
+        // is not — it would leave an error on a service that is working.
+        if (rejected) {
+            accounts.setError(service, "Session refused — connect again")
+            return Outcome.AUTH
+        }
+        if (!nowPlaying) {
+            accounts.setError(service, error.message ?: "Could not reach ${service.label}")
+        }
+        return Outcome.TRANSIENT
+    }
+
+    // ---- the session queue ----
+
+    private fun enqueue(service: ScrobbleService, audio: ScrobbleTrack) {
+        val start = synchronized(pending) {
+            if (pending.size >= MAX_PENDING) pending.removeAt(0)
+            pending += Pending(service, audio)
+            if (draining) {
+                false
+            } else {
+                draining = true
+                true
+            }
+        }
+        if (start) scope.launch(Dispatchers.IO) { drain() }
+    }
+
+    /**
+     * Retries what the services refused, with a backoff that reaches five minutes. Entries are dropped
+     * after [MAX_ATTEMPTS] so a service that is down for the evening does not keep a play forever.
+     */
+    private suspend fun drain() {
+        var wait = RETRY_FIRST_MS
+        try {
+            while (true) {
+                delay(wait)
+                wait = (wait * 2).coerceAtMost(RETRY_MAX_MS)
+                val batch = synchronized(pending) { pending.toList() }
+                if (batch.isEmpty()) break
+                for (item in batch) {
+                    val outcome = dispatch(item.service, item.track, nowPlaying = false)
+                    synchronized(pending) {
+                        if (outcome == Outcome.TRANSIENT && ++item.attempts < MAX_ATTEMPTS) {
+                            // Stays queued for the next round.
+                        } else {
+                            pending.remove(item)
+                        }
+                    }
+                }
+                if (synchronized(pending) { pending.isEmpty() }) break
+            }
+        } finally {
+            // An entry that arrived as the last round finished would otherwise sit there for good.
+            val restart = synchronized(pending) {
+                draining = pending.isNotEmpty()
+                draining
+            }
+            if (restart) scope.launch(Dispatchers.IO) { drain() }
+        }
+    }
+
+    private companion object {
+        /** One position step this short is a tick of the player, not a jump. */
+        const val TICK_MS = 2_000L
+
+        /** Last.fm's floor: a play shorter than this is never a scrobble. */
+        const val MIN_TRACK_MS = 30_000L
+
+        const val MAX_PENDING = 50
+        const val MAX_ATTEMPTS = 6
+        const val RETRY_FIRST_MS = 30_000L
+        const val RETRY_MAX_MS = 5 * 60_000L
+
+        /** 4 authentication failed, 9 invalid session key, 26 suspended API key. */
+        val AUTH_ERROR_CODES = setOf(4, 9, 26)
+    }
+}

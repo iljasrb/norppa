@@ -107,6 +107,9 @@ fun SettingsScreen(
             onCheckedChange = viewModel::setContinueAfterQueue,
         )
 
+        Spacer(Modifier.height(8.dp))
+        ScrobbleSection(viewModel)
+
         // Debug builds only: what is left of the request budget is a development aid, and a
         // release should not advertise it. BuildConfig.DEBUG is a constant there, so R8 drops this
         // branch, the section and what it pulls in.
@@ -267,7 +270,7 @@ private fun resetClock(epochSeconds: Long): String = runCatching {
 }.getOrDefault("soon")
 
 @Composable
-private fun SettingSwitch(
+internal fun SettingSwitch(
     title: String,
     description: String,
     checked: Boolean,
