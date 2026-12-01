@@ -218,6 +218,13 @@ fun PlayerScreen(
                     playback.seekTo(target)
                 },
                 onLoadMore = commentsViewModel::loadMore,
+                onOpenProfile = { userId ->
+                    // The sheet belongs to the player and the player is an overlay: without closing
+                    // both, the profile opens underneath them and looks like nothing happened.
+                    showComments = false
+                    actions.openArtist(userId)
+                    onBack()
+                },
             )
         }
     }
@@ -954,6 +961,7 @@ private fun CommentsSheetContent(
     onLike: (Comment) -> Unit,
     onSeek: (Long) -> Unit,
     onLoadMore: () -> Unit,
+    onOpenProfile: (Long) -> Unit,
 ) {
     Column(
         Modifier
@@ -993,6 +1001,9 @@ private fun CommentsSheetContent(
                         onReply = { onReply(comment.user?.username) },
                         onDelete = { onDelete(comment) },
                         onLike = { onLike(comment) },
+                        onProfile = {
+                            comment.user?.id?.takeIf { it > 0L }?.let(onOpenProfile)
+                        },
                     )
                 }
                 if (state.hasMore) {
@@ -1032,13 +1043,20 @@ private fun CommentRow(
     onReply: () -> Unit,
     onDelete: () -> Unit,
     onLike: () -> Unit,
+    onProfile: () -> Unit,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
     ) {
-        Artwork(comment.user?.avatar_url, 32.dp, radius = 50.dp)
+        // The face is the way to their profile, the way it is everywhere else on the web.
+        Artwork(
+            comment.user?.avatar_url,
+            32.dp,
+            radius = 50.dp,
+            modifier = Modifier.clickable(enabled = (comment.user?.id ?: 0L) > 0L) { onProfile() },
+        )
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
