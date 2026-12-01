@@ -66,6 +66,26 @@ data class ScrobbleTrack(
     val startedAt: Long,
 )
 
+/**
+ * What the next scrobble of a track would say, worked out without sending it: the two names that
+ * matter, its album, and whether smart scrobbling is the thing that chose them. Shown in the
+ * player's info sheet so the fields a service receives are never a mystery.
+ */
+data class ScrobblePreview(
+    val artist: String,
+    val title: String,
+    val album: String?,
+    /** The experimental switch is on. Whatever [rewritten] says, the rules were asked. */
+    val smart: Boolean,
+    /** …and it changed artist or title, rather than agreeing with what SoundCloud states. */
+    val rewritten: Boolean,
+    /**
+     * The upload credits several acts at once, so the scrobble itself will ask MusicBrainz what the
+     * recording is filed under. The names above are the rules' answer until that comes back.
+     */
+    val pending: Boolean = false,
+)
+
 /** The pair `auth.getSession` hands back. */
 data class ScrobbleSession(val key: String, val username: String)
 
