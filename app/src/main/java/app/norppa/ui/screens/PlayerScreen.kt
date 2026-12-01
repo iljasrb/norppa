@@ -113,6 +113,7 @@ import app.norppa.ui.components.LikeButton
 import app.norppa.ui.components.LoadingBox
 import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.TrackRow
+import app.norppa.ui.components.formatAge
 import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.components.trackCountLabel
@@ -1027,6 +1028,16 @@ private fun CommentRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                // When it was written, where the web player puts it: right after who wrote it.
+                formatAge(comment.created_at)?.let { age ->
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        age,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
                 // A comment's timestamp is a seek target. The tint alone did not say that, so it
                 // gets a chip's body: something with an edge reads as pressable.
                 comment.timestamp?.takeIf { it > 0L }?.let { at ->

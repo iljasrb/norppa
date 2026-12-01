@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.nio.charset.StandardCharsets
+import java.time.Instant
 import javax.inject.Inject
 
 data class PlaylistUiState(
@@ -351,7 +352,8 @@ class CommentsViewModel @Inject constructor(
         val optimistic = Comment(
             id = tempId,
             body = body,
-            created_at = null,
+            // Stamped now so the row reads "now" while it is in flight, like any other comment.
+            created_at = Instant.now().toString(),
             timestamp = atMs?.takeIf { it > 0L },
             user = User(id = comments.myUserId ?: 0L, username = "you"),
         )
@@ -380,9 +382,16 @@ class CommentsViewModel @Inject constructor(
                         message = "SoundCloud refused that comment — try again in a moment",
                     )
                 } else {
+                    // api-v2 states the comment it accepted, date and all; if that one field is
+                    // missing, keep the local stamp rather than showing a comment with no time.
+                    val posted = if (created.created_at == null) {
+                        created.copy(created_at = optimistic.created_at)
+                    } else {
+                        created
+                    }
                     state.copy(
                         posting = false,
-                        comments = state.comments.map { if (it.id == tempId) created else it },
+                        comments = state.comments.map { if (it.id == tempId) posted else it },
                     )
                 }
             }
