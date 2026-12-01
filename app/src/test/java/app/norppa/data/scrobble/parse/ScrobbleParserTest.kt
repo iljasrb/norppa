@@ -1,0 +1,323 @@
+package app.norppa.data.scrobble.parse
+
+import app.norppa.data.scrobble.ScrobbleRules
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * The table the parser has to satisfy: every combination of edit and remix credit the SoundCloud
+ * corpus actually contains, with the exact strings that go to Last.fm.
+ *
+ * The conventions under test are the ones the product decided:
+ *  - the artist field joins several acts with " & " and nothing else;
+ *  - a version credit stays in the title, normalised to "(A & B Edit)";
+ *  - a cleared version (remix, edit, rework, VIP …) leaves the original act as the artist;
+ *  - an uncleared one (bootleg, mashup, flip) belongs to whoever made it;
+ *  - a chain of versions belongs to whoever made the last stage;
+ *  - featured acts move into the artist field.
+ */
+class ScrobbleParserTest {
+
+    private val model = ScrobbleRules.fromBundled(
+        File("src/main/assets/scrobble_model.json").readText(),
+    )
+    private val parser = TitleParser(model)
+
+    private fun parse(title: String, uploader: String = "", publisher: String? = null) =
+        parser.parse(TitleInput(title = title, uploader = uploader, publisherArtist = publisher))
+
+    private fun assertIdentity(
+        title: String,
+        uploader: String = "",
+        publisher: String? = null,
+        artist: String?,
+        song: String,
+    ) {
+        val result = parse(title, uploader, publisher)
+        assertEquals("artist of «$title»", artist, result.artist)
+        assertEquals("title of «$title»", song, result.title)
+    }
+
+    // ---- the case from algo.txt ----
+
+    @Test
+    fun `an edit credit keeps the original act and stays in the title`() {
+        assertIdentity(
+            title = "NUMBA 1 - Dr Donk & Invaderz [Czyser x SRG Edit] [Free dl]",
+            uploader = "Czyser",
+            publisher = "Dr Donk, Invaderz",
+            artist = "Dr Donk & Invaderz",
+            song = "NUMBA 1 (Czyser & SRG Edit)",
+        )
+    }
+
+    // ---- plain remixes ----
+
+    @Test
+    fun `a remix names the remixer in the title only`() {
+        assertIdentity("Noisia - Stigma (Mefjus Remix)", uploader = "Noisia", artist = "Noisia", song = "Stigma (Mefjus Remix)")
+    }
+
+    @Test
+    fun `every spelling of remix becomes one spelling`() {
+        for (spelling in listOf("Mefjus Remix", "Mefjus Rmx", "Mefjus RMX", "Mefjus rmx", "Remixed by Mefjus")) {
+            assertIdentity("Camo - Numbers ($spelling)", uploader = "Camo", artist = "Camo", song = "Numbers (Mefjus Remix)")
+        }
+    }
+
+    @Test
+    fun `the dash can read the other way round`() {
+        assertIdentity("Stigma (Mefjus Remix) - Noisia", uploader = "Noisia", artist = "Noisia", song = "Stigma (Mefjus Remix)")
+    }
+
+    @Test
+    fun `owner tags and promo debris are not part of anything`() {
+        assertIdentity(
+            "Nafe Smallz - Know me better (Louca's Groove Edit)  [FREE DL]",
+            uploader = "Louca's Groove",
+            artist = "Nafe Smallz",
+            song = "Know me better (Louca's Groove Edit)",
+        )
+    }
+
+    // ---- two makers, every separator ----
+
+    @Test
+    fun `several makers are joined with an ampersand`() {
+        for (credit in listOf(
+            "Czyser x SRG Edit",
+            "Czyser & SRG Edit",
+            "Czyser × SRG Edit",
+            "Czyser, SRG Edit",
+            "Czyser / SRG Edit",
+            "Czyser vs SRG Edit",
+            "Czyser b2b SRG Edit",
+        )) {
+            assertIdentity(
+                "NUMBA 1 - Dr Donk & Invaderz [$credit]",
+                uploader = "Czyser",
+                artist = "Dr Donk & Invaderz",
+                song = "NUMBA 1 (Czyser & SRG Edit)",
+            )
+        }
+    }
+
+    // ---- uncleared versions belong to their maker ----
+
+    @Test
+    fun `a bootleg belongs to whoever made it`() {
+        assertIdentity(
+            "Missy X - Feel Me (GoldenEggs Bootleg)",
+            uploader = "Golden Eggs",
+            artist = "GoldenEggs",
+            song = "Feel Me (GoldenEggs Bootleg)",
+        )
+    }
+
+    @Test
+    fun `a flip belongs to whoever made it`() {
+        assertIdentity(
+            "TLC - Creep ( Blookah & Know Good Flip )",
+            uploader = "Know Good",
+            artist = "Blookah & Know Good",
+            song = "Creep (Blookah & Know Good Flip)",
+        )
+    }
+
+    @Test
+    fun `a mashup belongs to whoever made it`() {
+        assertIdentity(
+            "Beethoven - Symphony (RVNS Mashup)",
+            uploader = "RVNS",
+            artist = "RVNS",
+            song = "Symphony (RVNS Mashup)",
+        )
+    }
+
+    // ---- source credits, and titles with no dash ----
+
+    @Test
+    fun `where a song comes from is junk and the account is the act`() {
+        // A game or film credit names neither the version nor the act.
+        assertIdentity(
+            title = "Live Fast Die Young [from \"Arcaea\"]",
+            uploader = "anubasu-anubasu",
+            artist = "anubasu-anubasu",
+            song = "Live Fast Die Young",
+        )
+    }
+
+    @Test
+    fun `a title with no dash is read rather than guessed`() {
+        // Nothing to disambiguate, so there is nothing to be unsure about.
+        val result = parse("Live Fast Die Young", uploader = "anubasu-anubasu")
+        assertEquals("anubasu-anubasu", result.artist)
+        assertEquals("Live Fast Die Young", result.title)
+        assertTrue("confidence ${result.confidence}", result.confidence >= 0.9)
+    }
+
+    // ---- retitles, possessives, take words ----
+
+    @Test
+    fun `a quoted retitle inside a version names only the maker`() {
+        // The quote retitles the song and the possessive only existed to own it, so both go.
+        assertIdentity(
+            title = "Mr. Polska x Ski Aggu x Natte Visstick - Spring (EQUAL2'S \"SUPER SPRING VIP\" EDIT) [FREE DL]",
+            uploader = "EQUAL2",
+            artist = "Mr. Polska & Ski Aggu & Natte Visstick",
+            song = "Spring (EQUAL2 Edit)",
+        )
+    }
+
+    @Test
+    fun `the same retitle in smart quotes reads the same way`() {
+        assertIdentity(
+            title = "Spring (EQUAL2\u2019S \u201cSUPER SPRING VIP\u201d EDIT)",
+            uploader = "EQUAL2",
+            artist = "EQUAL2",
+            song = "Spring (EQUAL2 Edit)",
+        )
+    }
+
+    @Test
+    fun `a possessive in front of the version word is not part of the name`() {
+        // The title keeps the possessive as uploaded — a catalogue keeps it too — but the credit names
+        // the act, not the act's possessive.
+        assertIdentity(
+            title = "Menniel & Oxytocin - Final Fracture [newfall's edit]",
+            uploader = "Menniel",
+            artist = "Menniel & Oxytocin",
+            song = "Final Fracture (newfall's Edit)",
+        )
+    }
+
+    @Test
+    fun `a take word after the maker is not part of the maker`() {
+        // The take word stays in the title, where it keeps the version distinct, but the credit is
+        // only the act that made it.
+        assertIdentity(
+            title = "EQUAL2, ADJUZT & THE STRAIKERZ - INCOMING (IASON KICK EDIT)",
+            uploader = "EQUAL2",
+            artist = "EQUAL2 & ADJUZT & THE STRAIKERZ",
+            song = "INCOMING (IASON KICK Edit)",
+        )
+    }
+
+    // ---- chains ----
+
+    @Test
+    fun `a chain belongs to the last stage and keeps every stage`() {
+        assertIdentity(
+            "Song (Clozee Remix) (RVNS Edit)",
+            uploader = "RVNS",
+            artist = "RVNS",
+            song = "Song (Clozee Remix) (RVNS Edit)",
+        )
+    }
+
+    @Test
+    fun `a chain in one bracket becomes the same chain as two`() {
+        // Two stages in one bracket are two stages: the app always writes them out one bracket each, so
+        // the same audio never lands under two spellings.
+        assertIdentity(
+            "Song (Clozee Remix / RVNS Edit)",
+            uploader = "RVNS",
+            artist = "RVNS",
+            song = "Song (Clozee Remix) (RVNS Edit)",
+        )
+    }
+
+    // ---- versions with no maker ----
+
+    @Test
+    fun `a version nobody signed keeps its own word`() {
+        assertIdentity("Pendulum - Tarantula (Mix)", uploader = "Pendulum", artist = "Pendulum", song = "Tarantula (Mix)")
+        assertIdentity("Pendulum - Tarantula (Extended Mix)", uploader = "Pendulum", artist = "Pendulum", song = "Tarantula (Extended Mix)")
+        assertIdentity("Pendulum - Tarantula (Radio Edit)", uploader = "Pendulum", artist = "Pendulum", song = "Tarantula (Radio Edit)")
+    }
+
+    @Test
+    fun `an artist reworking their own track keeps their own page`() {
+        assertIdentity("USAO - Phalanx (USAO VIP)", uploader = "USAO", artist = "USAO", song = "Phalanx (USAO VIP)")
+        assertIdentity("USAO - Phalanx(N4Gi EDIT)", uploader = "N4Gi", artist = "USAO", song = "Phalanx (N4Gi Edit)")
+    }
+
+    // ---- featured acts ----
+
+    @Test
+    fun `a featured act moves into the artist field`() {
+        assertIdentity(
+            "Pretty Issue (Remix) [feat. Hunxho]",
+            uploader = "Fresco Trey",
+            publisher = "Fresco Trey, JinoDaDon",
+            artist = "Fresco Trey feat. Hunxho",
+            song = "Pretty Issue (Remix)",
+        )
+    }
+
+    @Test
+    fun `a featured act inside the title leaves the title`() {
+        assertIdentity(
+            "Don Toliver - Cardigan (feat. Lil Durk)",
+            uploader = "Don Toliver",
+            artist = "Don Toliver feat. Lil Durk",
+            song = "Cardigan",
+        )
+    }
+
+    // ---- self uploads and containers ----
+
+    @Test
+    fun `an account that names itself in the dash`() {
+        assertIdentity("Kongsted - Chuck Norris", uploader = "Kongsted", artist = "Kongsted", song = "Chuck Norris")
+    }
+
+    @Test
+    fun `a container word at the end of a name is not a container`() {
+        assertIdentity("DJ Promo - Shut Up!", uploader = "Early Hardcore Channel", artist = "DJ Promo", song = "Shut Up!")
+        assertIdentity("Kontor Records Promo - Song", uploader = "Kontor Records", artist = "Kontor Records", song = "Song")
+    }
+
+    @Test
+    fun `a credit list on the artist side is an ampersand list`() {
+        val result = parse("DJ Distortion X Mc Raw X Bass D X King Matthew - Hardcore", uploader = "dj distortion")
+        assertEquals("DJ Distortion & Mc Raw & Bass D & King Matthew", result.artist)
+        assertEquals("Hardcore", result.title)
+    }
+
+    // ---- trusting less than a dash ----
+
+    @Test
+    fun `the publisher carries the act when the title names nobody`() {
+        assertIdentity("FLEX IT (VIENCA EDIT)", uploader = "VIENCΛ", publisher = "VIENCA, MPH, y3kfae", artist = "MPH & y3kfae", song = "FLEX IT (VIENCA Edit)")
+    }
+
+    @Test
+    fun `an account that only reposts is not the act`() {
+        val result = parse("qwvxz - plin", uploader = "unheardofaccount")
+        // Nothing recognises either name, so the reading is the conventional one and the engine says
+        // so with a low confidence rather than shouting.
+        assertTrue(result.confidence < 0.82)
+    }
+
+    // ---- structure ----
+
+    @Test
+    fun `brackets in the song title survive`() {
+        assertIdentity(
+            "Fred again.. - Delilah (pull me out of this) [RVNS Edit]",
+            uploader = "RVNS",
+            artist = "Fred again..",
+            song = "Delilah (pull me out of this) (RVNS Edit)",
+        )
+    }
+
+    @Test
+    fun `homoglyph spellings fold together`() {
+        val latin = parser.parse(TitleInput("Track", "VIENCA", "VIENCA"))
+        val greek = parser.parse(TitleInput("Track", "VIENCΛ", "VIENCA"))
+        assertEquals(latin.artist, greek.artist)
+    }
+}

@@ -1,9 +1,8 @@
 package app.norppa.data.scrobble
 
-import app.norppa.data.model.Track
-import app.norppa.data.model.User
+import app.norppa.data.scrobble.parse.TitleInput
+import app.norppa.data.scrobble.parse.TitleParser
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -14,9 +13,9 @@ import java.io.File
  */
 class BundledModelTest {
 
-    private val model = ScrobbleRules.fromBundled(
-        File("src/main/assets/scrobble_model.json").readText(),
-    )
+    private val text = File("src/main/assets/scrobble_model.json").readText()
+    private val model = ScrobbleRules.fromBundled(text)
+    private val parser = TitleParser(model)
 
     @Test
     fun loadsTheTablesItShips() {
@@ -24,36 +23,61 @@ class BundledModelTest {
         assertTrue("no uploader habits", model.uploaderArtists.size > 100)
         assertTrue("no promo lexicon", model.noisePhrases.isNotEmpty())
         assertTrue("no dash habits", model.dashCreditUploaders.isNotEmpty())
+        assertTrue("no credit vocabulary", model.knownCredits.isNotEmpty())
     }
 
-    /** A remix credit names the remixer; the scrobble wants the original artist, remixer in the title. */
+    /** A model that cannot be read is an empty model, never a crash on the first scrobble. */
+    @Test
+    fun anUnreadableModelIsEmpty() {
+        assertTrue(ScrobbleRules.fromBundled("{ not json").knownArtists.isEmpty())
+        assertTrue(ScrobbleRules.fromBundled("""{"version":1,"unknownFutureKey":true}""").knownArtists.isEmpty())
+    }
+
+    /** Every name the model carries is folded, so a lookup can never miss on case or punctuation. */
+    @Test
+    fun theVocabularyIsFolded() {
+        val sample = model.knownArtists.take(200)
+        sample.forEach { name ->
+            assertEquals(name, ScrobbleRules.fold(name))
+        }
+    }
+
+    /**
+     * What the vocabulary is for: the parser can tell an act from a song because the likes have seen
+     * the name before. Without the model the same title has no evidence either way.
+     */
+    @Test
+    fun aKnownActBeatsAnUnknownOne() {
+        val known = model.knownArtists.firstOrNull { it.length in 4..12 && it.none(Char::isDigit) }
+        assertTrue("the model has to carry at least one plain name", known != null)
+        val display = model.knownCredits.firstOrNull { ScrobbleRules.fold(it) == known }
+            ?: model.knownArtists.first { it == known }
+        val withModel = parser.parse(TitleInput("Late Night Drive - $display", "somechannel"))
+        val withoutModel = TitleParser(ScrobbleModel()).parse(TitleInput("Late Night Drive - $display", "somechannel"))
+        assertTrue(
+            "the known name has to be read as the act: $withModel",
+            withModel.artist?.let { ScrobbleRules.fold(it) } == known,
+        )
+        assertEquals("the other side is the song", "Late Night Drive", withModel.title)
+        // The empty model has nothing to go on, so it falls back to the left-hand convention.
+        assertTrue(withoutModel.title.isNotBlank())
+    }
+
+    /** A remix credit names the remixer; the scrobble wants the original act, remixer in the title. */
     @Test
     fun keepsTheOriginalArtistForARemix() {
-        val track = Track(id = 1L, title = "USAO - Phalanx(N4Gi EDIT)", user = User(username = "N4Gi"))
-        val identity = ScrobbleRules.normalize(track, model)
-        assertEquals("USAO", identity?.artist)
-        assertEquals("Phalanx(N4Gi EDIT)", identity?.title)
+        val parsed = parser.parse(TitleInput("USAO - Phalanx(N4Gi EDIT)", "N4Gi"))
+        assertEquals("USAO", parsed.artist)
+        assertEquals("Phalanx (N4Gi Edit)", parsed.title)
     }
 
     /** A bootleg belongs to whoever made it, with the original left in the title. */
     @Test
     fun keepsTheUploaderForABootleg() {
-        val track = Track(id = 2L, title = "Missy X - Feel Me (GoldenEggs Bootleg)", user = User(username = "Golden Eggs"))
-        val identity = ScrobbleRules.normalize(track, model)
-        assertEquals("Golden Eggs", identity?.artist)
-        assertTrue(identity!!.title.contains("Feel Me"))
-        assertTrue(identity.title.contains("GoldenEggs"))
-    }
-
-    /** Nothing recognised: the upload is left exactly as it was, never guessed at. */
-    @Test
-    fun leavesAnUnknownUploadAlone() {
-        val track = Track(id = 3L, title = "qwvxz - plin", user = User(username = "unheardofaccount"))
-        // Null is the contract for "nothing confident"; the caller then scrobbles the upload as it
-        // stands, which is the only safe answer when nothing recognises the name.
-        val identity = ScrobbleRules.normalize(track, model)
-        assertTrue(identity == null || identity.artist == "unheardofaccount")
-        if (identity == null) assertEquals("qwvxz - plin", track.title)
+        val parsed = parser.parse(TitleInput("Missy X - Feel Me (GoldenEggs Bootleg)", "Golden Eggs"))
+        assertEquals("GoldenEggs", parsed.artist)
+        assertTrue(parsed.title.contains("Feel Me"))
+        assertTrue(parsed.title.contains("GoldenEggs"))
     }
 
     /**
@@ -62,34 +86,27 @@ class BundledModelTest {
      */
     @Test
     fun keepsANameThatEndsInAContainerWord() {
-        val track = Track(
-            id = 4L,
-            title = "DJ Promo - Shut Up!",
-            genre = "Early Hardcore",
-            user = User(username = "Early Hardcore Channel"),
-        )
-        val identity = ScrobbleRules.normalize(track, model)
-        assertEquals("DJ Promo", identity?.artist)
-        assertEquals("Shut Up!", identity?.title)
+        val djPromo = parser.parse(TitleInput("DJ Promo - Shut Up!", "Early Hardcore Channel", "DJ Promo"))
+        assertEquals("DJ Promo", djPromo.artist)
+        assertEquals("Shut Up!", djPromo.title)
 
         // Still a container when a whole credit is left in front of the word.
-        val label = Track(id = 5L, title = "Kontor Records Promo - Song", user = User(username = "Kontor Records"))
-        assertEquals("Kontor Records", ScrobbleRules.normalize(label, model)?.artist)
+        val label = parser.parse(TitleInput("Kontor Records Promo - Song", "Kontor Records"))
+        assertEquals("Kontor Records", label.artist)
     }
 
     /**
-     * An X-separated credit list names several acts. A catalogue files the recording under one credit
-     * string, so the list is worth a lookup, queried by its first act.
+     * An X-separated credit list names several acts. Whichever of them made this version is in the
+     * title; the artist field carries the list, joined the one way the app writes it.
      */
     @Test
     fun recognisesAnXSeparatedCreditList() {
-        val list = "DJ Distortion X Mc Raw X Bass D X King Matthew"
-        assertTrue(ScrobbleRules.isXSeparated(list))
-        assertEquals("dj distortion", ScrobbleRules.firstCreditName(list))
+        assertTrue(ScrobbleRules.isXSeparated("DJ Distortion X Mc Raw X Bass D X King Matthew"))
+        assertEquals("dj distortion", ScrobbleRules.firstCreditName("DJ Distortion X Mc Raw X Bass D X King Matthew"))
 
         // One name that happens to start with the letter is not a credit list.
-        assertFalse(ScrobbleRules.isXSeparated("DJ Promo"))
-        assertFalse(ScrobbleRules.isXSeparated("Xzibit"))
+        assertTrue(!ScrobbleRules.isXSeparated("DJ Promo"))
+        assertTrue(!ScrobbleRules.isXSeparated("Xzibit"))
         assertEquals("dj promo", ScrobbleRules.firstCreditName("DJ Promo"))
     }
 }

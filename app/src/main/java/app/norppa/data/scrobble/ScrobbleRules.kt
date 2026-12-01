@@ -37,6 +37,18 @@ enum class IdentitySource {
     /** MusicBrainz, by ISRC or by a high-scoring search. */
     MUSICBRAINZ,
 
+    /** The dash reads the other way round: the credit trails the song ("Title - Artist"). */
+    DASH_FLIP,
+
+    /** A chain of versions: whoever made the last stage owns the file that is playing. */
+    VERSION_MAKER,
+
+    /** A credit list the uploader typed, with no catalogue behind it. */
+    CREDIT_LIST,
+
+    /** The listener corrected it in the player, and the answer is remembered. */
+    OVERRIDE,
+
     /** Nothing was confident enough; the upload metadata goes out untouched. */
     RAW,
 }
@@ -45,6 +57,14 @@ data class ScrobbleIdentity(
     val artist: String,
     val title: String,
     val source: IdentitySource,
+    /** The version this audio is, when the title named one. */
+    val version: app.norppa.data.scrobble.parse.VersionType? = null,
+    /** Who made that version; kept in the title, not in the artist field. */
+    val versionArtists: List<String> = emptyList(),
+    /** How sure the parser was, 0..1. The info sheet shows this and the reason. */
+    val confidence: Double = 1.0,
+    /** The human-readable evidence, in the order that decided it. */
+    val reasons: List<String> = emptyList(),
 )
 
 /**
@@ -55,14 +75,14 @@ data class ScrobbleIdentity(
  *
  * @param knownArtists folded publisher-artist names: the vocabulary of artists the likes know.
  * @param knownCredits the same vocabulary split on its credit separators, so that "Dr. Donk" is
- *   recognised inside a publisher blob like "Dr Donk & Brainstorm".
+ *   recognised inside a publisher blob like "Maker & Other".
  * @param uploaderArtists uploader -> the artist that uploader's labelled tracks agree on.
  * @param noisePhrases folded bracket/star-delimited text that recurs in titles and that no publisher
  *   artist or album title ever uses. It extends the fixed promo lexicon, never replaces it.
  * @param dashCreditUploaders uploaders whose labelled titles put the artist before a dash, so a dash
  *   prefix from them is a credit even when nothing else corroborates it.
  * @param decorations folded words that decorate an uploader's name ("official", "records") and never
- *   form part of an artist's name, so "Kongsted(DJ)" can still be read as "Kongsted".
+ *   form part of an artist's name, so "Maker(DJ)" can still be read as "Maker".
  */
 class ScrobbleModel(
     val knownArtists: Set<String> = emptySet(),
@@ -71,6 +91,8 @@ class ScrobbleModel(
     val dashCreditUploaders: Set<String> = emptySet(),
     val decorations: Set<String> = emptySet(),
     val knownCredits: Set<String> = emptySet(),
+    /** The fitted orientation weights that came with the artifact, if any. */
+    val weights: Map<String, Double> = emptyMap(),
 ) {
     val isEmpty: Boolean
         get() = knownArtists.isEmpty() && uploaderArtists.isEmpty() && noisePhrases.isEmpty() &&
@@ -225,6 +247,7 @@ object ScrobbleRules {
             dashCreditUploaders = dto.dash.toSet(),
             decorations = dto.decorations.toSet(),
             knownCredits = artistCredits,
+            weights = dto.weights,
         )
     }
 
@@ -336,117 +359,9 @@ object ScrobbleRules {
         val dash: List<String> = emptyList(),
         val noise: List<String> = emptyList(),
         val decorations: List<String> = emptyList(),
+        /** Fitted by the weight miner; absent in older artifacts. */
+        val weights: Map<String, Double> = emptyMap(),
     )
-
-    /** Null when nothing local is confident enough; the caller may ask MusicBrainz, then fall back. */
-    fun normalize(track: Track, model: ScrobbleModel): ScrobbleIdentity? {
-        val uploader = track.artist.trim()
-        val folded = fold(uploader)
-        val cleaned = cleanTitle(track.title, model)
-        val split = splitArtist(cleaned)
-        val credit = creditOf(cleaned)
-        var published = publishedArtist(track)?.let(::clearArtist)?.takeIf { it.isNotEmpty() }
-
-        // A publisher that only echoes a channel's own name is not evidence about who made the track.
-        if (published != null && folded.isNotEmpty() && fold(published) == folded && isChannel(folded)) {
-            val left = split?.let { cleanPrefix(it.first) }
-            if (left != null && credits(left).any { it in model.vocabulary }) published = null
-        }
-
-        // Which way round is the dash? "Song - Artist (my edit)" is common enough to be worth reading.
-        val flip = orientation(split, uploader, folded, model, credit)
-
-        // A remix credits its remixer, and the remixer is whoever is not the original artist. Labels
-        // and SoundCloud's own metadata both often put the remixer in the artist field, so a dash
-        // prefix — "Artist - Song (X Remix)" — is the better answer as long as the credit does not
-        // name the prefix itself.
-        if (credit?.kind == CreditKind.REMIX) {
-            if (flip != null) return ScrobbleIdentity(flip.artist, flip.title, IdentitySource.REMIX_PREFIX)
-            var remixSplit = split
-            if (remixSplit == null || words(cleanPrefix(remixSplit.first)).size > 8) {
-                remixSplit = splitArtistLoose(cleaned)
-            }
-            if (remixSplit != null) {
-                val left = cleanPrefix(remixSplit.first)
-                if (left.isNotEmpty() && !mentions(credit.text, left)) {
-                    val title = trimEcho(left, remixSplit.second)
-                    return ScrobbleIdentity(left, title, IdentitySource.REMIX_PREFIX)
-                }
-            }
-        }
-        // A bootleg belongs to the person who made it: the original belongs in the title, not in the
-        // artist field, or the scrobble claims a play of a recording it is not.
-        if (credit?.kind == CreditKind.BOOTLEG) {
-            val artist = uploader.takeIf { it.isNotBlank() } ?: published
-            if (artist != null) return ScrobbleIdentity(artist, cleaned, IdentitySource.BOOTLEG)
-        }
-
-        if (flip != null) {
-            return ScrobbleIdentity(flip.artist, flip.title, IdentitySource.PREFIX_WITH_PUBLISHER)
-        }
-
-        if (split != null && published != null) {
-            val left = cleanPrefix(split.first)
-            val echoesUploader = folded.isNotEmpty() && fold(left) == folded
-            if (left.isNotEmpty() && (creditsOverlap(left, published) || echoesUploader)) {
-                val title = trimEcho(left, split.second)
-                return ScrobbleIdentity(left, title, IdentitySource.PREFIX_WITH_PUBLISHER)
-            }
-        }
-        if (published != null) {
-            val artist = if (credit != null) trimPublisher(published, credit.text) else published
-            return ScrobbleIdentity(artist, trimEcho(artist, cleaned), IdentitySource.PUBLISHER)
-        }
-
-        if (split != null) {
-            val left = cleanPrefix(split.first)
-            if (left.isNotEmpty()) {
-                if (folded.isNotEmpty() && fold(left) == folded) {
-                    return ScrobbleIdentity(left, trimEcho(left, split.second), IdentitySource.SELF_DASH)
-                }
-                // "Kongsted(DJ)" uploading "Kongsted - Chuck Norris": the prefix is the uploader's own
-                // name, by one of its credits or by a subset of its words.
-                if (selfDash(left, folded, model)) {
-                    return ScrobbleIdentity(left, trimEcho(left, split.second), IdentitySource.SELF_DASH)
-                }
-                if (knownName(left, model)) {
-                    return ScrobbleIdentity(left, trimEcho(left, split.second), IdentitySource.KNOWN_ARTIST)
-                }
-                val mapped = model.uploaderArtists[folded]
-                if (mapped != null && creditsOverlap(left, mapped)) {
-                    return ScrobbleIdentity(mapped, trimEcho(mapped, split.second), IdentitySource.UPLOADER)
-                }
-            }
-        }
-        val mapped = model.uploaderArtists[folded]
-        if (split != null && mapped == null) {
-            val left = cleanPrefix(split.first)
-            if (left.isNotEmpty() && dashLicensed(folded, model)) {
-                return ScrobbleIdentity(left, trimEcho(left, split.second), dashSource(folded, model))
-            }
-        }
-        // A channel that writes "Noiseflow- Wait For Me" needs the looser split to be seen at all.
-        if (split == null && mapped == null && dashLicensed(folded, model)) {
-            val loose = splitArtistLoose(cleaned)
-            val left = loose?.let { cleanPrefix(it.first) }
-            if (loose != null && left != null && left.isNotEmpty() &&
-                (knownName(left, model) || isChannel(folded))
-            ) {
-                return ScrobbleIdentity(left, trimEcho(left, loose.second), dashSource(folded, model))
-            }
-        }
-        if (mapped != null) {
-            return ScrobbleIdentity(mapped, trimEcho(mapped, cleaned), IdentitySource.UPLOADER)
-        }
-        return null
-    }
-
-    /** The artist a MusicBrainz query should be made with, when the local rules gave up. */
-    fun artistGuess(track: Track, model: ScrobbleModel): String {
-        val cleaned = cleanTitle(track.title, model)
-        splitArtist(cleaned)?.let { return it.first }
-        return model.uploaderArtists[fold(track.artist)] ?: track.artist
-    }
 
     fun publishedArtist(track: Track): String? =
         track.publisher_metadata?.artist?.takeIf { it.isNotBlank() }
@@ -696,13 +611,13 @@ object ScrobbleRules {
     private fun anySplit(title: String): Pair<String, String>? =
         splitArtist(title) ?: splitArtistLoose(title)
 
-    /** Lowercased, unaccented, with every credit separator flattened, for comparing names only. */
-    fun fold(name: String): String {
-        val clean = INVISIBLE.replace(name, "")
-        val decomposed = Normalizer.normalize(clean, Normalizer.Form.NFKD).replace(COMBINING, "")
-        val unified = CREDIT_FOLD.replace(decomposed.lowercase(), "&")
-        return SPACES.replace(NON_WORD.replace(unified, " "), " ").trim()
-    }
+    /**
+     * Lowercased, unaccented, with every credit separator flattened, for comparing names only.
+     *
+     * One implementation, shared with the parser: two folds that disagree would make the mined
+     * vocabulary miss names it carries.
+     */
+    fun fold(name: String): String = app.norppa.data.scrobble.parse.Text.fold(name)
 
     fun creditsOverlap(first: String, second: String): Boolean =
         credits(first).any { it in credits(second) }

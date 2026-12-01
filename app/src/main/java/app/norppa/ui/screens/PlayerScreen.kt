@@ -103,6 +103,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.data.folderDisplayName
 import app.norppa.data.model.Comment
 import app.norppa.data.scrobble.ScrobblePreview
+import app.norppa.ui.components.ScrobbleThinking
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.playback.AudioStats
@@ -159,7 +160,13 @@ fun PlayerScreen(
     if (showDetails && track != null) {
         val detailsState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = { showDetails = false }, sheetState = detailsState) {
-            StreamDetailsSheet(state.audio, track, scrobblePreview)
+            StreamDetailsSheet(
+                audio = state.audio,
+                track = track,
+                scrobble = scrobblePreview,
+                onCorrect = viewModel::correctScrobble,
+                onForget = viewModel::forgetScrobbleCorrection,
+            )
         }
     }
 
@@ -723,7 +730,13 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun StreamDetailsSheet(audio: AudioStats?, track: Track, scrobble: ScrobblePreview?) {
+private fun StreamDetailsSheet(
+    audio: AudioStats?,
+    track: Track,
+    scrobble: ScrobblePreview?,
+    onCorrect: (Track, String, String) -> Unit,
+    onForget: (Long) -> Unit,
+) {
     // The one place a title is never cut off, and where everything api-v2 handed us is written out.
     Column(
         Modifier
@@ -811,6 +824,19 @@ private fun StreamDetailsSheet(audio: AudioStats?, track: Track, scrobble: Scrob
             StreamDetailRow("Artist", preview.artist)
             StreamDetailRow("Title", preview.title)
             StreamDetailRow("Album", preview.album ?: "—")
+            // How those two lines were reached, when smart scrobbling is the thing that chose them.
+            preview.trace?.let { trace ->
+                Spacer(Modifier.height(10.dp))
+                ScrobbleThinking(
+                    trace = trace,
+                    artist = preview.artist,
+                    title = preview.title,
+                    onCorrect = { correctedArtist, correctedTitle ->
+                        onCorrect(track, correctedArtist, correctedTitle)
+                    },
+                    onForget = { onForget(track.id) },
+                )
+            }
             Text(
                 when {
                     !preview.smart -> "Sent as uploaded — smart scrobbling is off."
