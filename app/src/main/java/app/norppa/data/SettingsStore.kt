@@ -49,22 +49,11 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
 
     /**
      * Off (default): a scrobble carries the upload metadata as SoundCloud gave it. On: the normaliser
-     * may clean it, which is experimental and therefore opt-in.
+     * may clean it — and ask MusicBrainz about what the rules cannot place, once and cached — which
+     * is experimental and therefore opt-in.
      */
     private val _smartScrobble = MutableStateFlow(prefs.getBoolean(KEY_SMART_SCROBBLE, false))
     val smartScrobble: StateFlow<Boolean> = _smartScrobble.asStateFlow()
-
-    /**
-     * Off (default): the normaliser stays offline, using only what the liked set taught it. On: a track
-     * it cannot place is asked of MusicBrainz — once, cached, behind the smart scrobbling switch.
-     */
-    private val _musicBrainzLookup = MutableStateFlow(prefs.getBoolean(KEY_MUSICBRAINZ, false))
-    val musicBrainzLookup: StateFlow<Boolean> = _musicBrainzLookup.asStateFlow()
-
-    fun setMusicBrainzLookup(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_MUSICBRAINZ, enabled).apply()
-        _musicBrainzLookup.value = enabled
-    }
 
     fun setSmartScrobble(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SMART_SCROBBLE, enabled).apply()
@@ -111,6 +100,5 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         const val KEY_SCROBBLE_PERCENT = "scrobble_percent"
         const val KEY_SCROBBLE_CAP = "scrobble_cap_minutes"
         const val KEY_SMART_SCROBBLE = "smart_scrobble"
-        const val KEY_MUSICBRAINZ = "smart_scrobble_musicbrainz"
     }
 }

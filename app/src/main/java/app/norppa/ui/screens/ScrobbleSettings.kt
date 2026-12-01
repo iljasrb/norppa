@@ -32,7 +32,6 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
     val accounts by viewModel.scrobbleAccounts.collectAsStateWithLifecycle()
     val sendNowPlaying by viewModel.sendNowPlaying.collectAsStateWithLifecycle()
     val smartScrobble by viewModel.smartScrobble.collectAsStateWithLifecycle()
-    val musicBrainzLookup by viewModel.musicBrainzLookup.collectAsStateWithLifecycle()
     val percent by viewModel.scrobblePercent.collectAsStateWithLifecycle()
     val cap by viewModel.scrobbleCapMinutes.collectAsStateWithLifecycle()
 
@@ -94,16 +93,9 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
 
     SettingSwitch(
         title = "Smart scrobbling",
-        description = "Experimental · cleans up titles and artists",
+        description = "Experimental · cleans up titles and artists, asks MusicBrainz",
         checked = smartScrobble,
         onCheckedChange = viewModel::setSmartScrobble,
-    )
-    SettingSwitch(
-        title = "MusicBrainz lookups",
-        description = "Ask a public database about the tracks the rules cannot place",
-        checked = musicBrainzLookup,
-        onCheckedChange = viewModel::setMusicBrainzLookup,
-        enabled = smartScrobble,
     )
 }
 
