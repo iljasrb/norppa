@@ -110,7 +110,9 @@ class PlayerViewModel @Inject constructor(
         // Every catalogue answer, and every correction, redraws the sheet: a verdict that arrives
         // while it is open replaces the reading it was showing.
         scrobbler.answered,
-    ) { track, enabled, _, _ -> track.takeIf { enabled } }
+        // Smart scrobbling on is reason enough to show what it reads: the reasoning is worth seeing
+        // before any account is connected, and the sheet says plainly that nothing is being sent.
+    ) { track, listening, smart, _ -> track.takeIf { listening || smart } }
         .mapLatest { track -> track?.let { scrobbler.preview(it) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 

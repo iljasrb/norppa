@@ -86,6 +86,12 @@ data class ScrobblePreview(
     val pending: Boolean = false,
     /** How the answer was reached, for the player's info tab. Null when nothing was parsed. */
     val trace: ScrobbleTrace? = null,
+    /**
+     * A service is enabled and signed in, so this reading will really be sent. When false the sheet
+     * still shows the reading and its reasoning — a listener checking whether smart scrobbling reads
+     * their music right should not have to connect an account first — but says nothing is submitted.
+     */
+    val connected: Boolean = true,
 )
 
 /**

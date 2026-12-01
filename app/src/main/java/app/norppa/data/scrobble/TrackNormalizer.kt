@@ -10,8 +10,6 @@ import app.norppa.data.scrobble.parse.TitleInput
 import app.norppa.data.scrobble.parse.ScrobbleWeights
 import app.norppa.data.scrobble.parse.TitleParser
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -32,16 +30,18 @@ class TrackNormalizer @Inject constructor(
     private val musicBrainz: MusicBrainzClient,
 ) {
 
-    @Volatile private var learned: ScrobbleModel? = null
     @Volatile private var bundled: ScrobbleModel? = null
-    @Volatile private var parser: TitleParser? = null
     @Volatile private var samplesSinceBuild = 0
-    private val building = Mutex()
+
+    /** The parser and the model it reads with, built once and rebuilt when the corpus moves. */
+    private val parsers = ParserCache(
+        buildModel = { buildModel() },
+        buildParser = { model -> TitleParser(model, ScrobbleWeights.of(model.weights)) },
+    )
 
     /** The likes changed, so the next scrobble learns from them again. */
     fun invalidate() {
-        learned = null
-        parser = null
+        parsers.invalidate()
         samplesSinceBuild = 0
     }
 
@@ -51,7 +51,7 @@ class TrackNormalizer @Inject constructor(
      * to be worth it: the model is only ever needed at the next scrobble anyway.
      */
     fun observe(count: Int) {
-        if (learned == null) return
+        if (!parsers.built) return
         samplesSinceBuild += count
         if (samplesSinceBuild >= REBUILD_AFTER) invalidate()
     }
@@ -275,19 +275,9 @@ class TrackNormalizer @Inject constructor(
         )
     }
 
-    private suspend fun parser(): TitleParser {
-        parser?.let { return it }
-        return building.withLock {
-            parser ?: TitleParser(model(), ScrobbleWeights.of(model().weights)).also { parser = it }
-        }
-    }
+    private suspend fun parser(): TitleParser = parsers.parser()
 
-    private suspend fun model(): ScrobbleModel {
-        learned?.let { return it }
-        return building.withLock {
-            learned ?: buildModel().also { learned = it }
-        }
-    }
+    private suspend fun model(): ScrobbleModel = parsers.model()
 
     private suspend fun buildModel(): ScrobbleModel = withContext(Dispatchers.IO) {
         val base = bundledModel()

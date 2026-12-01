@@ -192,6 +192,7 @@ class Scrobbler @Inject constructor(
             pending = settings.smartScrobble.value && published != null &&
                 ScrobbleRules.isXSeparated(published),
             trace = trace?.copy(asking = asking),
+            connected = accounts.accounts.value.any { it.enabled && it.connected },
         )
     }
 
