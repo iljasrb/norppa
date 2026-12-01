@@ -1,5 +1,6 @@
 package app.norppa.data.repo
 
+import app.norppa.data.local.HistoryEntity
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.local.SampleEntity
 import app.norppa.data.local.TrackEntity
@@ -480,7 +481,10 @@ class MusicRepository @Inject constructor(
 
     suspend fun markPlayed(track: Track) = withContext(Dispatchers.IO) {
         cacheTracks(listOf(track))
-        db.markPlayed(track.id, System.currentTimeMillis())
+        val at = System.currentTimeMillis()
+        db.markPlayed(track.id, at)
+        db.insertPlay(HistoryEntity(trackId = track.id, playedAt = at))
+        db.pruneHistory(HISTORY_KEEP)
     }
 
     fun decodeCached(entity: TrackEntity): Track? =
@@ -492,6 +496,9 @@ class MusicRepository @Inject constructor(
 
         /** How many seen tracks the learning corpus keeps. A few months of browsing, ~100 bytes each. */
         const val SAMPLE_KEEP = 4000
+
+        /** How many plays the listening history keeps — about a month of listening, ~10 bytes each. */
+        const val HISTORY_KEEP = 5000
 
         /** Long enough for the prefetch window, short enough that no play reuses a stale signature. */
         const val STREAM_TTL_MS = 60_000L

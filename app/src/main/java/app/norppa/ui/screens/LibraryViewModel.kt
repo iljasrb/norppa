@@ -34,6 +34,8 @@ data class LibraryUiState(
     val likedCovers: List<String?> = emptyList(),
     val playlistCount: Int = 0,
     val playlistCovers: List<String?> = emptyList(),
+    val historyCount: Int = 0,
+    val historyCovers: List<String?> = emptyList(),
 )
 
 @HiltViewModel
@@ -71,6 +73,13 @@ class LibraryViewModel @Inject constructor(
                 }
                 refresh()
             }
+        }
+        // The listening history lives on this device, so its card is filled without a network call.
+        viewModelScope.launch {
+            db.historyCount().collect { count -> _state.update { it.copy(historyCount = count) } }
+        }
+        viewModelScope.launch {
+            db.historyCovers().collect { covers -> _state.update { it.copy(historyCovers = covers) } }
         }
         // Room already keeps likes newest-first; the hub only needs the count and a few covers.
         viewModelScope.launch {

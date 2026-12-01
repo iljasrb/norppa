@@ -16,8 +16,16 @@ fun formatAge(iso: String?, now: Long = System.currentTimeMillis()): String? {
         ?.takeIf { it.isNotBlank() }
         ?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
         ?: return null
-    // A clock skew between phone and server would otherwise print a negative age.
-    val seconds = ((now - at) / 1000).coerceAtLeast(0)
+    return ageAt(at, now)
+}
+
+/**
+ * The same compact age for a moment the app recorded itself — a play in the history, in milliseconds
+ * since the epoch. No parsing, so there is nothing to fail.
+ */
+fun ageAt(epochMs: Long, now: Long = System.currentTimeMillis()): String {
+    // A clock that moved backwards would otherwise print a negative age.
+    val seconds = ((now - epochMs) / 1000).coerceAtLeast(0)
     return when {
         seconds < 60 -> "now"
         seconds < 3_600 -> "${seconds / 60}m"
