@@ -1,5 +1,6 @@
 package app.norppa.data.scrobble
 
+import android.util.Log
 import app.norppa.data.SettingsStore
 import app.norppa.data.model.Track
 import app.norppa.di.ApplicationScope
@@ -123,7 +124,8 @@ class Scrobbler @Inject constructor(
             val audio = payloadFor(track, startedAt = 0, allowNetwork = false) ?: return@launch
             enabledAccounts().forEach { service ->
                 // Now-playing is worth one try: a late "playing now" is noise, not history.
-                dispatch(service, audio, nowPlaying = true)
+                Log.d(TAG, "now playing ${audio.artist} - ${audio.title} to ${service.label}: " +
+                    dispatch(service, audio, nowPlaying = true))
             }
         }
     }
@@ -228,6 +230,7 @@ class Scrobbler @Inject constructor(
         if (!nowPlaying) {
             accounts.setError(service, error.message ?: "Could not reach ${service.label}")
         }
+        Log.w(TAG, "${service.label} refused a ${if (nowPlaying) "now-playing" else "scrobble"}: ${error.message}")
         return Outcome.TRANSIENT
     }
 
@@ -282,6 +285,8 @@ class Scrobbler @Inject constructor(
     }
 
     private companion object {
+        const val TAG = "NorppaScrobble"
+
         /** One position step this short is a tick of the player, not a jump. */
         const val TICK_MS = 2_000L
 
