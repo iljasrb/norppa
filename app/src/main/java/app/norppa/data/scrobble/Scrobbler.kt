@@ -143,6 +143,31 @@ class Scrobbler @Inject constructor(
         .filter { it.enabled && it.connected }
         .map { it.service }
 
+    /**
+     * What a scrobble of [track] would carry right now, for the player's info sheet.
+     *
+     * Rules only: [payloadFor] is asked with the network refused, so opening the sheet can never
+     * start a MusicBrainz lookup. A track that would not be scrobbled at all (no usable artist or
+     * title) answers null, and the sheet then says nothing.
+     */
+    suspend fun preview(track: Track): ScrobblePreview? {
+        val audio = payloadFor(track, startedAt = 0, allowNetwork = false) ?: return null
+        val uploadedArtist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() }
+            ?: track.artist
+        val published = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() }
+        return ScrobblePreview(
+            artist = audio.artist,
+            title = audio.title,
+            album = audio.album,
+            smart = settings.smartScrobble.value,
+            rewritten = audio.artist != uploadedArtist.trim() ||
+                audio.title != track.title.trim(),
+            // The sheet has no time for a lookup, but the scrobble will make one for a credit list.
+            pending = settings.smartScrobble.value && published != null &&
+                ScrobbleRules.isXSeparated(published),
+        )
+    }
+
     private suspend fun payloadFor(
         track: Track,
         startedAt: Long,

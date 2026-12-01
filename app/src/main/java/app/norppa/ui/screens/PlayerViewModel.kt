@@ -3,6 +3,7 @@ package app.norppa.ui.screens
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.norppa.data.SettingsStore
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.repo.ExportProgress
@@ -11,12 +12,19 @@ import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.OriginalDownloadRepository
 import app.norppa.playback.DownloadRepository
 import app.norppa.playback.DownloadStatus
+import app.norppa.data.scrobble.ScrobbleAccountStore
+import app.norppa.data.scrobble.ScrobblePreview
+import app.norppa.data.scrobble.Scrobbler
 import app.norppa.playback.PlaybackConnection
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -27,6 +35,9 @@ class PlayerViewModel @Inject constructor(
     private val downloads: DownloadRepository,
     private val originals: OriginalDownloadRepository,
     private val playback: PlaybackConnection,
+    private val scrobbler: Scrobbler,
+    private val accounts: ScrobbleAccountStore,
+    private val settings: SettingsStore,
 ) : ViewModel() {
 
     /** Original-file exports in flight, keyed by track id; a separate thing from the offline cache. */
@@ -86,6 +97,19 @@ class PlayerViewModel @Inject constructor(
 
     /** Tracks whose stream is still being resolved (spinner between tap and first byte). */
     val pendingDownloads: StateFlow<Set<Long>> = downloads.pending
+
+    /**
+     * What the next scrobble of the current track would say, or null when no service would receive
+     * one. Recomputed when the track changes, when a service is connected or switched off, and when
+     * the smart-scrobbling switch moves — never by talking to the network.
+     */
+    val scrobblePreview: StateFlow<ScrobblePreview?> = combine(
+        playback.state.map { it.current }.distinctUntilChanged(),
+        accounts.accounts.map { list -> list.any { it.enabled && it.connected } },
+        settings.smartScrobble,
+    ) { track, enabled, _ -> track.takeIf { enabled } }
+        .mapLatest { track -> track?.let { scrobbler.preview(it) } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun toggleLike(track: Track) {
         viewModelScope.launch { library.toggleLike(track) }

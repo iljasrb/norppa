@@ -102,6 +102,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.data.folderDisplayName
 import app.norppa.data.model.Comment
+import app.norppa.data.scrobble.ScrobblePreview
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.playback.AudioStats
@@ -152,12 +153,13 @@ fun PlayerScreen(
     }
     val commentsState by commentsViewModel.state.collectAsStateWithLifecycle()
     val exports by viewModel.exports.collectAsStateWithLifecycle()
+    val scrobblePreview by viewModel.scrobblePreview.collectAsStateWithLifecycle()
     val askForFolder by viewModel.askForFolder.collectAsStateWithLifecycle()
 
     if (showDetails && track != null) {
         val detailsState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = { showDetails = false }, sheetState = detailsState) {
-            StreamDetailsSheet(state.audio, track)
+            StreamDetailsSheet(state.audio, track, scrobblePreview)
         }
     }
 
@@ -714,7 +716,7 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun StreamDetailsSheet(audio: AudioStats?, track: Track) {
+private fun StreamDetailsSheet(audio: AudioStats?, track: Track, scrobble: ScrobblePreview?) {
     // The one place a title is never cut off, and where everything api-v2 handed us is written out.
     Column(
         Modifier
@@ -794,6 +796,26 @@ private fun StreamDetailsSheet(audio: AudioStats?, track: Track) {
         StreamDetailRow("ISRC", track.isrc ?: track.publisher_metadata?.isrc ?: "—")
         StreamDetailRow("Permalink", track.permalink_url ?: "—")
         StreamDetailRow("Track id", track.id.toString())
+
+        // Only when a service would actually receive it: a scrobble section with nothing connected
+        // describes a thing that is not happening.
+        scrobble?.let { preview ->
+            DetailSection("Scrobbling")
+            StreamDetailRow("Artist", preview.artist)
+            StreamDetailRow("Title", preview.title)
+            StreamDetailRow("Album", preview.album ?: "—")
+            Text(
+                when {
+                    !preview.smart -> "Sent as uploaded — smart scrobbling is off."
+                    preview.pending -> "Several credits — MusicBrainz names this when it is scrobbled."
+                    preview.rewritten -> "Artist and title rewritten by smart scrobbling."
+                    else -> "Nothing to clean — smart scrobbling left it as uploaded."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
     }
 }
 
