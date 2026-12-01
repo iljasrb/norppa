@@ -36,11 +36,49 @@ class ScrobbleModelMiner {
      */
     private val minNameUploaders = 2
 
+    /**
+     * A one-word catalogue name used this often as a word in song titles is a word first and a name
+     * second. Measured on 1.4M MusicBrainz titles, where "love" is a word in 37k of them, "night" in
+     * 10k and "symphony" in 1k. At this bar 729 of 49k names go, and they are names no act should win
+     * on: "Remix", "Mix", "Instrumental", "The", "Free", "Symphony". Two-word names are never touched,
+     * and "nirvana" (210), "eden" (348) and "adele" (40) all stay.
+     */
+    private val minTitleWordUses = 1000
+
     @Test
     fun mine() {
         val corpusPath = System.getenv("SCROBBLE_CORPUS")
         assumeTrue("no SCROBBLE_CORPUS, nothing to mine", !corpusPath.isNullOrBlank())
         val out = File(System.getenv("SCROBBLE_OUT") ?: "src/main/assets/scrobble_model.json")
+        // Optional, and the reason the shipped model is worth anything: the artist vocabulary mined
+        // from the MusicBrainz canonical dump, one count<TAB>name per line, most frequent first.
+        val mbArtists = System.getenv("SCROBBLE_MB_ARTISTS")?.let { path ->
+            File(path).takeIf { it.isFile }?.readLines()?.mapNotNull { line ->
+                val parts = line.split('\t')
+                if (parts.size < 2) null else parts[0].toIntOrNull()?.let { it to parts[1].trim() }
+            }.orEmpty()
+        }.orEmpty()
+        // Optional, and the correction for the one weakness of a name list: some names are words.
+        // "Symphony", "Night" and "Love" are artists in the dump and also song titles, so a title that
+        // says `Beethoven - Symphony (RVNS Mashup)` looks like it names Symphony as the act. The
+        // counts are of words on the song side of MusicBrainz titles, from mb_titlewords.py.
+        val titleWords: Map<String, Int> = System.getenv("SCROBBLE_MB_WORDS")?.let { path ->
+            File(path).takeIf { it.isFile }?.readLines()?.mapNotNull { line ->
+                val parts = line.split('\t')
+                val count = parts.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+                val word = parts.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                word to count
+            }?.toMap()
+        } ?: emptyMap()
+        // Optional: the fitted orientation weights, one name<TAB>value per line.
+        val fitted = System.getenv("SCROBBLE_FITTED_WEIGHTS")?.let { path ->
+            File(path).takeIf { it.isFile }?.readLines()?.mapNotNull { line ->
+                val parts = line.split('\t')
+                val value = parts.getOrNull(1)?.toDoubleOrNull() ?: return@mapNotNull null
+                parts[0].trim() to value
+            }?.toMap().orEmpty()
+        }.orEmpty()
 
         val json = Json {
             ignoreUnknownKeys = true
@@ -67,21 +105,40 @@ class ScrobbleModelMiner {
             val spellings = spellingOfName.getOrPut(key) { mutableMapOf() }
             spellings[artist] = (spellings[artist] ?: 0) + 1
         }
-        val artists = model.knownArtists
+        // Two sources, one rule: a name has to be used by more than one act's worth of evidence. The
+        // SoundCloud corpus contributes names several accounts carry; MusicBrainz contributes names
+        // several credits carry, which is how the long tail gets in without letting a typo in.
+        val fromSoundCloud = model.knownArtists
             .filter { (uploadersOfName[it]?.size ?: 0) >= minNameUploaders }
             .mapNotNull { key -> spellingOfName[key]?.maxByOrNull { it.value }?.key }
-            .distinct()
+        // One-word names have to earn their place: "London Symphony Orchestra" is a specific name,
+        // while "Symphony" is a word a thousand titles contain, and treating it as a known act reads
+        // `Beethoven - Symphony (Mashup)` backwards. A bare name that common in titles is dropped.
+        val fromCatalogue = mbArtists.take(MAX_CATALOGUE_NAMES)
+            .map { it.second }
+            .filter { name -> ScrobbleRules.clearArtist(name).let { clean ->
+                clean.isNotEmpty() && (
+                    ScrobbleRules.fold(clean).contains(' ') ||
+                        (titleWords[ScrobbleRules.fold(clean)] ?: 0) < minTitleWordUses
+                    )
+            } }
+        val artists = (fromSoundCloud + fromCatalogue)
+            .map { ScrobbleRules.clearArtist(it) }
+            .filter { it.isNotEmpty() && ScrobbleRules.fold(it).isNotEmpty() }
+            .distinctBy { ScrobbleRules.fold(it) }
             .sorted()
 
         val payload = Bundled(
-            version = 1,
-            source = "soundcloud public charts, search and artist pages",
+            version = 2,
+            source = "soundcloud public charts, search and artist pages; musicbrainz canonical dump " +
+                "for the artist vocabulary",
             tracks = tracks.size,
             artists = artists,
             uploaders = model.uploaderArtists.toSortedMap(),
             dash = model.dashCreditUploaders.sorted(),
             noise = model.noisePhrases.sorted().distinct(),
             decorations = model.decorations.sorted().distinct(),
+            weights = fitted,
         )
         out.parentFile?.mkdirs()
         out.writeText(writer.encodeToString(Bundled.serializer(), payload))
@@ -89,9 +146,10 @@ class ScrobbleModelMiner {
             "mined ${tracks.size} tracks -> ${out.path}: artists=${artists.size} " +
                 "uploaders=${payload.uploaders.size} dash=${payload.dash.size} " +
                 "noise=${payload.noise.size} decorations=${payload.decorations.size} " +
-                "(${out.length() / 1024} KB)",
+                "weights=${payload.weights.size} (${out.length() / 1024} KB)",
         )
         assertTrue("the model has to carry a vocabulary", artists.size > 100)
+        assertTrue("the artifact has a budget of about a megabyte", out.length() < ONE_MEGABYTE)
     }
 
     @Serializable
@@ -104,5 +162,12 @@ class ScrobbleModelMiner {
         val dash: List<String>,
         val noise: List<String>,
         val decorations: List<String>,
+        val weights: Map<String, Double> = emptyMap(),
     )
+
+    private companion object {
+        /** Keeps the vocabulary, and with it the APK, inside the budget the owner set. */
+        const val MAX_CATALOGUE_NAMES = 55_000
+        const val ONE_MEGABYTE = 1_048_576L
+    }
 }

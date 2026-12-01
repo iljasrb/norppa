@@ -1,0 +1,33 @@
+Song: NUMBA 1 - Dr Donk & Invaderz [Czyser x SRG Edit] [Free dl]
+Account: Czyser
+
+--- Algo ---
+- Is Edit/remix: true -> Edit
+
+1. Sanitize obvious parts -> [Free Dl]
+2. Separate to parse: Group 1:NUMBA 1
+Group 2: Dr Donk, Invaderz
+Group 3: Czyser, SRG
+
+3. Musicbrainz match < -- talking -- > norppa
+4. On exact hit -> done
+5. On partial hit -> typo, edit/remix, not contributed track to musicbrainz.
+6. Think and analyze
+
+- Have a confidence level, isedit/remix level, other levels
+- Use AI model or plain algo with musicbrainz talk.
+- Spend time extensively researching currently available models or projects for our goal on internet
+- Use large trainset
+
+--- Correct ---
+
+Song: NUMBA 1
+Edit artists: Czyser, SRG
+Artists: Dr Donk, Invaderz
+
+OR
+
+Song: NUMBA 1 (Czyser, SRG Edit)
+Artists: Dr Donk, Invaderz
+
+

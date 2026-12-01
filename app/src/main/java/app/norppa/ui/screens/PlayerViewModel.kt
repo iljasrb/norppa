@@ -107,9 +107,22 @@ class PlayerViewModel @Inject constructor(
         playback.state.map { it.current }.distinctUntilChanged(),
         accounts.accounts.map { list -> list.any { it.enabled && it.connected } },
         settings.smartScrobble,
-    ) { track, enabled, _ -> track.takeIf { enabled } }
+        // Every catalogue answer, and every correction, redraws the sheet: a verdict that arrives
+        // while it is open replaces the reading it was showing.
+        scrobbler.answered,
+    ) { track, enabled, _, _ -> track.takeIf { enabled } }
         .mapLatest { track -> track?.let { scrobbler.preview(it) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** The listener says the artist or title is wrong; typed in the sheet, remembered for good. */
+    fun correctScrobble(track: Track, artist: String, title: String) {
+        viewModelScope.launch { scrobbler.correct(track, artist, title) }
+    }
+
+    /** Take a correction back and let the parser read the track again. */
+    fun forgetScrobbleCorrection(trackId: Long) {
+        viewModelScope.launch { scrobbler.forgetCorrection(trackId) }
+    }
 
     fun toggleLike(track: Track) {
         viewModelScope.launch { library.toggleLike(track) }

@@ -84,7 +84,65 @@ data class ScrobblePreview(
      * recording is filed under. The names above are the rules' answer until that comes back.
      */
     val pending: Boolean = false,
+    /** How the answer was reached, for the player's info tab. Null when nothing was parsed. */
+    val trace: ScrobbleTrace? = null,
 )
+
+/**
+ * The work behind one scrobble, written out.
+ *
+ * The player shows this so that a rewritten artist is never a mystery: which stage decided, on what
+ * evidence, how sure it is, and which readings lost. It is data, not text — the UI decides how to draw
+ * it, and the same structure feeds the debug log.
+ */
+data class ScrobbleTrace(
+    /** 0..1, calibrated: what the parser itself thought before any lookup. */
+    val confidence: Double,
+    /** Where the final answer came from: [TRACE_SEAL], [TRACE_WAVE] or [TRACE_BRAINZ]. */
+    val decidedBy: String,
+    /** The version this audio is, when the title named one ("Edit", "Remix", "VIP"). */
+    val version: String? = null,
+    /** Who made that version. They belong in the title, not in the artist field. */
+    val versionArtists: List<String> = emptyList(),
+    val stages: List<TraceStage> = emptyList(),
+    /** Readings that were considered and lost, best first, with the score they reached. */
+    val rejected: List<TraceReading> = emptyList(),
+    /** The questions asked of MusicBrainz, in order, and what came back. */
+    val dialogue: List<TraceExchange> = emptyList(),
+    /** True while the catalogue is being asked about this very track. */
+    val asking: Boolean = false,
+    /**
+     * The local reading is thin enough that asking the catalogue is worth a request. The player shows
+     * the wave turning for as long as [asking] lasts; this is what starts it.
+     */
+    val wantsCatalogue: Boolean = false,
+    /** The listener corrected this track, so nothing below was consulted. */
+    val corrected: Boolean = false,
+) {
+    companion object {
+        const val TRACE_SEAL = "seal"
+        const val TRACE_WAVE = "wave"
+        const val TRACE_BRAINZ = "brainz"
+        const val TRACE_LISTENER = "listener"
+    }
+}
+
+/** One stage of the reasoning: the local read, or the catalogue's verdict. */
+data class TraceStage(
+    /** [ScrobbleTrace.TRACE_SEAL] or [ScrobbleTrace.TRACE_BRAINZ]. */
+    val stage: String,
+    val headline: String,
+    val rows: List<TraceRow> = emptyList(),
+)
+
+/** One piece of evidence: what was noticed, what it said, and how much it weighed. */
+data class TraceRow(val label: String, val detail: String, val weight: Double)
+
+/** A reading that lost, and how close it came. */
+data class TraceReading(val artist: String, val title: String, val score: Double)
+
+/** One turn of the MusicBrainz dialogue. */
+data class TraceExchange(val question: String, val answer: String)
 
 /** The pair `auth.getSession` hands back. */
 data class ScrobbleSession(val key: String, val username: String)

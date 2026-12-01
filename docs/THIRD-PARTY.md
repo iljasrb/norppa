@@ -1,0 +1,69 @@
+# Third-party work smart scrobbling is built on
+
+Norppa's own code is MIT (see `LICENSE`). Smart scrobbling reads its version taxonomy from someone
+else's specification and its artist vocabulary from a public catalogue dump, so both are credited
+here, and in the source where the work is used.
+
+## trackparse specification — version taxonomy
+
+`app/src/main/java/app/norppa/data/scrobble/parse/VersionLexicon.kt` follows the trackparse
+specification for everything it knows about version types: the 27 types, their head words, their
+modifier words, the joiners between makers, and the kinds of text that are junk rather than a credit.
+
+- Project: trackparse, `github.com/4matic/trackparse`
+- Specification version: v0.8.3
+- Licence: MIT
+- Copyright © 2026 Maksim Maksimov
+
+The taxonomy was re-expressed in Kotlin rather than vendored: `VersionLexicon.kt` holds the type
+names, heads and canonical spellings as data, and the reader around it is norppa's own. No
+trackparse source file is copied into this repository, and the fixtures in
+`app/src/test/java/app/norppa/data/scrobble/parse/` are hand-written cases in the shape of that
+specification, not its test data.
+
+MIT, as it applies to the specification this work derives from:
+
+```
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## MusicBrainz — artist vocabulary, song words and the accuracy measurement
+
+The shipped model's artist names are mined from the MusicBrainz canonical data dump, and the
+held-out numbers quoted in `tools/scrobble-dataset/mb_versions.py` are measured on recordings taken
+from the same dump.
+
+- Data: MusicBrainz canonical data dumps, `data.metabrainz.org/pub/musicbrainz/data/fullexport/`
+- Licence: CC0 1.0 Universal (public domain dedication) — <https://creativecommons.org/publicdomain/zero/1.0/>
+- Project: MusicBrainz, a MetaBrainz project — <https://musicbrainz.org>
+
+CC0 asks for no attribution. It is given anyway because the vocabulary in
+`app/src/main/assets/scrobble_model.json` is derived from that data, and because the numbers this
+work is judged by were measured on it. Runtime lookups go to the public MusicBrainz web service
+under its own terms; norppa identifies itself with a user agent and asks no more than six questions
+per track.
+
+## SoundCloud — the corpus the model is mined from
+
+`tools/scrobble-corpus/fetch.py` collects public charts, public search results and public artist
+pages anonymously: six fields per track, nothing about any account or listener. That corpus is not
+redistributed — it is fetched on the machine doing the mining, and only its reduced form (artist
+names, account habits, promo phrases) reaches `scrobble_model.json`.
+
+## Anything else
+
+No other third-party code, data or model ships in smart scrobbling. The labeller in
+`tools/scrobble-labeller/` is not in the APK and is not required to build it.

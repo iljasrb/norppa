@@ -1,0 +1,49 @@
+== smart scrobble accuracy (25003 held-out labels)
+   artist field exact   97.9%
+   title exact          97.8%
+   both exact           96.3%
+   -- today, smart off: artist 62.5%  both 3.8%
+   per version type:
+     remix            8093  artist  97.2%  both  95.6%
+     live             3864  artist  98.6%  both  96.6%
+     instrumental     2423  artist  98.8%  both  97.4%
+     radio edit       1882  artist  98.6%  both  97.7%
+     demo             1881  artist  96.9%  both  96.0%
+     edit             1770  artist  97.9%  both  95.8%
+     remastered        944  artist  97.6%  both  96.9%
+     dub               842  artist  98.8%  both  97.0%
+     extended mix      750  artist  98.0%  both  97.3%
+     club mix          705  artist  98.2%  both  97.3%
+     original mix      556  artist  98.0%  both  97.3%
+     acoustic          480  artist  99.4%  both  98.8%
+     reprise           310  artist  99.0%  both  91.9%
+     acapella          212  artist  97.6%  both  97.2%
+     cover              85  artist  97.6%  both  83.5%
+     rework             80  artist  97.5%  both  97.5%
+     bootleg            35  artist  94.3%  both  94.3%
+     vip                25  artist  92.0%  both  92.0%
+     nightcore          18  artist 100.0%  both 100.0%
+     blend              17  artist  82.4%  both  82.4%
+     refix              12  artist 100.0%  both 100.0%
+     flip                9  artist 100.0%  both 100.0%
+     sped up             8  artist 100.0%  both 100.0%
+     mashup              2  artist 100.0%  both  50.0%
+   what is still wrong:
+     title: version spelled differently    358  1.4%
+     artist: refused the account    168  0.7%
+     artist: took the account    165  0.7%
+     artist: lost a credit      88  0.4%
+     artist: picked the wrong side     85  0.3%
+     title: lost the version     32  0.1%
+     artist: took the publisher     21  0.1%
+   worst cases:
+     «You Oughta Know - 2015 (Remastered)» [remastered] want 'Alanis Morissette' / 'You Oughta Know - 2015 (Remastered)' got 'You Oughta Know' / '2015 (Remastered)'
+     «Professional Widow (Armand Van Helden remix) (Hard Duck Edit) - Tori Amos» [edit] want 'Tori Amos' / 'Professional Widow (Armand Van Helden remix) (Hard Duck Edit)' got 'Hard Duck' / 'Professional Widow (Armand Van Helden Remix) (Hard Duck Edit)'
+     «Tori Amos - China (solo piano Demo)» [demo] want 'Tori Amos' / 'China (solo piano Demo)' got 'China' / 'Tori Amos (solo piano Demo)'
+     «Harold Faltermeyer - Love Theme From “Thief of Hearts” (Instrumental)» [instrumental] want 'Harold Faltermeyer' / 'Love Theme From “Thief of Hearts” (Instrumental)' got 'Harold Faltermeyer' / 'Love Theme From “Thief of Hearts (Instrumental)'
+     «Running Up That Hill (A Deal with God) (trance Remix) - Tiffany» [remix] want 'Tiffany' / 'Running Up That Hill (A Deal with God) (trance Remix)' got 'Tiffany feat. God' / 'Running Up That Hill (trance Remix)'
+     «Pearl Jam - Dissident / Why Go / Deep (Live)» [live] want 'Pearl Jam' / 'Dissident / Why Go / Deep (Live)' got 'Pearl Jam' / 'Dissident - Why Go - Deep (Live)'
+     «Pearl Jam - Daughter / This Boy / The Real Me / A Bit W Pt. II (Live)» [live] want 'Pearl Jam' / 'Daughter / This Boy / The Real Me / A Bit W Pt. II (Live)' got 'Pearl Jam' / 'Daughter - This Boy - The Real Me - A Bit W Pt. II (Live)'
+     «Pearl Jam - Improv / Sick 'o Pussies (Live)» [live] want 'Pearl Jam' / 'Improv / Sick 'o Pussies (Live)' got 'Pearl Jam' / 'Improv - Sick 'o Pussies (Live)'
+     «Pearl Jam - Improv / Words Seem out of Place (Encore) (Live)» [live] want 'Pearl Jam' / 'Improv / Words Seem out of Place (Encore) (Live)' got 'Pearl Jam' / 'Improv - Words Seem out of Place (Encore) (Live)'
+     «Daughter / Stuff and Nonsense (Live) - Pearl Jam» [live] want 'Pearl Jam' / 'Daughter / Stuff and Nonsense (Live)' got 'Pearl Jam' / 'Daughter - Stuff and Nonsense (Live)'

@@ -30,6 +30,20 @@ data class TrackEntity(
  * A MusicBrainz answer for one messy upload, or a remembered miss ([artist] empty). Keyed by ISRC when
  * the track has one and by folded artist+title otherwise, so a track is looked up once in its life.
  */
+/**
+ * A listener's own answer for one track, remembered forever.
+ *
+ * Kept apart from [LookupEntity] because it is not a cache: nothing expires it, nothing overwrites it,
+ * and no lookup is allowed to disagree with it.
+ */
+@Entity(tableName = "scrobble_fix")
+data class FixEntity(
+    @PrimaryKey val trackId: Long,
+    val artist: String,
+    val title: String,
+    val savedAt: Long,
+)
+
 @Entity(tableName = "scrobble_lookup")
 data class LookupEntity(
     @PrimaryKey val key: String,
@@ -140,6 +154,15 @@ interface NorppaDb {
     @Query("SELECT * FROM track_cache WHERE id = :id")
     suspend fun track(id: Long): TrackEntity?
 
+    @Query("SELECT * FROM scrobble_fix WHERE trackId = :trackId")
+    suspend fun fix(trackId: Long): FixEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putFix(row: FixEntity)
+
+    @Query("DELETE FROM scrobble_fix WHERE trackId = :trackId")
+    suspend fun deleteFix(trackId: Long)
+
     @Query("SELECT * FROM scrobble_lookup WHERE key = :key")
     suspend fun lookup(key: String): LookupEntity?
 
@@ -176,8 +199,8 @@ interface NorppaDb {
 }
 
 @Database(
-    entities = [TrackEntity::class, LookupEntity::class, SampleEntity::class, HistoryEntity::class],
-    version = 7,
+    entities = [TrackEntity::class, LookupEntity::class, SampleEntity::class, HistoryEntity::class, FixEntity::class],
+    version = 8,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -257,6 +280,20 @@ abstract class NorppaDatabase : RoomDatabase() {
          * play of a track, so each of those stamps becomes one history row — the moments the app
          * already knew about — and every play from here on adds its own.
          */
+        /**
+         * Adds the remembered corrections. One row per track the listener has fixed, keyed by SoundCloud
+         * id: a new table, so no existing row is touched.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `scrobble_fix` (" +
+                        "`trackId` INTEGER NOT NULL, `artist` TEXT NOT NULL, `title` TEXT NOT NULL, " +
+                        "`savedAt` INTEGER NOT NULL, PRIMARY KEY(`trackId`))"
+                )
+            }
+        }
+
         val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(

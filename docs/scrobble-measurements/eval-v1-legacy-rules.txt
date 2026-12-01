@@ -1,0 +1,14 @@
+== v1 (rules before the rework) on 25003 held-out labels
+   artist field exact   90.5%
+   title exact          90.3%
+   both exact           88.2%
+   a reading was given  100.0%
+   worst cases:
+     «Paranoimia '89 (7" Edit) - Art of Noise» want 'Art of Noise' / 'Paranoimia '89 (7" Edit)' got 'Paranoimia '89 (7" Edit)' / 'Art of Noise'
+     «Something Is Missing (The Reconstruction of a Dream Radio Edit) - Art of Noise» want 'Art of Noise' / 'Something Is Missing (The Reconstruction of a Dream Radio Edit)' got 'null' / 'Something Is Missing (The Reconstruction of a Dream Radio Edit) - Art of Noise'
+     «Your Dream or Mine (Way Out West's Clubbable Club Mix) - Art of Noise» want 'Art of Noise' / 'Your Dream or Mine (Way Out West's Clubbable Club Mix)' got 'null' / 'Your Dream or Mine (Way Out West's Clubbable Club Mix) - Art of Noise'
+     «Art of Noise - Moments in Love (134 - 174 Ternion Sound Bootleg)» want '134 - 174 Ternion Sound' / 'Moments in Love (134 - 174 Ternion Sound Bootleg)' got 'Art of Noise' / 'Art of Noise - Moments in Love (134 - 174 Ternion Sound Bootleg)'
+     «This Is the One (Remastered)» want 'The Stone Roses' / 'This Is the One (Remastered)' got 'null' / 'This Is the One (Remastered)'
+     «I Am the Resurrection (Highly Resurrected Dub)» want 'The Stone Roses' / 'I Am the Resurrection (Highly Resurrected Dub)' got 'null' / 'I Am the Resurrection (Highly Resurrected Dub)'
+     «Alanis Morissette - You Oughta Know (The Jimmy the Saint Blend)» want 'The Jimmy the Saint' / 'You Oughta Know (The Jimmy the Saint Blend)' got 'The Jimmy the Saint' / 'Alanis Morissette - You Oughta Know (The Jimmy the Saint Blend)'
+     «Uninvited (Freemasons Remix)» want 'Alanis Morissette' / 'Uninvited (Freemasons Remix)' got 'null' / 'Uninvited (Freemasons Remix)'
