@@ -54,4 +54,26 @@ class BundledModelTest {
         assertTrue(identity == null || identity.artist == "unheardofaccount")
         if (identity == null) assertEquals("qwvxz - plin", track.title)
     }
+
+    /**
+     * A container word at the end of a credit is not always a container: "DJ Promo" is a name, and
+     * cutting it to "DJ" scrobbles the track to a different artist altogether.
+     */
+    @Test
+    fun keepsANameThatEndsInAContainerWord() {
+        val track = Track(
+            id = 4L,
+            title = "DJ Promo - Shut Up!",
+            genre = "Early Hardcore",
+            user = User(username = "Early Hardcore Channel"),
+        )
+        val identity = ScrobbleRules.normalize(track, model)
+        assertEquals("DJ Promo", identity?.artist)
+        assertEquals("Shut Up!", identity?.title)
+
+        // Still a container when a whole credit is left in front of the word.
+        val label = Track(id = 5L, title = "Kontor Records Promo - Song", user = User(username = "Kontor Records"))
+        assertEquals("Kontor Records", ScrobbleRules.normalize(label, model)?.artist)
+    }
+
 }

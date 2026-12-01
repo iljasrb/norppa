@@ -524,7 +524,13 @@ object ScrobbleRules {
         var prefix = INVISIBLE.replace(left, "")
         prefix = TRACK_NUMBER.replace(prefix, "")
         prefix = LEADING_TAG.replace(prefix, "")
-        prefix = PRESENTER_TAIL.replace(prefix, "")
+        prefix = PRESENTER_TAIL.replace(prefix) { match ->
+            // "DJ Promo - Shut Up!" is a name, not a container: the trailing word only goes when a
+            // credit is still left in front of it, or when the word is a presenter verb that ends
+            // no name. Truncating an artist is a wrong scrobble; leaving a stray word is only messy.
+            val before = prefix.substring(0, match.range.first)
+            if (PRESENTER_VERB.containsMatchIn(match.value) || words(fold(before)).size >= 2) "" else match.value
+        }
         return SPACES.replace(prefix, " ").trim(' ', ',', ';', '-', '–', '—', '|')
     }
 
@@ -701,6 +707,7 @@ object ScrobbleRules {
     fun creditsOverlap(first: String, second: String): Boolean =
         credits(first).any { it in credits(second) }
 
+
     private fun credits(name: String): Set<String> = CREDIT_SPLIT.split(name)
         .mapNotNull { part -> fold(part).takeIf { it.isNotEmpty() } }
         .toSet()
@@ -759,11 +766,14 @@ object ScrobbleRules {
     /** …and so is a leading catalogue tag ("[BOFU2016] ", "[HCTK-002] "). */
     private val LEADING_TAG = Regex("^(?:\\[[^\\]]{1,24}\\]\\s*)+")
 
-    /** …and a trailing presenter credit ("… PRESENTS"). */
+    /** …and a trailing presenter credit ("… PRESENTS") or container word ("… Promo"). */
     private val PRESENTER_TAIL = Regex(
         "\\s*\\b(?:presents|pres\\.?|promo|special|vol\\.?|mixtape|compilation)\\s*$",
         RegexOption.IGNORE_CASE,
     )
+
+    /** Only a verb form of [PRESENTER_TAIL] can never be the last word of a name. */
+    private val PRESENTER_VERB = Regex("\\b(?:presents|pres\\.?)\\b", RegexOption.IGNORE_CASE)
 
     /** Zero-width and bidirectional characters survive copying and break exact matching. */
     private val INVISIBLE = Regex("[\\u200b-\\u200f\\u202a-\\u202e\\u2060\\ufeff]")
