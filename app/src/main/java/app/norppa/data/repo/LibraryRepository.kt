@@ -1,11 +1,13 @@
 package app.norppa.data.repo
 
+import android.util.Log
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.SessionStore
+import app.norppa.data.remote.BridgeResponse
 import app.norppa.data.remote.WebBridge
 import app.norppa.data.scrobble.TrackNormalizer
 import app.norppa.di.ApplicationScope
@@ -116,16 +118,29 @@ class LibraryRepository @Inject constructor(
 
         val viaBridge = runCatching { webBridge.request(method, path) }.getOrNull()
         val ok = when {
-            viaBridge == null -> okHttpWrite(me, track.id, liked)
-            accepted(viaBridge.code) -> true
-            // The bridge could not run (no WebView, page never became usable). A plain client is
-            // usually refused by the edge, but it costs one request and sometimes lands.
-            viaBridge.transport -> okHttpWrite(me, track.id, liked)
-            else -> false
+            viaBridge != null && accepted(viaBridge.code) -> true
+            // Either the bridge could not run at all, or it ran and SoundCloud's edge refused it —
+            // the usual reason being a captcha challenge, which this WebView cannot answer. A plain
+            // client is refused more often than not, but a refusal there is no worse than the one
+            // just received, and when the WebView is being challenged it is the only route left. Not
+            // falling back here is what made every like fail once the bridge started working.
+            else -> {
+                debugRefusal(method, path, viaBridge)
+                okHttpWrite(me, track.id, liked)
+            }
         }
         if (!ok) db.setLiked(track.id, !liked, System.currentTimeMillis())
         normalizer.invalidate()
         ok
+    }
+
+    /**
+     * The bridge's refusal, written down once per failed write. Without it a captcha challenge is
+     * indistinguishable from a broken login: both look like "the button does nothing".
+     */
+    private fun debugRefusal(method: String, path: String, bridge: BridgeResponse?) {
+        val why = bridge?.let { "${it.code} ${it.body.take(160)}" } ?: "no bridge"
+        Log.w(TAG, "$method ${path.substringAfter("soundcloud.com")} refused: $why")
     }
 
     private suspend fun okHttpWrite(me: Long, trackId: Long, liked: Boolean): Boolean =
@@ -149,11 +164,13 @@ class LibraryRepository @Inject constructor(
 
         val viaBridge = runCatching { webBridge.request(method, path) }.getOrNull()
         val ok = when {
-            viaBridge == null -> okHttpFollow(targetUserId, follow)
-            accepted(viaBridge.code) -> true
-            // No usable WebView: a plain client is usually refused, but it costs one request.
-            viaBridge.transport -> okHttpFollow(targetUserId, follow)
-            else -> false
+            viaBridge != null && accepted(viaBridge.code) -> true
+            // See [setLiked]: a refused bridge answer is the edge, not the request, so the plain
+            // client gets its one attempt either way.
+            else -> {
+                debugRefusal(method, path, viaBridge)
+                okHttpFollow(targetUserId, follow)
+            }
         }
         if (ok) music.forgetFollowings()
         ok
@@ -259,5 +276,8 @@ class LibraryRepository @Inject constructor(
     private companion object {
         /** How long a locally stored like survives a server list that does not mention it yet. */
         const val LIKE_SYNC_GRACE_MS = 10 * 60_000L
+
+        /** Tag for a refused write, so a captcha challenge can be told from a broken session. */
+        const val TAG = "NorppaWrite"
     }
 }
