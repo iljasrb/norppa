@@ -182,13 +182,22 @@ class MusicRepository @Inject constructor(
         }.getOrDefault(emptyList())
     }
 
-    suspend fun searchTracks(query: String, offset: Int = 0, limit: Int = 30): List<Track> =
+    suspend fun searchTracks(query: String, offset: Int = 0, limit: Int = 20): List<Track> =
         withContext(Dispatchers.IO) {
             runCatching { api.searchTracks(query, limit, offset).collection }.getOrDefault(emptyList())
         }
 
     suspend fun searchUsers(query: String): List<User> = withContext(Dispatchers.IO) {
         runCatching { api.searchUsers(query).collection }.getOrDefault(emptyList())
+    }
+
+    /**
+     * The Albums tab. api-v2 keeps albums in a search of their own, but hands them back as playlist
+     * resources: `set_type` says album, single, EP or compilation, and `is_album` is true for all of
+     * them — an EP is an album here, which is why the flag is not used to narrow the list further.
+     */
+    suspend fun searchAlbums(query: String): List<Playlist> = withContext(Dispatchers.IO) {
+        runCatching { api.searchAlbums(query).collection }.getOrDefault(emptyList())
     }
 
     suspend fun searchPlaylists(query: String): List<Playlist> = withContext(Dispatchers.IO) {
