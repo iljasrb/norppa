@@ -81,6 +81,7 @@ internal class TitleParser(
 
         val baseArtist = ownership.artist
             ?.let { normaliseCredit(it) }
+            ?.let { stripGenre(it, input.genre) }
             ?.let { stripDecorations(it, corroborated(it, uploaderName, publisher)) }
             ?.takeIf { it.isNotEmpty() }
         val baseTitle = cleanTitleText(stripBareVersion(best.titleRaw, chain))
@@ -553,6 +554,15 @@ internal class TitleParser(
                 val trimmed = removeCredits(base, last.makers)
                 if (trimmed.isNotEmpty()) return Ownership(trimmed, best.source)
             }
+            // The release credits every act on it, and the dash names one of them: "USH | Boiler Floor"
+            // on a release credited to "Gotec, USH" is Gotec and USH's record, and crediting USH alone
+            // loses the second act the release names. A release that credits one name says nothing the
+            // dash has not already said, so the dash side stands.
+            val releaseActs = publisher?.takeIf { Text.credits(it).size > 1 && sharesCredit(base, it) }
+            if (releaseActs != null) {
+                reasons += "the release credits several acts, ${base.take(28)} among them, so the credit is all of them"
+                return Ownership(releaseActs, IdentitySource.PUBLISHER)
+            }
             return Ownership(base, best.source)
         }
         // Nothing names the original act. An uncleared version still has an author: its maker.
@@ -679,6 +689,23 @@ internal class TitleParser(
             if (kept.isEmpty()) part else kept.joinToString(" ")
         }
         return trimmed.joinToString(" & ").trim()
+    }
+
+    /**
+     * A genre tag the uploader appended to their own name is not part of the name: "l19u1d PHONK"
+     * uploading a Phonk track is l19u1d. Only the last word of an act goes, only when it is a word of
+     * the upload's genre, and never the whole name; a tag of one or two characters is left alone
+     * because it would match initials. The title keeps its words: the tag was added to the credit.
+     */
+    private fun stripGenre(artist: String, genre: String?): String {
+        val tags = Text.fold(genre.orEmpty()).split(' ').filter { it.length >= 3 }.toSet()
+        if (tags.isEmpty()) return artist
+        val parts = VersionLexicon.joiners.split(artist).map { it.trim() }.filter { it.isNotEmpty() }
+        val kept = parts.map { part ->
+            val words = Text.words(part)
+            if (words.size > 1 && Text.fold(words.last()) in tags) words.dropLast(1).joinToString(" ") else part
+        }
+        return kept.joinToString(" & ")
     }
 
     private fun removeCredits(artist: String, minus: List<String>): String {

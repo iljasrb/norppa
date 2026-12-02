@@ -26,17 +26,18 @@ class ScrobbleParserTest {
     )
     private val parser = TitleParser(model)
 
-    private fun parse(title: String, uploader: String = "", publisher: String? = null) =
-        parser.parse(TitleInput(title = title, uploader = uploader, publisherArtist = publisher))
+    private fun parse(title: String, uploader: String = "", publisher: String? = null, genre: String? = null) =
+        parser.parse(TitleInput(title = title, uploader = uploader, publisherArtist = publisher, genre = genre))
 
     private fun assertIdentity(
         title: String,
         uploader: String = "",
         publisher: String? = null,
+        genre: String? = null,
         artist: String?,
         song: String,
     ) {
-        val result = parse(title, uploader, publisher)
+        val result = parse(title, uploader, publisher, genre)
         assertEquals("artist of «$title»", artist, result.artist)
         assertEquals("title of «$title»", song, result.title)
     }
@@ -338,6 +339,78 @@ class ScrobbleParserTest {
         val result = parse("DJ Distortion X Mc Raw X Bass D X King Matthew - Hardcore", uploader = "dj distortion")
         assertEquals("DJ Distortion & Mc Raw & Bass D & King Matthew", result.artist)
         assertEquals("Hardcore", result.title)
+    }
+
+    // ---- the release credit is the credit ----
+
+    @Test
+    fun `a release that credits two acts is credited to both`() {
+        // The dash names one of them, and crediting it alone loses the act the release also names.
+        assertIdentity(
+            title = "USH | Boiler Floor - Gotec Club | 2H Hard Industrial Set",
+            uploader = "USH",
+            publisher = "Gotec, USH",
+            artist = "Gotec & USH",
+            song = "Boiler Floor - Gotec Club | 2H Hard Industrial Set",
+        )
+    }
+
+    @Test
+    fun `a release that credits one act leaves the dash as it is`() {
+        // One name says nothing the dash has not already said, so there is no list to credit.
+        assertIdentity(
+            title = "USH | Boiler Floor - Gotec Club | 2H Hard Industrial Set",
+            uploader = "USH",
+            publisher = "USH",
+            artist = "USH",
+            song = "Boiler Floor - Gotec Club | 2H Hard Industrial Set",
+        )
+    }
+
+    @Test
+    fun `an uncleared version of a two-act release still belongs to its maker`() {
+        assertIdentity(
+            title = "USH | Boiler Floor (Czyser Bootleg)",
+            uploader = "Czyser",
+            publisher = "Gotec, USH",
+            artist = "Czyser",
+            song = "Boiler Floor (Czyser Bootleg)",
+        )
+    }
+
+    // ---- the genre tag an uploader appends ----
+
+    @Test
+    fun `a genre tag appended to the act is not part of the name`() {
+        // The uploader tagged their own credit with the genre; the act is the name before it, and the
+        // song keeps every word it was given.
+        assertIdentity(
+            title = "l19u1d PHONK - ПХОНК",
+            uploader = "l19u1d",
+            genre = "Phonk",
+            artist = "l19u1d",
+            song = "ПХОНК",
+        )
+    }
+
+    @Test
+    fun `the genre tag is read whatever case it is typed in`() {
+        for (genre in listOf("Phonk", "phonk", "PHONK")) {
+            assertIdentity("l19u1d PHONK - ПХОНК", uploader = "l19u1d", genre = genre, artist = "l19u1d", song = "ПХОНК")
+        }
+    }
+
+    @Test
+    fun `only a last word the genre names is dropped`() {
+        assertIdentity("Phonk l19u1d - ПХОНК", uploader = "l19u1d", genre = "Phonk", artist = "Phonk l19u1d", song = "ПХОНК")
+        assertIdentity("l19u1d PHONK - ПХОНК", uploader = "l19u1d", genre = "Hardcore", artist = "l19u1d PHONK", song = "ПХОНК")
+        // "ID" is a genre an uploader tags with, and two letters are not a word to match a name on.
+        assertIdentity("l19u1d ID - ПХОНК", uploader = "l19u1d", genre = "ID", artist = "l19u1d ID", song = "ПХОНК")
+    }
+
+    @Test
+    fun `an act that is only the genre word keeps its name`() {
+        assertIdentity("PHONK - ПХОНК", uploader = "PHONK", genre = "Phonk", artist = "PHONK", song = "ПХОНК")
     }
 
     // ---- trusting less than a dash ----
