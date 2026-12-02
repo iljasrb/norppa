@@ -485,7 +485,13 @@ private fun NowPlayingSurface(
         val cardY = lerp(barTop, 0.dp, progress)
         val cardW = lerp(screenW - 20.dp, screenW, progress)
         val cardH = lerp(barH, screenH, progress)
-        val shape = RoundedCornerShape(lerp(Dimens.nowPlayingCorner, 0.dp, progress))
+        // The spring overshoots on purpose — that is the bounce — and the card's position is
+        // allowed to follow it. A corner radius and an elevation are not: past the end of the
+        // travel they interpolate to negative, and a negative corner makes RoundedCornerShape
+        // throw the moment the layer is measured.
+        val settled = progress.coerceIn(0f, 1f)
+        val shape = RoundedCornerShape(lerp(Dimens.nowPlayingCorner, 0.dp, settled))
+        val elevation = lerp(12.dp, 0.dp, settled)
         val barAlpha = 1f - ramp(progress, 0.02f, 0.26f)
 
         // The page behind dims as the panel takes the screen. It owns no gestures, so a tap outside
@@ -500,7 +506,7 @@ private fun NowPlayingSurface(
             Modifier
                 .offset { IntOffset(cardX.roundToPx(), cardY.roundToPx()) }
                 .size(cardW, cardH)
-                .shadow(lerp(12.dp, 0.dp, progress), shape)
+                .shadow(elevation, shape)
                 .clip(shape)
                 .background(MaterialTheme.colorScheme.background)
                 .then(if (expanded) Modifier else Modifier.pullToOpen(onOpen, onDragBy, onRelease)),
