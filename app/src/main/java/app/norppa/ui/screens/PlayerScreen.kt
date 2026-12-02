@@ -1,5 +1,3 @@
-@file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
-
 package app.norppa.ui.screens
 
 import android.content.Context
@@ -17,6 +15,7 @@ import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -25,7 +24,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -37,11 +38,13 @@ import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,6 +57,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -143,9 +147,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -155,11 +161,12 @@ import app.norppa.data.model.Comment
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.model.TrackLinks
+import app.norppa.data.repo.ExportProgress
 import app.norppa.data.scrobble.ScrobblePreview
 import app.norppa.playback.AudioStats
-import app.norppa.ui.CoverBounds
+import app.norppa.playback.DownloadStatus
 import app.norppa.ui.LocalAppActions
-import app.norppa.ui.LocalNowPlaying
+import app.norppa.ui.LocalNowPlayingDrag
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.DetailRow
@@ -173,7 +180,7 @@ import app.norppa.ui.components.formatAge
 import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.components.trackCountLabel
-import app.norppa.ui.nowPlayingShared
+import app.norppa.ui.ramp
 import app.norppa.ui.theme.Dimens
 import coil.compose.AsyncImage
 import kotlin.math.abs
@@ -186,6 +193,14 @@ import kotlinx.coroutines.launch
 @Composable
 fun PlayerScreen(
     onBack: () -> Unit,
+    /** True while the surface is the open player: back and gestures may only act then. */
+    active: Boolean = true,
+    /**
+     * How far open the surface is, 0f..1f. The player is composed long before it is visible, so its
+     * parts fade in on this value rather than on their own entrances: the cover first, then the
+     * words, then the controls.
+     */
+    reveal: Float = 1f,
     viewModel: PlayerViewModel = hiltViewModel(),
     commentsViewModel: CommentsViewModel = hiltViewModel(),
 ) {
@@ -316,48 +331,31 @@ fun PlayerScreen(
         (shownPositionMs.toFloat() / duration).coerceIn(0f, 1f)
     } else 0f
 
-    val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val screenHeightPx = with(LocalDensity.current) {
-        LocalConfiguration.current.screenHeightDp.dp.toPx()
-    }
-    // A fifth of the screen: far enough that scrolling the queue can never reach it by accident.
-    val dismissThresholdPx = screenHeightPx * 0.18f
-    // The player does not slide itself in and out any more: it is poured out of the now-playing bar
-    // (see AppRoot). This offset is only ever moved by a finger on the swipe-down-to-close gesture.
-    var dragOffset by remember { mutableFloatStateOf(0f) }
-    var closing by remember { mutableStateOf(false) }
+    val queueState = rememberLazyListState()
+    val nowPlaying = LocalNowPlayingDrag.current
+    // Which pane the pill in the top bar is on, and which way a cover travelled.
+    var showQueue by rememberSaveable { mutableStateOf(false) }
+    var direction by remember { mutableIntStateOf(1) }
 
-    // The panel is still growing when the player appears, so its content arrives a beat later and
-    // rises the last few dp into place. One shot per opening.
-    val reveal = remember { Animatable(0f) }
-    val revealRisePx = with(LocalDensity.current) { 24.dp.toPx() }
-    LaunchedEffect(Unit) {
-        delay(110)
-        reveal.animateTo(1f, animationSpec = tween(210, easing = FastOutSlowInEasing))
-    }
+    val playing = if (state.queue.isEmpty()) 0 else state.index.coerceIn(0, state.queue.lastIndex)
+    val canSwipeForward = playing < state.queue.lastIndex
+    val canSwipeBack = playing > 0
 
-    // Every way out goes through here, and they all do the same thing: collapse into the bar. [then]
-    // runs first, so the page you are leaving the player for is already underneath while it shrinks.
-    fun requestClose(then: (() -> Unit)? = null) {
-        if (closing) return
-        closing = true
-        dragOffset = 0f
-        then?.invoke()
-        onBack()
-    }
+    // Every way out is the same way out: the surface is asked to go back to the bar, and the surface
+    // owns what that looks like.
+    BackHandler(enabled = active) { onBack() }
 
-    BackHandler { requestClose() }
-
-    // Swipe the whole player down to close it. The drag only starts once the list itself can no
-    // longer scroll up, otherwise it would fight the queue underneath.
-    val swipeToDismiss = remember {
+    // Pulling the surface down with the queue already at its top closes it. The drag is *reported* to
+    // the surface rather than animated here, so the panel follows the finger and the release decides
+    // on a distance or a velocity.
+    val pullToClose = remember(nowPlaying, queueState) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && dragOffset > 0f && available.y < 0f) {
-                    val consumed = available.y.coerceAtLeast(-dragOffset)
-                    dragOffset += consumed
-                    return Offset(0f, consumed)
+                if (source == NestedScrollSource.UserInput && available.y < 0f &&
+                    (nowPlaying?.progress() ?: 1f) < 1f
+                ) {
+                    nowPlaying?.dragBy(available.y)
+                    return Offset(0f, available.y)
                 }
                 return Offset.Zero
             }
@@ -368,469 +366,651 @@ fun PlayerScreen(
                 source: NestedScrollSource,
             ): Offset {
                 if (source == NestedScrollSource.UserInput && available.y > 0f &&
-                    !listState.canScrollBackward
+                    !queueState.canScrollBackward
                 ) {
-                    dragOffset += available.y
+                    nowPlaying?.dragBy(available.y)
                     return Offset(0f, available.y)
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (dragOffset > 0f) {
-                    // Distance only: a fling still fires when the gesture mostly scrolled the queue
-                    // back to the top, and that must not throw the player away.
-                    if (dragOffset > dismissThresholdPx) {
-                        closing = true
-                        // The collapse is the exit now; the offset is only what the finger is still
-                        // owed, so it is paid back as the player shrinks instead of sliding away.
-                        val owed = dragOffset
-                        scope.launch {
-                            animate(owed, 0f, animationSpec = tween(140)) { v, _ -> dragOffset = v }
-                        }
-                        onBack()
-                    } else {
-                        animate(dragOffset, 0f, animationSpec = tween(240)) { v, _ -> dragOffset = v }
-                    }
-                }
+                nowPlaying?.release(available.y)
                 return Velocity.Zero
             }
         }
     }
 
-    // Which pane the pill in the top bar is on. The player itself fits a phone without scrolling,
-    // so the queue is a second pane rather than a list glued underneath the cover.
-    var showQueue by rememberSaveable { mutableStateOf(false) }
-    // +1 when the cover travelled left (forward in the queue), -1 when it travelled right: the
-    // incoming cover and title slide in from the side you would expect to find them.
-    var direction by remember { mutableIntStateOf(1) }
-    LaunchedEffect(showQueue) { listState.scrollToItem(0) }
-
-    val playing = if (state.queue.isEmpty()) 0 else state.index.coerceIn(0, state.queue.lastIndex)
-    val canSwipeForward = playing < state.queue.lastIndex
-    val canSwipeBack = playing > 0
-
-    val nowPlaying = LocalNowPlaying.current
-
-    Box(
+    // Top bar, a middle that takes every dp left over, then the three fixed rows that may never be
+    // pushed off: the seek bar, the transport and the action pills.
+    Column(
         Modifier
             .fillMaxSize()
-            .offset { IntOffset(0, dragOffset.roundToInt()) }
-            .nestedScroll(swipeToDismiss),
+            .nestedScroll(pullToClose)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
     ) {
-        // The panel is the now-playing bar's card, grown: it is the shared element, so the colour
-        // and bounds are one continuous thing across the handover. It paints itself because the
-        // player sits over the screen underneath — otherwise that screen reads through it.
+        val barIn = ramp(reveal, 0.30f, 0.70f)
+        Box(Modifier.graphicsLayer { alpha = barIn }) {
+            PlayerTopBar(
+                showQueue = showQueue,
+                onShowQueue = { showQueue = it },
+                preparing = state.preparing,
+                onClose = { onBack() },
+            )
+        }
+
         Box(
             Modifier
-                .matchParentSize()
-                .nowPlayingShared("now-playing-surface")
-                .background(MaterialTheme.colorScheme.background),
-        )
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    alpha = reveal.value
-                    translationY = revealRisePx * (1f - reveal.value)
-                }
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(bottom = 24.dp),
+                .weight(1f)
+                .fillMaxWidth(),
         ) {
-            item(key = "top") {
-                PlayerTopBar(
-                    showQueue = showQueue,
-                    onShowQueue = { showQueue = it },
-                    preparing = state.preparing,
-                    onClose = { requestClose() },
-                )
-            }
-
-            if (!showQueue) {
-                item(key = "cover") {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        SwipeableCover(
-                            canSwipeForward = canSwipeForward,
-                            canSwipeBack = canSwipeBack,
-                            modifier = Modifier
-                                .nowPlayingShared("now-playing-cover", CoverBounds, cornerPercent = 12)
-                                .fillMaxWidth()
-                                .widthIn(max = 420.dp)
-                                .aspectRatio(1f),
-                            onSwipe = { travelled ->
-                                direction = if (travelled < 0) 1 else -1
-                                if (travelled < 0) {
-                                    playback.next()
-                                } else {
-                                    // The swipe is a track change, so it does not go through
-                                    // previous(): that one restarts a track three seconds in, and a
-                                    // cover that flew off the edge has to bring another one back.
-                                    playback.playAt(playing - 1)
-                                }
-                            },
-                        ) {
-                            AnimatedContent(
-                                targetState = track,
-                                transitionSpec = { trackChange(direction, distanceDivisor = 3) },
-                                label = "cover",
-                            ) { shown ->
-                                PlayerCover(shown.artwork_url)
-                            }
-                        }
-                    }
-                }
-
-                item(key = "title") {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AnimatedContent(
-                            targetState = track,
-                            modifier = Modifier
-                                .weight(1f)
-                                .nowPlayingShared("now-playing-title", CoverBounds),
-                            transitionSpec = { trackChange(direction, distanceDivisor = 6) },
-                            label = "title",
-                        ) { shown ->
-                            Column {
-                                Text(
-                                    shown.title,
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val artistId = shown.user?.id
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .then(
-                                            if (artistId != null) {
-                                                Modifier.clickable {
-                                                    requestClose { actions.openArtist(artistId) }
-                                                }
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                        .padding(vertical = 2.dp, horizontal = 1.dp),
-                                ) {
-                                    Text(
-                                        shown.artist,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (artistId != null) {
-                                        Icon(
-                                            Icons.Filled.ChevronRight,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        LikePill(liked = track.id in likedIds) { viewModel.toggleLike(track) }
-                    }
-                }
-
-                item(key = "seek") {
-                    // The seek bar spans the full width, so its ends sit inside the system's
-                    // edge-swipe (back) zone: without this, starting a drag near either edge runs
-                    // the predictive-back animation and slides the player down instead of scrubbing.
-                    Column(
-                        Modifier
-                            .padding(horizontal = 16.dp)
-                            .systemGestureExclusion(),
-                    ) {
-                        SlimSeekBar(
-                            fraction = fraction,
-                            onValueChange = {
-                                dragging = true
-                                dragValue = it
-                            },
-                            onValueChangeFinished = {
-                                val target = (dragValue * duration).toLong()
-                                dragging = false
-                                pendingSeekMs = target
-                                playback.seekTo(target)
-                            },
-                        )
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                formatDuration(shownPositionMs),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                formatDuration(duration),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-
-                item(key = "transport") {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        CircleTransport(
-                            icon = Icons.Filled.SkipPrevious,
-                            contentDescription = "Previous",
-                            onClick = playback::previous,
-                        )
-                        PlayPill(
-                            isPlaying = state.isPlaying,
-                            buffering = state.buffering,
-                            onToggle = playback::togglePlayPause,
-                            modifier = Modifier.weight(1f),
-                        )
-                        CircleTransport(
-                            icon = Icons.Filled.SkipNext,
-                            contentDescription = "Next",
-                            onClick = playback::next,
-                        )
-                    }
-                }
-
-                item(key = "actions") {
-                    val status = downloadStatuses[track.id]
-                    val pending = track.id in pendingDownloads
-                    val active = status != null && status.isActive
-                    val cached = status?.isComplete == true
-                    val exporting = exports[track.id]
-                    val canExport = viewModel.hasOriginal(track)
-                    // Only a track that still knows its page can be shared: one recovered from a
-                    // download with no stored JSON has no permalink.
-                    val shareLink = TrackLinks.permalink(track)
-                    var downloadMenu by remember { mutableStateOf(false) }
-                    var overflowMenu by remember { mutableStateOf(false) }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ActionPill(onClick = playback::toggleShuffle, selected = state.shuffle) {
-                            Icon(
-                                Icons.Filled.Shuffle,
-                                contentDescription = "Shuffle",
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        ActionPill(onClick = playback::toggleRepeat, selected = state.repeatAll) {
-                            Icon(
-                                Icons.Filled.Repeat,
-                                contentDescription = "Repeat",
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        ActionPill(onClick = { showAddToPlaylist = true }) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.PlaylistAdd,
-                                contentDescription = "Add to playlist",
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        // A plain IconButton cannot host this: it clips its content to the 48dp
-                        // circle, which would put the count on the circle's corner rather than on
-                        // the glyph's. Here the pill is the touch target and the badge hugs the icon.
-                        ActionPill(
-                            onClick = {
-                                showComments = true
-                                commentsViewModel.load(track.id, track.comment_count ?: 0L)
-                            },
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    // The sheet's total is live: posting or deleting inside it
-                                    // changes the count, and the track still carries the snapshot
-                                    // it was queued with.
-                                    val count = if (commentsState.trackId == track.id) {
-                                        commentsState.total
-                                    } else {
-                                        track.comment_count ?: 0L
-                                    }
-                                    if (count > 0) {
-                                        Badge(
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                                        ) {
-                                            Text(formatCount(count))
-                                        }
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.Comment,
-                                    contentDescription = "Comments",
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                        Box {
-                            // Tapping the button only opens a menu when there is actually a choice
-                            // to make; otherwise it keeps meaning "save this one for offline".
-                            val hasChoice = canExport || cached || active || pending || exporting != null
-                            ActionPill(
-                                onClick = {
-                                    when {
-                                        pending || active -> viewModel.removeDownload(track.id)
-                                        exporting != null -> Unit
-                                        hasChoice -> downloadMenu = true
-                                        else -> viewModel.download(track)
-                                    }
-                                },
-                                selected = cached || active,
-                            ) {
-                                when {
-                                    pending -> CircularProgressIndicator(
-                                        Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    exporting != null -> ProgressWithPercent(exporting.fraction)
-                                    active -> ProgressWithPercent(status?.progress ?: 0f)
-                                    cached -> Icon(
-                                        Icons.Filled.CheckCircle,
-                                        contentDescription = "Downloaded",
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                    else -> Icon(
-                                        Icons.Filled.Download,
-                                        contentDescription = "Download",
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                            DropdownMenu(expanded = downloadMenu, onDismissRequest = { downloadMenu = false }) {
-                                // The cache copy and the exported original are different things:
-                                // one plays inside the app with no network, the other is a file you
-                                // own.
-                                if (!cached && !active && !pending) {
-                                    DropdownMenuItem(
-                                        text = { Text("Download") },
-                                        onClick = {
-                                            downloadMenu = false
-                                            viewModel.download(track)
-                                        },
-                                    )
-                                }
-                                if (cached) {
-                                    DropdownMenuItem(
-                                        text = { Text("Delete download") },
-                                        onClick = {
-                                            downloadMenu = false
-                                            viewModel.removeDownload(track.id)
-                                        },
-                                    )
-                                }
-                                if (canExport) {
-                                    DropdownMenuItem(
-                                        text = { Text("Export Original (Free DL)") },
-                                        onClick = {
-                                            downloadMenu = false
-                                            viewModel.exportOriginal(track)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        // A dead-looking pill in a fixed slot says the track has no page without
-                        // moving the row around, which is why it is disabled rather than hidden.
-                        ActionPill(
-                            onClick = { shareTrack(context, shareLink) },
-                            enabled = shareLink != null,
-                        ) {
-                            Icon(
-                                Icons.Filled.Share,
-                                contentDescription = "Share track",
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Box {
-                            // Everything that is a look rather than an action lives here, so the
-                            // row stays five shapes wide on the narrowest phone.
-                            ActionPill(onClick = { overflowMenu = true }) {
-                                Icon(
-                                    Icons.Filled.MoreVert,
-                                    contentDescription = "More options",
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            DropdownMenu(expanded = overflowMenu, onDismissRequest = { overflowMenu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Stream details") },
-                                    onClick = {
-                                        overflowMenu = false
-                                        showDetails = true
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            } else if (state.queue.size > 1) {
-                val upcoming = state.queue.size - playing - 1
-                item(key = "queue-header") {
-                    SectionHeader(
-                        "Queue",
-                        subtitle = when (upcoming) {
-                            0 -> "Nothing after this"
-                            1 -> "1 track next"
-                            else -> "$upcoming tracks next"
-                        },
-                    )
-                }
-                // The playing track first, then everything that will follow it. The rows below the
-                // current one are not resolved yet — they get their URL when they are nearly on — so
-                // tapping one is a request, not a seek, which is why this list is the queue and not
-                // the player's playlist.
-                itemsIndexed(state.queue.drop(playing), key = { _, queueTrack -> queueTrack.id }) { offset, queueTrack ->
-                    val position = playing + offset
-                    TrackRow(
-                        track = queueTrack,
-                        isCurrent = position == playing,
+            AnimatedContent(
+                targetState = showQueue,
+                transitionSpec = { paneChange() },
+                modifier = Modifier.fillMaxSize(),
+                label = "pane",
+            ) { queue ->
+                if (queue) {
+                    QueuePane(
+                        queue = state.queue,
+                        playing = playing,
                         isPlaying = state.isPlaying,
-                        onClick = {
+                        listState = queueState,
+                        onPlayAt = { position ->
                             playback.playAt(position)
                             actions.openPlayer()
                         },
                     )
-                }
-            } else {
-                item(key = "queue-empty") {
-                    EmptyState("Nothing queued")
+                } else {
+                    NowPlayingPane(
+                        track = track,
+                        reveal = reveal,
+                        direction = direction,
+                        canSwipeForward = canSwipeForward,
+                        canSwipeBack = canSwipeBack,
+                        liked = track.id in likedIds,
+                        onSwipe = { travelled ->
+                            direction = if (travelled < 0) 1 else -1
+                            if (travelled < 0) {
+                                playback.next()
+                            } else {
+                                // The swipe is a track change, so it does not go through
+                                // previous(): that one restarts a track three seconds in, and a
+                                // cover that flew off the edge has to bring another one back.
+                                playback.playAt(playing - 1)
+                            }
+                        },
+                        onToggleLike = { viewModel.toggleLike(track) },
+                        onOpenArtist = { artistId ->
+                            actions.openArtist(artistId)
+                            onBack()
+                        },
+                    )
                 }
             }
         }
+
+        // The controls arrive after the cover and the words, as one block: the eye is meant to read
+        // the record first and the buttons second. They are fixed-height rows, so no screen is short
+        // enough to push the transport out of reach.
+        val controlsIn = ramp(reveal, 0.45f, 0.85f)
+        val risePx = with(LocalDensity.current) { 14.dp.toPx() }
+        Column(
+            Modifier.graphicsLayer {
+                alpha = controlsIn
+                translationY = risePx * (1f - controlsIn)
+            },
+        ) {
+        SeekBlock(
+            fraction = fraction,
+            positionLabel = formatDuration(shownPositionMs),
+            durationLabel = formatDuration(duration),
+            onValueChange = {
+                dragging = true
+                dragValue = it
+            },
+            onValueChangeFinished = {
+                val target = (dragValue * duration).toLong()
+                dragging = false
+                pendingSeekMs = target
+                playback.seekTo(target)
+            },
+        )
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            CircleTransport(
+                icon = Icons.Filled.SkipPrevious,
+                contentDescription = "Previous",
+                onClick = playback::previous,
+            )
+            PlayPill(
+                isPlaying = state.isPlaying,
+                buffering = state.buffering,
+                onToggle = playback::togglePlayPause,
+                modifier = Modifier.weight(1f),
+            )
+            CircleTransport(
+                icon = Icons.Filled.SkipNext,
+                contentDescription = "Next",
+                onClick = playback::next,
+            )
+        }
+
+        ActionRows(
+            track = track,
+            shuffle = state.shuffle,
+            repeatAll = state.repeatAll,
+            onShuffle = playback::toggleShuffle,
+            onRepeat = playback::toggleRepeat,
+            onAddToPlaylist = { showAddToPlaylist = true },
+            onComments = {
+                showComments = true
+                commentsViewModel.load(track.id, track.comment_count ?: 0L)
+            },
+            commentCount = if (commentsState.trackId == track.id) {
+                commentsState.total
+            } else {
+                track.comment_count ?: 0L
+            },
+            download = downloadStatuses[track.id],
+            pendingDownload = track.id in pendingDownloads,
+            export = exports[track.id],
+            canExport = viewModel.hasOriginal(track),
+            onDownload = { viewModel.download(track) },
+            onRemoveDownload = { viewModel.removeDownload(track.id) },
+            onExportOriginal = { viewModel.exportOriginal(track) },
+            onDetails = { showDetails = true },
+        )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Panes
+// ---------------------------------------------------------------------------------------------
+
+/** How much of the middle pane the title block keeps for itself, cover sizing works from this. */
+private val TitleBlockReserve = 120.dp
+
+/** The cover never grows past this, and never shrinks below the point where it is a cover. */
+private val CoverSizeMax = 420.dp
+private val CoverSizeMin = 96.dp
+
+/**
+ * The cover and the title, in whatever height is left over. The cover is sized from the space that
+ * is actually there — a short phone shrinks the cover rather than scrolling the transport away, and a
+ * tall one gets the big square the layout is built around.
+ */
+@Composable
+private fun NowPlayingPane(
+    track: Track,
+    reveal: Float,
+    direction: Int,
+    canSwipeForward: Boolean,
+    canSwipeBack: Boolean,
+    liked: Boolean,
+    onSwipe: (Int) -> Unit,
+    onToggleLike: () -> Unit,
+    onOpenArtist: (Long) -> Unit,
+) {
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp),
+    ) {
+        val side = minOf(maxWidth, maxHeight - TitleBlockReserve).coerceIn(CoverSizeMin, CoverSizeMax)
+        // The artwork fades where it stands — it never travels between the bar and the panel — and
+        // grows a hair as it arrives.
+        val coverIn = ramp(reveal, 0.10f, 0.50f)
+        val coverScale = 0.92f + 0.08f * ramp(reveal, 0.10f, 0.62f)
+        val titleIn = ramp(reveal, 0.32f, 0.72f)
+        val titleRisePx = with(LocalDensity.current) { 10.dp.toPx() }
+        Column(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            SwipeableCover(
+                canSwipeForward = canSwipeForward,
+                canSwipeBack = canSwipeBack,
+                modifier = Modifier
+                    .size(side)
+                    .graphicsLayer {
+                        alpha = coverIn
+                        scaleX = coverScale
+                        scaleY = coverScale
+                    },
+                onSwipe = onSwipe,
+            ) {
+                AnimatedContent(
+                    targetState = track,
+                    transitionSpec = { trackChange(direction, distanceDivisor = 3) },
+                    label = "cover",
+                ) { shown ->
+                    PlayerCover(shown.artwork_url)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = titleIn
+                        translationY = titleRisePx * (1f - titleIn)
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AnimatedContent(
+                    targetState = track,
+                    modifier = Modifier.weight(1f),
+                    transitionSpec = { trackChange(direction, distanceDivisor = 6) },
+                    label = "title",
+                ) { shown ->
+                    Column {
+                        Text(
+                            shown.title,
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val artistId = shown.user?.id
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .then(
+                                    if (artistId != null) {
+                                        Modifier.clickable { onOpenArtist(artistId) }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .padding(vertical = 2.dp, horizontal = 1.dp),
+                        ) {
+                            Text(
+                                shown.artist,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (artistId != null) {
+                                Icon(
+                                    Icons.Filled.ChevronRight,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                LikePill(liked = liked, onToggle = onToggleLike)
+            }
+        }
+    }
+}
+
+/**
+ * The queue: the playing track first, then everything that will follow it. The rows below the current
+ * one are not resolved yet — they get their URL when they are nearly on — so tapping one is a request,
+ * not a seek, which is why this is the queue and not the player's playlist.
+ */
+@Composable
+private fun QueuePane(
+    queue: List<Track>,
+    playing: Int,
+    isPlaying: Boolean,
+    listState: LazyListState,
+    onPlayAt: (Int) -> Unit,
+) {
+    if (queue.size <= 1) {
+        EmptyState("Nothing queued")
+        return
+    }
+    val upcoming = queue.size - playing - 1
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+    ) {
+        item(key = "queue-header") {
+            SectionHeader(
+                "Queue",
+                subtitle = when (upcoming) {
+                    0 -> "Nothing after this"
+                    1 -> "1 track next"
+                    else -> "$upcoming tracks next"
+                },
+            )
+        }
+        itemsIndexed(queue.drop(playing), key = { _, track -> track.id }) { offset, track ->
+            val position = playing + offset
+            TrackRow(
+                track = track,
+                isCurrent = position == playing,
+                isPlaying = isPlaying,
+                onClick = { onPlayAt(position) },
+            )
+        }
+    }
+}
+
+/** The two panes trade places; the one leaving lifts away, the one arriving rises into the gap. */
+private fun paneChange(): ContentTransform = ContentTransform(
+    targetContentEnter = fadeIn(tween(220)) +
+        slideInVertically(
+            animationSpec = spring(dampingRatio = 0.9f, stiffness = 480f),
+            initialOffsetY = { height -> height / 12 },
+        ),
+    initialContentExit = fadeOut(tween(140)) +
+        slideOutVertically(
+            animationSpec = spring(dampingRatio = 0.9f, stiffness = 480f),
+            targetOffsetY = { height -> -height / 24 },
+        ),
+    sizeTransform = SizeTransform(clip = false),
+)
+
+// ---------------------------------------------------------------------------------------------
+// The fixed rows
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The seek bar the app already had: the platform slider, thin track, round thumb, the two clocks
+ * underneath. It is deliberately not expressive — a seek bar is a thing you aim at, and the plain one
+ * is the one that is easiest to hit.
+ */
+@Composable
+private fun SeekBlock(
+    fraction: Float,
+    positionLabel: String,
+    durationLabel: String,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+) {
+    // The seek bar spans the full width, so its ends sit inside the system's edge-swipe (back) zone:
+    // without this, starting a drag near either edge runs the predictive-back animation and pulls the
+    // panel down instead of scrubbing.
+    Column(
+        Modifier
+            .padding(horizontal = 16.dp)
+            .systemGestureExclusion(),
+    ) {
+        Slider(
+            value = fraction,
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                positionLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                durationLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * Every action the app actually has, and nothing it does not: no equaliser and no sleep timer, because
+ * norppa has neither. Split over two rows so nothing shrinks below a 20dp glyph on a 360dp phone, and
+ * with stream details given its own pill instead of being buried in an overflow menu.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActionRows(
+    track: Track,
+    shuffle: Boolean,
+    repeatAll: Boolean,
+    onShuffle: () -> Unit,
+    onRepeat: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onComments: () -> Unit,
+    commentCount: Long,
+    download: DownloadStatus?,
+    pendingDownload: Boolean,
+    export: ExportProgress?,
+    canExport: Boolean,
+    onDownload: () -> Unit,
+    onRemoveDownload: () -> Unit,
+    onExportOriginal: () -> Unit,
+    onDetails: () -> Unit,
+) {
+    val context = LocalContext.current
+    val active = download != null && download.isActive
+    val cached = download?.isComplete == true
+    // Only a track that still knows its page can be shared: one recovered from a download with no
+    // stored JSON has no permalink.
+    val shareLink = TrackLinks.permalink(track)
+    var downloadMenu by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Row one: the two play modes, joined into one shape, and the diagnostic on its own.
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            JoinedToggle(
+                first = Toggle(shuffle, "Shuffle", Icons.Filled.Shuffle, onShuffle),
+                second = Toggle(repeatAll, "Repeat", Icons.Filled.Repeat, onRepeat),
+            )
+            Spacer(Modifier.weight(1f))
+            ActionPill(onClick = onDetails) {
+                Icon(
+                    Icons.Filled.Info,
+                    contentDescription = "Stream details",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        // Row two: the per-track actions. The comment count sits beside its glyph, not on its corner.
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ActionPill(onClick = onComments) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Comment,
+                        contentDescription = "Comments",
+                        modifier = Modifier.size(20.dp),
+                    )
+                    if (commentCount > 0) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            formatCount(commentCount),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Box {
+                // Tapping the button only opens a menu when there is actually a choice to make;
+                // otherwise it keeps meaning "save this one for offline".
+                val hasChoice = canExport || cached || active || pendingDownload || export != null
+                ActionPill(
+                    onClick = {
+                        when {
+                            pendingDownload || active -> onRemoveDownload()
+                            export != null -> Unit
+                            hasChoice -> downloadMenu = true
+                            else -> onDownload()
+                        }
+                    },
+                    selected = cached || active,
+                ) {
+                    when {
+                        pendingDownload -> CircularProgressIndicator(
+                            Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        export != null -> ProgressWithPercent(export.fraction)
+                        active -> ProgressWithPercent(download?.progress ?: 0f)
+                        cached -> Icon(
+                            Icons.Filled.CheckCircle,
+                            contentDescription = "Downloaded",
+                            modifier = Modifier.size(20.dp),
+                        )
+                        else -> Icon(
+                            Icons.Filled.Download,
+                            contentDescription = "Download",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                DropdownMenu(expanded = downloadMenu, onDismissRequest = { downloadMenu = false }) {
+                    // The cache copy and the exported original are different things: one plays
+                    // inside the app with no network, the other is a file you own.
+                    if (!cached && !active && !pendingDownload) {
+                        DropdownMenuItem(
+                            text = { Text("Download") },
+                            onClick = {
+                                downloadMenu = false
+                                onDownload()
+                            },
+                        )
+                    }
+                    if (cached) {
+                        DropdownMenuItem(
+                            text = { Text("Delete download") },
+                            onClick = {
+                                downloadMenu = false
+                                onRemoveDownload()
+                            },
+                        )
+                    }
+                    if (canExport) {
+                        DropdownMenuItem(
+                            text = { Text("Export Original (Free DL)") },
+                            onClick = {
+                                downloadMenu = false
+                                onExportOriginal()
+                            },
+                        )
+                    }
+                }
+            }
+            // A dead-looking pill in a fixed slot says the track has no page without moving the row
+            // around, which is why it is disabled rather than hidden.
+            ActionPill(
+                onClick = { shareTrack(context, shareLink) },
+                enabled = shareLink != null,
+            ) {
+                Icon(
+                    Icons.Filled.Share,
+                    contentDescription = "Share track",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            ActionPill(onClick = onAddToPlaylist) {
+                Icon(
+                    Icons.AutoMirrored.Filled.PlaylistAdd,
+                    contentDescription = "Add to playlist",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+/** One segment of a joined pair. */
+private class Toggle(
+    val selected: Boolean,
+    val label: String,
+    val icon: ImageVector,
+    val onClick: () -> Unit,
+)
+
+/**
+ * Two toggles in one shape, with no seam between them and a single selection marker that slides
+ * between the two halves. Hand-built because material3 1.3.1 has no expressive button group; when the
+ * Compose upgrade lands this is the one composable that gets replaced by the real thing.
+ */
+@Composable
+private fun JoinedToggle(first: Toggle, second: Toggle) {
+    val segmentWidth = 44.dp
+    val marker by animateDpAsState(
+        targetValue = if (second.selected) segmentWidth else 0.dp,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 520f),
+        label = "joinedMarker",
+    )
+    val markerAlpha by animateFloatAsState(
+        targetValue = if (first.selected || second.selected) 1f else 0f,
+        animationSpec = tween(160),
+        label = "joinedMarkerAlpha",
+    )
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(4.dp),
+    ) {
+        Box(
+            Modifier
+                .offset { IntOffset(marker.roundToPx(), 0) }
+                .size(segmentWidth, 40.dp)
+                .graphicsLayer { alpha = markerAlpha }
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.secondaryContainer),
+        )
+        Row {
+            JoinedSegment(first, segmentWidth)
+            JoinedSegment(second, segmentWidth)
+        }
+    }
+}
+
+@Composable
+private fun JoinedSegment(toggle: Toggle, width: Dp) {
+    val tint by animateColorAsState(
+        targetValue = if (toggle.selected) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(180),
+        label = "joinedSegmentTint",
+    )
+    Box(
+        Modifier
+            .size(width, 40.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = toggle.onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            toggle.icon,
+            contentDescription = toggle.label,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -1122,7 +1302,10 @@ private fun SoftCircle(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
+        Box(
+            Modifier.padding(horizontal = 13.dp),
+            contentAlignment = Alignment.Center,
+        ) { content() }
     }
 }
 
@@ -1211,52 +1394,6 @@ private fun PaneSegment(
  * A slim bar with no tick marks and a dot instead of a knob. It is still a real Slider underneath,
  * so a tap, a drag, right-to-left layouts and TalkBack all behave the way they did.
  */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SlimSeekBar(
-    fraction: Float,
-    onValueChange: (Float) -> Unit,
-    onValueChangeFinished: () -> Unit,
-) {
-    val activeColor = MaterialTheme.colorScheme.primary
-    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-    val knob = 13.dp
-    Slider(
-        value = fraction,
-        onValueChange = onValueChange,
-        onValueChangeFinished = onValueChangeFinished,
-        colors = SliderDefaults.colors(
-            thumbColor = activeColor,
-            activeTrackColor = activeColor,
-            inactiveTrackColor = trackColor,
-        ),
-        thumb = {
-            Box(
-                Modifier
-                    .size(knob)
-                    .clip(CircleShape)
-                    .background(activeColor),
-            )
-        },
-        track = {
-            Canvas(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = knob / 2)
-                    .height(6.dp),
-            ) {
-                val radius = CornerRadius(size.height / 2f, size.height / 2f)
-                drawRoundRect(color = trackColor, cornerRadius = radius, size = size)
-                drawRoundRect(
-                    color = activeColor,
-                    cornerRadius = radius,
-                    size = Size(size.width * fraction.coerceIn(0f, 1f), size.height),
-                )
-            }
-        },
-    )
-}
-
 @Composable
 private fun CircleTransport(
     icon: ImageVector,
@@ -1430,13 +1567,16 @@ private fun ActionPill(
     )
     Surface(
         onClick = onClick,
-        modifier = modifier.size(width = 46.dp, height = 40.dp),
+        modifier = modifier.defaultMinSize(minWidth = 46.dp, minHeight = 40.dp),
         shape = RoundedCornerShape(50),
         color = container,
         contentColor = tint,
         enabled = enabled,
     ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
+        Box(
+            Modifier.padding(horizontal = 13.dp),
+            contentAlignment = Alignment.Center,
+        ) { content() }
     }
 }
 
