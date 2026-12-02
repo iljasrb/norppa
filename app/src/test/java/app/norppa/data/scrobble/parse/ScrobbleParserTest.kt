@@ -299,11 +299,13 @@ class ScrobbleParserTest {
 
     @Test
     fun `a featured act moves into the artist field`() {
+        // The release credits two acts and the title names neither, so both are the act: the account
+        // being one of them says how the file got here, not who made it.
         assertIdentity(
             "Pretty Issue (Remix) [feat. Hunxho]",
             uploader = "Fresco Trey",
             publisher = "Fresco Trey, JinoDaDon",
-            artist = "Fresco Trey feat. Hunxho",
+            artist = "Fresco Trey & JinoDaDon feat. Hunxho",
             song = "Pretty Issue (Remix)",
         )
     }
