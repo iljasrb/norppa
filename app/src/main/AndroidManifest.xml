@@ -31,6 +31,31 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!--
+                Every link shape in one filter: the attributes of several <data> elements are
+                combined as a cross product, so the hosts and the path cannot be listed as separate
+                alternatives. pathPrefix="/" is as narrow as intent filters get here, because a
+                pathPattern cannot count segments — its '.' matches '/' too — and a track URL and
+                an artist URL differ only in how many segments follow the host. Shapes the app
+                cannot open are turned away by SoundCloudLinks.parse, which answers with a message
+                instead of a blank screen.
+
+                autoVerify is deliberately absent: it only verifies for a domain the app publishes
+                assetlinks.json on, so declaring it would add a state that can never be reached.
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:scheme="soundcloud" />
+                <data android:host="soundcloud.com" />
+                <data android:host="www.soundcloud.com" />
+                <data android:host="m.soundcloud.com" />
+                <data android:host="on.soundcloud.com" />
+                <data android:pathPrefix="/" />
+            </intent-filter>
         </activity>
 
 
