@@ -21,7 +21,6 @@ class BundledModelTest {
     fun loadsTheTablesItShips() {
         assertTrue("no artist vocabulary", model.knownArtists.size > 300)
         assertTrue("no name decorations", model.decorations.isNotEmpty())
-        assertTrue("no credit vocabulary", model.knownCredits.isNotEmpty())
     }
 
     /** A model that cannot be read is an empty model, never a crash on the first scrobble. */
@@ -48,8 +47,7 @@ class BundledModelTest {
     fun aKnownActBeatsAnUnknownOne() {
         val known = model.knownArtists.firstOrNull { it.length in 4..12 && it.none(Char::isDigit) }
         assertTrue("the model has to carry at least one plain name", known != null)
-        val display = model.knownCredits.firstOrNull { ScrobbleRules.fold(it) == known }
-            ?: model.knownArtists.first { it == known }
+        val display = model.knownArtists.first { it == known }
         val withModel = parser.parse(TitleInput("Late Night Drive - $display", "somechannel"))
         val withoutModel = TitleParser(ScrobbleModel()).parse(TitleInput("Late Night Drive - $display", "somechannel"))
         assertTrue(
