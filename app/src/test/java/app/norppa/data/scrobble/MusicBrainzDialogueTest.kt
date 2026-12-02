@@ -12,8 +12,8 @@ import org.junit.Test
  *
  * What is pinned here is the behaviour that took the most care: the version maker is never accepted as
  * the act, a different take is not accepted for the version that is playing, a reading the parser
- * rejected can still win when the catalogue is sure, and the budget and the deadline really do bound
- * the conversation.
+ * rejected can still win when the catalogue is sure, the acts of a credit are respelled without
+ * changing how many there are, and the budget and the deadline really do bound the conversation.
  */
 class MusicBrainzDialogueTest {
 
@@ -21,7 +21,7 @@ class MusicBrainzDialogueTest {
     private class Scripted(
         private val answer: (String) -> List<MbTrack> = { emptyList() },
         private val isrc: MbTrack? = null,
-        private val artist: String? = null,
+        private val spelling: (String) -> String? = { null },
     ) : MbCatalogue {
         val queries = mutableListOf<String>()
         var advanceMs = 0L
@@ -38,7 +38,7 @@ class MusicBrainzDialogueTest {
 
         override suspend fun artistNamed(name: String): String? {
             queries += "artist:$name"
-            return artist
+            return spelling(name)
         }
     }
 
@@ -235,9 +235,87 @@ class MusicBrainzDialogueTest {
 
     @Test
     fun `the canonical spelling of an act is adopted when the song is already right`() {
-        val catalogue = Scripted(artist = "Dr. Donk")
+        val catalogue = Scripted(spelling = { "Dr. Donk" })
         val verdict = resolve(dialogue(catalogue), artist = "Dr Donk", title = "NUMBA 1", baseTitle = "NUMBA 1")
         assertEquals("Dr. Donk", verdict?.artist)
         assertEquals("NUMBA 1", verdict?.title)
+    }
+
+    @Test
+    fun `a credit list is respelled act by act when the catalogue files the acts differently`() {
+        // A credit list settles nothing — no recording is filed under the blob the uploader glued —
+        // so the acts of it are the one thing the catalogue can still correct. Ten seconds, because
+        // the spelling comes after the recording questions have been asked and answered.
+        val catalogue = Scripted(
+            spelling = { name ->
+                when (name) {
+                    "KASAI HARCORES" -> "葛西ハーコーズ"
+                    "Electonikz" -> "Electronikz"
+                    else -> null
+                }
+            },
+        )
+        val verdict = resolve(
+            dialogue(catalogue, deadlineMs = 10_000L),
+            artist = "KASAI HARCORES X Electonikz",
+            title = "Starlight",
+            baseTitle = "Starlight",
+        )
+        assertEquals("葛西ハーコーズ X Electronikz", verdict?.artist)
+        assertEquals("Starlight", verdict?.title)
+        // Only the letters moved: the credit still names two acts, joined the way the uploader joined
+        // them.
+        assertEquals(1, verdict!!.artist.count { it == 'X' })
+        assertEquals(2, verdict.reasons.count { it.contains("is filed as") })
+        assertTrue(verdict.confidence < 0.7)
+    }
+
+    @Test
+    fun `an act the catalogue does not know keeps what the uploader typed`() {
+        val catalogue = Scripted(
+            spelling = { name -> if (name == "Electonikz") "Electronikz" else null },
+        )
+        val verdict = resolve(
+            dialogue(catalogue, deadlineMs = 10_000L),
+            artist = "Electonikz & Nobody Knows This One",
+            title = "Untitled",
+            baseTitle = "Untitled",
+        )
+        assertEquals("Electronikz & Nobody Knows This One", verdict?.artist)
+        assertEquals(1, verdict!!.reasons.count { it.contains("is filed as") })
+    }
+
+    @Test
+    fun `the spelling step cannot spend more than the budget`() {
+        // Four acts and five requests: the four recording questions come first, and the credit is
+        // respelled with what is left of them — never with a request the conversation does not have.
+        val catalogue = Scripted(
+            spelling = { name -> if (name.contains(" X ")) null else "Spelled $name" },
+        )
+        val verdict = resolve(
+            dialogue(catalogue, requests = 5, deadlineMs = 10_000L),
+            artist = "Act One X Act Two X Act Three X Act Four",
+            title = "Song",
+            baseTitle = "Song",
+        )
+        assertEquals(5, catalogue.queries.size)
+        // The one act the budget had room for was respelled, and the credit still names four.
+        assertEquals("Spelled Act One X Act Two X Act Three X Act Four", verdict?.artist)
+        assertEquals(3, verdict!!.artist.count { it == 'X' })
+    }
+
+    @Test
+    fun `an act a credit repeats is only asked about once`() {
+        // The same act can appear twice in one credit, and the spelling of it is one fact: the second
+        // mention costs no request, which is a request the conversation keeps.
+        val catalogue = Scripted(spelling = { name -> if (name == "Electonikz") "Electronikz" else null })
+        val verdict = resolve(
+            dialogue(catalogue, deadlineMs = 10_000L),
+            artist = "Electonikz X Lone Wolf X Electonikz",
+            title = "Untitled",
+            baseTitle = "Untitled",
+        )
+        assertEquals("Electronikz X Lone Wolf X Electronikz", verdict?.artist)
+        assertEquals(1, catalogue.queries.count { it == "artist:Electonikz" })
     }
 }

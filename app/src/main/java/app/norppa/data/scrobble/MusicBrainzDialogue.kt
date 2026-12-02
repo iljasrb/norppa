@@ -34,7 +34,9 @@ data class MbReading(val artist: String, val title: String)
  *     spelled;
  *  6. the title the uploader typed, for when the parser's cleaning was the thing that was wrong;
  *  7. the title with the version attached, which is how an edit finds its parent recording;
- *  8. the first credit of a credit list, because a catalogue holds one name and never a blob.
+ *  8. the first credit of a credit list, because a catalogue holds one name and never a blob;
+ *  9. the spelling of each act of the credit, for the uploads no recording settled: a catalogue files
+ *     an act under one name, and the one the listeners' libraries use is not always the one typed.
  *
  * Every round can end the conversation early, and a hit is only accepted when the local re-rank
  * prefers it to every alternative by a margin. Nothing here throws: a failed request is one turn
@@ -53,6 +55,14 @@ class MusicBrainzDialogue(
     /** Null until the first question, so a clock that starts at zero is not mistaken for "unset". */
     private var startedAt: Long? = null
 
+    /**
+     * Every answer the catalogue gave about how a name is spelled, by folded name.
+     *
+     * A credit repeats its acts — inside one upload's credit list, and across the questions this
+     * conversation asks — and the same name is never worth two requests to a public catalogue.
+     */
+    private val spellings = mutableMapOf<String, String?>()
+
     private fun canAsk(): Boolean {
         val now = clock()
         val start = startedAt ?: now.also { startedAt = it }
@@ -67,6 +77,31 @@ class MusicBrainzDialogue(
     }
 
     /**
+     * How the catalogue spells a name, or null when it does not know it.
+     *
+     * A question the budget refused is not an answer, so it is not remembered: the caller can try the
+     * same name again and be refused again, rather than be told the catalogue has never heard of it.
+     */
+    private suspend fun spelling(name: String): String? {
+        val key = Text.fold(name)
+        if (key.isEmpty()) return null
+        if (spellings.containsKey(key)) return spellings[key]
+        if (!canAsk()) return null
+        val answer = ask { catalogue.artistNamed(name) }
+        spellings[key] = answer
+        return answer
+    }
+
+    /**
+     * What the upload will be scrobbled as: the conversation below, and then the spelling of the
+     * credit it settled on.
+     *
+     * A verdict that came from a recording already carries the catalogue's own credit line, so the
+     * spelling has work to do only when the conversation settled nothing: the credit the uploader typed
+     * is then what goes out, and it is written the way uploaders write — "KASAI HARCORES" for the act
+     * the catalogue files as 葛西ハーコーズ, "Electonikz" for "Electronikz". Respelling is not an
+     * identification, so [MbVerdict.confidence] says as much and the reasons name the acts that moved.
+     *
      * @param artist the act the parser settled on
      * @param title the song, cleaned and with its version credit attached
      * @param baseTitle the song without the version credit, which is what a catalogue holds
@@ -75,6 +110,32 @@ class MusicBrainzDialogue(
      * @param alternatives the readings the parser weighed and rejected, best first
      */
     suspend fun resolve(
+        isrc: String?,
+        artist: String,
+        title: String,
+        baseTitle: String,
+        uploadTitle: String,
+        publisherArtist: String?,
+        versionArtists: List<String>,
+        version: String? = null,
+        alternatives: List<MbReading> = emptyList(),
+        durationMs: Long = 0L,
+    ): MbVerdict? {
+        settle(
+            isrc, artist, title, baseTitle, uploadTitle, publisherArtist, versionArtists, version,
+            alternatives, durationMs,
+        )?.let { return it }
+        val canonical = canonicalCredit(artist) ?: return null
+        return MbVerdict(
+            artist = canonical.credit,
+            title = title,
+            confidence = SPELLING_CONFIDENCE,
+            reasons = canonical.reasons,
+        )
+    }
+
+    /** The conversation itself: every question whose answer can settle which recording is playing. */
+    private suspend fun settle(
         isrc: String?,
         artist: String,
         title: String,
@@ -177,7 +238,7 @@ class MusicBrainzDialogue(
         }
 
         // 5. The act alone: is the dash prefix a name at all, and how does the catalogue spell it?
-        val canonical = ask { catalogue.artistNamed(artist) }
+        val canonical = spelling(artist)
         if (canonical != null) {
             reasons += "musicbrainz knows the act as \"$canonical\""
             // 6. The upload as typed, for when our cleaning was the wrong part.
@@ -248,6 +309,37 @@ class MusicBrainzDialogue(
     }
 
     private data class Ranked(val candidate: MbTrack, val reading: MbReading, val score: Double)
+
+    /** A credit rewritten the catalogue's way, with one reason per act that changed. */
+    private data class Canonical(val credit: String, val reasons: List<String>)
+
+    /**
+     * The credit with each act spelled the way the catalogue files it, or null when every act is
+     * already spelled that way or no act could be asked about.
+     *
+     * One act at a time, because that is the shape of the question a catalogue can answer. A credit
+     * that names a single act was already asked about at step 5 and is answered from what it said; a
+     * list is asked act by act, and asked for only while the conversation has a request left — the
+     * budget belongs to identity first. Only letters move: the separators stay as typed, and an act the
+     * catalogue does not know, or knows under a name that is itself several acts, keeps what was
+     * written.
+     */
+    private suspend fun canonicalCredit(credit: String): Canonical? {
+        val list = CreditList.of(credit)
+        val acts = list.acts.toMutableList()
+        val reasons = mutableListOf<String>()
+        acts.forEachIndexed { index, act ->
+            val typed = act.trim()
+            if (typed.isEmpty()) return@forEachIndexed
+            val canonical = spelling(typed)?.trim()?.takeIf { CreditList.namesOneAct(it) }
+                ?: return@forEachIndexed
+            if (canonical == typed) return@forEachIndexed
+            acts[index] = canonical
+            reasons += "\"$typed\" is filed as \"$canonical\""
+        }
+        if (reasons.isEmpty()) return null
+        return Canonical(list.spelled(acts), reasons)
+    }
 
     private fun query(artist: String, title: String): String =
         "recording:\"${title.escape()}\" AND artist:\"${artist.escape()}\""
@@ -342,6 +434,57 @@ class MusicBrainzDialogue(
 
     private fun String.escape(): String = replace("\\", "\\\\").replace("\"", "\\\"")
 
+    /**
+     * A credit list as the uploader spaced it: the acts, and the text between them.
+     *
+     * Respelling an act means putting the credit back together around it, and a credit put back
+     * together by rule would lose the way it was written ("A X B", "A, B", "A vs B"). Keeping the
+     * separators verbatim is also what keeps a rewrite to the letters of the acts: the credit goes out
+     * with the same number of acts it arrived with.
+     */
+    private class CreditList private constructor(
+        val acts: List<String>,
+        private val separators: List<String>,
+    ) {
+
+        fun spelled(names: List<String>): String = buildString {
+            acts.forEachIndexed { index, _ ->
+                if (index > 0) append(separators[index - 1])
+                append(names[index])
+            }
+        }
+
+        companion object {
+            /** The ways uploaders join acts, spaced as typed; "and" is not one of them, it is a name. */
+            private val BREAK = Regex(
+                "\\s*(?:,|;|&|\\bx\\b|×|/|\\+|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b)\\s*",
+                RegexOption.IGNORE_CASE,
+            )
+
+            fun of(credit: String): CreditList {
+                val acts = mutableListOf<String>()
+                val separators = mutableListOf<String>()
+                var from = 0
+                BREAK.findAll(credit).forEach { separator ->
+                    acts += credit.substring(from, separator.range.first)
+                    separators += separator.value
+                    from = separator.range.last + 1
+                }
+                acts += credit.substring(from)
+                // A trailing separator is not followed by an act, so it belongs to the last one's text.
+                if (acts.size > 1 && acts.last().isBlank()) {
+                    acts.removeAt(acts.lastIndex)
+                    val trailing = separators.removeAt(separators.lastIndex)
+                    acts[acts.lastIndex] = acts.last() + trailing
+                }
+                return CreditList(acts, separators)
+            }
+
+            /** Whether a name is one act, which is what the credit it would replace has room for. */
+            fun namesOneAct(name: String): Boolean = of(name).acts.size == 1
+        }
+    }
+
     private companion object {
         const val TITLE_WEIGHT = 2.0
         const val ARTIST_WEIGHT = 1.6
@@ -378,5 +521,11 @@ class MusicBrainzDialogue(
         const val MARGIN = 0.3
 
         const val WEAK = 1.9
+
+        /**
+         * What a credit that only changed spelling is worth. Nothing about the song was confirmed, so
+         * this cannot stand where a hit is expected to: it is a correction, not an identification.
+         */
+        const val SPELLING_CONFIDENCE = 0.6
     }
 }
