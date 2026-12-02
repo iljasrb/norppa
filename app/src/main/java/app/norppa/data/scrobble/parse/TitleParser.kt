@@ -77,7 +77,7 @@ internal class TitleParser(
         val chain = reading.versions + bareVersionOf(best.titleRaw, reading).let {
             if (it == null) emptyList() else listOf(it)
         }
-        val ownership = ownership(chain, best, uploaderName, publisher, reasons)
+        val ownership = ownership(chain, best, uploaderName, publisher, reading.versions.isNotEmpty(), reasons)
 
         val baseArtist = ownership.artist
             ?.let { normaliseCredit(it) }
@@ -515,9 +515,15 @@ internal class TitleParser(
         best: Hypothesis,
         uploader: String,
         publisher: String?,
+        bracketed: Boolean,
         reasons: MutableList<String>,
     ): Ownership {
         val last = chain.lastOrNull()
+        // A version the title never bracketed — "Song MICRO MASHUP" — is a guess at where the song
+        // stops. It may name the take, but it does not outrank an act the account or the release
+        // credit already spells out: only a bracketed credit is the uploader marking the version.
+        val bareTail = !bracketed && last != null &&
+            best.artistRaw.isNotBlank() && corroborated(best.artistRaw, uploader, publisher)
         // Whose upload this is decides what a version means. When the dash act is the account, or the
         // act the release credit names, the mixes in the title are mixes of *their* song: whoever made
         // the last stage did not become the artist of it, and a chain of two is still one act's record.
@@ -531,11 +537,11 @@ internal class TitleParser(
         }
         if (chain.size >= 2 && last != null && last.makers.isNotEmpty()) {
             reasons += "chain of ${chain.size}: last stage (${last.canonical()}) owns the scrobble"
-            return Ownership(last.makers.joinToString(" & "), IdentitySource.VERSION_MAKER)
+            return Ownership(makerOwns(last, publisher), IdentitySource.VERSION_MAKER)
         }
-        if (last != null && !last.type.cleared && last.makers.isNotEmpty()) {
+        if (last != null && !last.type.cleared && last.makers.isNotEmpty() && !bareTail) {
             reasons += "${last.type.canonical} is not cleared, so ${last.makers.joinToString(" & ")} owns it"
-            return Ownership(last.makers.joinToString(" & "), IdentitySource.BOOTLEG)
+            return Ownership(makerOwns(last, publisher), IdentitySource.BOOTLEG)
         }
         if (base != null) {
             if (last != null && last.makers.isNotEmpty()) {
@@ -581,6 +587,22 @@ internal class TitleParser(
             else -> IdentitySource.UPLOADER
         }
         return Ownership(artist, source, artist != null)
+    }
+
+    /**
+     * Who owns the audio when a version maker does.
+     *
+     * A release credit that lists several acts and names that maker is the credit: the file is theirs
+     * together ("Dr. Donk & Brainstorm"), and crediting the maker alone would drop an act the label
+     * states. With no such credit the maker is the answer on their own.
+     */
+    private fun makerOwns(last: VersionCredit, publisher: String?): String {
+        val makers = last.makers.joinToString(" & ")
+        val release = publisher?.takeIf { Text.credits(it).size > 1 } ?: return makers
+        val namesMaker = Text.credits(release).any { credit ->
+            last.makers.any { maker -> credit == Text.fold(maker) || sharesCredit(maker, credit) }
+        }
+        return if (namesMaker) release else makers
     }
 
     // ---- rendering ----
@@ -644,7 +666,8 @@ internal class TitleParser(
     private fun stripDecorations(artist: String, corroborated: Boolean): String {
         val parts = VersionLexicon.joiners.split(artist).map { it.trim() }.filter { it.isNotEmpty() }
         val trimmed = parts.map { part ->
-            val words = Text.words(part)
+            val withoutPresenter = PRESENTER.replace(part, "").trim()
+            val words = Text.words(withoutPresenter.ifEmpty { part })
             var kept = words
             while (kept.size > 2 && CONTAINER_TAILS.let { tails ->
                     val folded = kept.last().lowercase().trim(',', '.', ')', '(')
@@ -724,6 +747,9 @@ internal class TitleParser(
 
     private companion object {
         const val BEST_WITHOUT_RIVAL = 3.0
+
+        /** How an upload introduces the acts it presents: "By Invaderz", "Presented by Dr Donk". */
+        private val PRESENTER = Regex("^(?:by|from|presented\\s+by)\\s+", RegexOption.IGNORE_CASE)
 
         /** A title with no dash is read, not guessed: one side, one reading. */
         const val CONFIDENT_NO_DASH = 0.95

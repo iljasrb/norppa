@@ -163,6 +163,9 @@ internal object VersionReader {
         return parts.map { it.trim(' ', ',', ';', ':', '-', '–', '—') }
             .filter { it.isNotEmpty() }
             .filterNot { it.equals("and", true) }
+            // A year is not an act: "(2014 Mashup)" names a take, and the digits are the year it was
+            // released, not the person who made it.
+            .filter { name -> name.any(Char::isLetter) }
     }
 
     /**
