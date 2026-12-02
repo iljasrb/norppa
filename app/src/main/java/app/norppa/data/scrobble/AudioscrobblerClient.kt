@@ -15,6 +15,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -156,6 +157,9 @@ class AudioscrobblerClient @Inject constructor(
             .joinToString(separator = "") { (name, value) -> name + value } + secret
         return MessageDigest.getInstance("MD5")
             .digest(raw.toByteArray(Charsets.UTF_8))
-            .joinToString(separator = "") { "%02x".format(it.toInt() and 0xff) }
+            // The root locale, because `%x` renders in the locale's own digits: in a locale with
+            // Arabic-Indic or Devanagari numerals the hex would not be hex, and every signature —
+            // and so every scrobble — would be refused.
+            .joinToString(separator = "") { String.format(Locale.ROOT, "%02x", it.toInt() and 0xff) }
     }
 }
