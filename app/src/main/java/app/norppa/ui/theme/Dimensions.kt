@@ -18,4 +18,16 @@ object Dimens {
     val heroArtwork = 148.dp
     val navBarHeight = 80.dp
     val playerArtworkMax = 320.dp
+
+    /**
+     * The floating now-playing bar: the cover, the two buttons and the progress line, plus the
+     * margins that lift it off the list. Screens are told this much extra bottom padding through
+     * `LocalBottomInset`, so the bar's footprint here and the padding every list reserves have to
+     * be the same number.
+     */
+    val nowPlayingBarHeight = 76.dp
+    val nowPlayingCorner = 26.dp
+    val nowPlayingCover = 48.dp
+    val nowPlayingCoverCorner = 16.dp
+    val nowPlayingButton = 40.dp
 }
