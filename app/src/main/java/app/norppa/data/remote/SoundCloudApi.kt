@@ -27,10 +27,16 @@ interface SoundCloudApi {
     @GET("me")
     suspend fun me(): User
 
+    /*
+     * One endpoint per tab of the site's search page, with the site's own limits: it asks for 20 of
+     * each and tags every list request `linked_partitioning=1`. There is no `search/people` — the
+     * People tab reads `search/users` — and albums are a search of their own, though
+     * [searchPlaylists] still mixes albums into its results, as the site's Playlists tab does.
+     */
     @GET("search/tracks")
     suspend fun searchTracks(
         @Query("q") query: String,
-        @Query("limit") limit: Int = 30,
+        @Query("limit") limit: Int = 20,
         @Query("offset") offset: Int = 0,
         @Query("linked_partitioning") linkedPartitioning: Int = 1,
     ): Collection<Track>
@@ -40,13 +46,23 @@ interface SoundCloudApi {
         @Query("q") query: String,
         @Query("limit") limit: Int = 20,
         @Query("offset") offset: Int = 0,
+        @Query("linked_partitioning") linkedPartitioning: Int = 1,
     ): Collection<User>
+
+    @GET("search/albums")
+    suspend fun searchAlbums(
+        @Query("q") query: String,
+        @Query("limit") limit: Int = 20,
+        @Query("offset") offset: Int = 0,
+        @Query("linked_partitioning") linkedPartitioning: Int = 1,
+    ): Collection<Playlist>
 
     @GET("search/playlists")
     suspend fun searchPlaylists(
         @Query("q") query: String,
         @Query("limit") limit: Int = 20,
         @Query("offset") offset: Int = 0,
+        @Query("linked_partitioning") linkedPartitioning: Int = 1,
     ): Collection<Playlist>
 
     @GET("tracks/{id}")
