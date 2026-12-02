@@ -77,7 +77,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
         TextField(
             value = state.query,
             onValueChange = viewModel::onQueryChange,
-            placeholder = { Text("Tracks, artists, playlists") },
+            placeholder = { Text("Tracks, people, albums, playlists") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
                 if (state.query.isNotEmpty()) {
@@ -116,22 +116,26 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
         }
 
         TabRow(
-            selectedTabIndex = state.tab,
+            selectedTabIndex = state.category.ordinal,
             containerColor = Color.Transparent,
             modifier = Modifier.padding(top = 8.dp),
         ) {
-            listOf("Tracks", "Artists", "Playlists").forEachIndexed { index, label ->
+            SearchCategory.entries.forEach { category ->
                 Tab(
-                    selected = state.tab == index,
-                    onClick = { viewModel.onTabChange(index) },
-                    text = { Text(label, style = MaterialTheme.typography.labelLarge) },
+                    selected = state.category == category,
+                    onClick = { viewModel.onTabChange(category) },
+                    text = { Text(category.label, style = MaterialTheme.typography.labelLarge) },
                 )
             }
         }
 
-        when {
-            state.loading -> LoadingBox()
-            state.tab == 0 -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
+        if (state.loading) {
+            LoadingBox()
+            return@Column
+        }
+
+        when (state.category) {
+            SearchCategory.TRACKS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
                 if (state.tracks.isEmpty()) {
                     item { EmptyState("No tracks found") }
                 }
@@ -144,15 +148,23 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                     )
                 }
             }
-            state.tab == 1 -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
-                if (state.artists.isEmpty()) {
-                    item { EmptyState("No artists found") }
+            SearchCategory.PEOPLE -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
+                if (state.people.isEmpty()) {
+                    item { EmptyState("No people found") }
                 }
-                items(state.artists, key = { it.id }) { artist ->
-                    ArtistRow(artist) { actions.openArtist(artist.id) }
+                items(state.people, key = { it.id }) { person ->
+                    ArtistRow(person) { actions.openArtist(person.id) }
                 }
             }
-            else -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
+            SearchCategory.ALBUMS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
+                if (state.albums.isEmpty()) {
+                    item { EmptyState("No albums found") }
+                }
+                items(state.albums, key = { it.id }) { album ->
+                    PlaylistRow(album) { actions.openPlaylist(album.routeKey) }
+                }
+            }
+            SearchCategory.PLAYLISTS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
                 if (state.playlists.isEmpty()) {
                     item { EmptyState("No playlists found") }
                 }
