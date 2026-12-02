@@ -134,9 +134,6 @@ class ScrobbleModelMiner {
                 "for the artist vocabulary",
             tracks = tracks.size,
             artists = artists,
-            uploaders = model.uploaderArtists.toSortedMap(),
-            dash = model.dashCreditUploaders.sorted(),
-            noise = model.noisePhrases.sorted().distinct(),
             decorations = model.decorations.sorted().distinct(),
             weights = fitted,
         )
@@ -144,9 +141,8 @@ class ScrobbleModelMiner {
         out.writeText(writer.encodeToString(Bundled.serializer(), payload))
         println(
             "mined ${tracks.size} tracks -> ${out.path}: artists=${artists.size} " +
-                "uploaders=${payload.uploaders.size} dash=${payload.dash.size} " +
-                "noise=${payload.noise.size} decorations=${payload.decorations.size} " +
-                "weights=${payload.weights.size} (${out.length() / 1024} KB)",
+                "decorations=${payload.decorations.size} weights=${payload.weights.size} " +
+                "(${out.length() / 1024} KB)",
         )
         assertTrue("the model has to carry a vocabulary", artists.size > 100)
         assertTrue("the artifact has a budget of about a megabyte", out.length() < ONE_MEGABYTE)
@@ -158,9 +154,6 @@ class ScrobbleModelMiner {
         val source: String,
         val tracks: Int,
         val artists: List<String>,
-        val uploaders: Map<String, String>,
-        val dash: List<String>,
-        val noise: List<String>,
         val decorations: List<String>,
         val weights: Map<String, Double> = emptyMap(),
     )

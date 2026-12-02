@@ -1,25 +1,29 @@
 package app.norppa.ui.components
 
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -37,127 +43,567 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.norppa.data.scrobble.ChunkRole
+import app.norppa.data.scrobble.ScrobblePreview
 import app.norppa.data.scrobble.ScrobbleTrace
-import app.norppa.data.scrobble.TraceReading
+import app.norppa.data.scrobble.TitleChunk
 import app.norppa.data.scrobble.TraceRow
-import app.norppa.data.scrobble.TraceStage
+import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * What smart scrobbling decided, and why, drawn as a small pipeline.
+ * The scrobbling section of the player's info sheet, in the sheet's own table language: the names a
+ * service will receive, then the journey that chose them, then the weights it was chosen on.
  *
- * Three marks say where the answer came from — the seal for what the title itself says, the wave for
- * the work of settling it, the catalogue for MusicBrainz — and the winning evidence is listed under
- * the stage that used it, each row with a bar as long as the weight it carried. Readings that lost are
- * printed too: a wrong artist is easier to accept when the alternative is visible one line below.
+ * The last word stays with the listener — a private edit or a joke credit is wrong in a way no
+ * evidence settles — so the table ends with the row that opens the correction dialog. Nothing moves
+ * unless something is happening: only the wave, while MusicBrainz is being asked.
  */
 @Composable
 fun ScrobbleThinking(
-    trace: ScrobbleTrace,
-    artist: String,
-    title: String,
+    preview: ScrobblePreview,
     onCorrect: (String, String) -> Unit,
     onForget: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val trace = preview.trace
     Column(modifier.fillMaxWidth()) {
-        PipelineRow(decidedBy = trace.decidedBy, asking = trace.asking)
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Smart scrobble",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f),
+        DetailSection("Scrobbling")
+        DetailRow("Smart scrobbling", if (preview.smart) "on" else "off")
+        DetailRow("Title", preview.title)
+        DetailRow(artistsLabel(preview.artist), preview.artist)
+        trace?.version?.let { version ->
+            DetailRow("Version", versionValue(version, trace.versionArtists))
+        }
+        // The last row of the table is the listener's own word on it: the same row shape as the
+        // fields above, so a correction is something you edit, not something you hunt for.
+        if (trace != null) {
+            ManualEdit(
+                trace = trace,
+                artist = preview.artist,
+                title = preview.title,
+                onCorrect = onCorrect,
+                onForget = onForget,
             )
-            Confidence(trace.confidence)
         }
-        trace.version?.let { version ->
-            Spacer(Modifier.height(8.dp))
-            VersionLine(version = version, artists = trace.versionArtists)
+        // Only what the listener needs warning about. That the reading was rewritten goes without
+        // saying — it is rewritten in front of them.
+        statusOf(preview)?.let { warning ->
+            Text(
+                warning,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
-        trace.stages.forEach { stage ->
-            Spacer(Modifier.height(12.dp))
-            Stage(stage)
+        if (trace != null) {
+            DetailSection("Timeline")
+            Spacer(Modifier.height(6.dp))
+            Journey(trace)
+            // A correction is an answer, not an argument: nothing was weighed, and a graph of one
+            // person's word would be decoration.
+            val evidence = if (trace.corrected) {
+                emptyList()
+            } else {
+                trace.stages.firstOrNull { it.rows.isNotEmpty() }?.rows.orEmpty()
+            }
+            if (evidence.isNotEmpty()) {
+                DetailSection("Weight graph")
+                Spacer(Modifier.height(4.dp))
+                WeightGraph(evidence)
+            }
         }
-        if (trace.rejected.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            Rejected(trace.rejected)
+    }
+}
+
+/** Whose work a row of the journey was: the phone, or the catalogue. */
+private enum class Side { LOCAL, CATALOGUE }
+
+/** What a row of the rail is: a source, a piece of the title, or the live catalogue ask. */
+private enum class Kind { SOURCE, STEP, WAVE }
+
+private data class JourneyRow(
+    val kind: Kind,
+    val side: Side,
+    /** A source node is a dot: filled when that source had the last word, hollow when it did not. */
+    val filled: Boolean = false,
+    val pill: String? = null,
+    val pillActive: Boolean = false,
+    /** The source's standing note, set against the right edge like the table's values. */
+    val note: String? = null,
+    /** A step: what this piece of the title became, and the piece itself. */
+    val action: String? = null,
+    val text: String? = null,
+)
+
+/** What each piece of an upload title became, said in the sheet's own vocabulary. */
+private fun actionOf(role: ChunkRole): String = when (role) {
+    ChunkRole.ACT -> "Act"
+    ChunkRole.SONG -> "Song"
+    ChunkRole.VERSION -> "Version kept"
+    ChunkRole.FEATURED -> "Moved to artist"
+    ChunkRole.JUNK -> "Dropped"
+}
+
+/**
+ * The journey as rows, in the order it happened: who read it, every piece of the upload title it used
+ * — in the order the uploader typed them — and where the catalogue stands. The catalogue's own stage
+ * is not one more step; it is where the rail ends.
+ */
+private fun journeyOf(trace: ScrobbleTrace): List<JourneyRow> {
+    val corrected = trace.decidedBy == ScrobbleTrace.TRACE_LISTENER
+    val byBrainz = trace.decidedBy == ScrobbleTrace.TRACE_BRAINZ
+    val rows = mutableListOf(
+        JourneyRow(
+            kind = Kind.SOURCE,
+            side = Side.LOCAL,
+            filled = !corrected && !byBrainz,
+            pill = if (corrected) "you" else "norppa",
+            pillActive = !corrected && !byBrainz,
+            note = if (corrected) {
+                null
+            } else {
+                "${confidenceWord(trace.confidence)} ${(trace.confidence * 100).toInt()}%"
+            },
+        ),
+    )
+    // The upload's own words, one step per piece the parser took. A trace with no cut recorded still
+    // says what it did with the title, so the rail never reads as an empty list between two pills.
+    val pieces = trace.chunks
+    if (pieces.isNotEmpty()) {
+        pieces.forEach { chunk -> rows += stepOf(chunk) }
+    } else {
+        trace.reasons.forEach { line -> rows += JourneyRow(Kind.STEP, Side.LOCAL, action = sentence(line)) }
+    }
+    val verdict = trace.stages.firstOrNull { it.stage == ScrobbleTrace.TRACE_BRAINZ }
+    when {
+        // The listener answered from outside the argument; the catalogue was never consulted.
+        corrected -> Unit
+        verdict != null -> rows += JourneyRow(
+            kind = Kind.SOURCE,
+            side = Side.CATALOGUE,
+            filled = true,
+            pill = "MusicBrainz",
+            pillActive = true,
+            note = verdict.headline,
+        )
+        trace.asking -> rows += JourneyRow(
+            kind = Kind.WAVE,
+            side = Side.CATALOGUE,
+            pill = "MusicBrainz",
+            note = "asking…",
+        )
+        else -> rows += JourneyRow(
+            kind = Kind.SOURCE,
+            side = Side.CATALOGUE,
+            pill = "MusicBrainz",
+            note = "no verdict",
+        )
+    }
+    return rows
+}
+
+private fun stepOf(chunk: TitleChunk) = JourneyRow(
+    kind = Kind.STEP,
+    side = Side.LOCAL,
+    action = actionOf(chunk.role),
+    text = chunk.text,
+)
+
+/**
+ * The rail: every row on one line, read top to bottom. Each row draws its own segment, from its node
+ * down to its last pixel and — below the first row — from its first pixel up to its node, so the
+ * line runs unbroken into whatever height the words need and touches every node edge it meets.
+ */
+@Composable
+private fun Journey(trace: ScrobbleTrace) {
+    val rows = remember(trace) { journeyOf(trace) }
+    Column(Modifier.fillMaxWidth()) {
+        rows.forEachIndexed { index, row ->
+            JourneyRowView(
+                row = row,
+                isFirst = index == 0,
+                isLast = index == rows.lastIndex,
+            )
         }
-        Spacer(Modifier.height(6.dp))
-        Correction(trace = trace, artist = artist, title = title, onCorrect = onCorrect, onForget = onForget)
+    }
+}
+
+@Composable
+private fun JourneyRowView(row: JourneyRow, isFirst: Boolean, isLast: Boolean) {
+    val tint = when (row.side) {
+        Side.CATALOGUE -> MaterialTheme.colorScheme.primary
+        Side.LOCAL -> MaterialTheme.colorScheme.secondary
+    }
+    val rail = MaterialTheme.colorScheme.outlineVariant
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                // The wave is its own connector: a line behind it would only muddy the stroke.
+                if (row.kind == Kind.WAVE) return@drawBehind
+                val x = RAIL_X.toPx()
+                val stroke = 2.dp.toPx()
+                // Segments stop at the node's edge: a line drawn through a hollow ring reads as a
+                // scratch across it, not as a rail.
+                if (!isFirst) {
+                    drawLine(rail, Offset(x, 0f), Offset(x, NODE_TOP.toPx()), stroke)
+                }
+                if (!isLast) {
+                    drawLine(rail, Offset(x, NODE_BOTTOM.toPx()), Offset(x, size.height), stroke)
+                }
+            }
+            .padding(bottom = if (isLast) 0.dp else ROW_GAP),
+    ) {
+        Box(
+            Modifier
+                .width(NODE_COLUMN)
+                .padding(top = if (row.kind == Kind.WAVE) 0.dp else NODE_TOP),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            when (row.kind) {
+                Kind.WAVE -> WaveMark(tint)
+                Kind.STEP -> StepMark(rail)
+                Kind.SOURCE -> SourceMark(tint = tint, filled = row.filled, rail = rail)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        when (row.kind) {
+            Kind.SOURCE -> SourceBody(row, tint, active = row.pillActive)
+            Kind.STEP -> StepBody(row)
+            Kind.WAVE -> SourceBody(row, tint, active = false)
+        }
+    }
+}
+
+/** The dot that starts and ends the rail: filled when this source decided, hollow when it did not. */
+@Composable
+private fun SourceMark(tint: Color, filled: Boolean, rail: Color) {
+    Box(
+        Modifier
+            .size(MARK_SIZE)
+            .clip(CircleShape)
+            .background(if (filled) tint else Color.Transparent)
+            .border(1.5.dp, if (filled) tint else rail, CircleShape),
+    )
+}
+
+/** A piece of the title on the way: a quiet ring, so the two sources stay the loudest marks. */
+@Composable
+private fun StepMark(rail: Color) {
+    Box(
+        Modifier
+            .size(MARK_SIZE)
+            .clip(CircleShape)
+            .border(1.5.dp, rail, CircleShape),
+    )
+}
+
+/**
+ * The one moving thing in the section: the rail itself, flowing, while MusicBrainz is being asked.
+ * The wave is pinned to the rail at both ends and breathes in between, so the ask reads as part of
+ * the journey rather than a spinner beside it.
+ */
+@Composable
+private fun WaveMark(tint: Color) {
+    val phase by rememberInfiniteTransition(label = "asking").animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(durationMillis = 1400, easing = LinearEasing)),
+        label = "phase",
+    )
+    Canvas(
+        Modifier
+            .width(NODE_COLUMN)
+            .height(WAVE_HEIGHT),
+    ) {
+        val middle = size.width / 2f
+        val amplitude = (size.width / 2f) - 3.dp.toPx()
+        val path = Path()
+        var y = 0f
+        while (y <= size.height) {
+            val along = y / size.height
+            // Pinned at both ends so the stroke meets the segments above and below exactly.
+            val taper = sin(PI.toFloat() * along)
+            val x = middle + amplitude * taper * sin(along * 2f * PI.toFloat() * 1.5f + phase)
+            if (y == 0f) path.moveTo(x, y) else path.lineTo(x, y)
+            y += 2f
+        }
+        drawPath(
+            path = path,
+            color = tint,
+            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+        )
     }
 }
 
 /**
- * The last line of the argument: "wrong?".
- *
- * A reading can be wrong in a way no amount of evidence settles — a private edit, a joke credit. The
- * listener is the one who can hear it, so they get the final word: two fields, prefilled with what the
- * scrobble would say, and one button. What they type is remembered against the track and never
- * expires; it is offered back as "undo" rather than hidden, so a mistake is also repairable.
+ * A source row: the pill naming whose work this is, and its standing note set against the right edge —
+ * the same place the table above puts its values, so the block reads as one column of information.
  */
 @Composable
-private fun Correction(
+private fun RowScope.SourceBody(row: JourneyRow, tint: Color, active: Boolean) {
+    Row(
+        Modifier.weight(1f),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Pill(row.pill.orEmpty(), active = active, tint = tint)
+        row.note?.let { note ->
+            Spacer(Modifier.weight(1f))
+            Text(
+                note,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * A piece of the upload title: what it became on the left, the text itself on the right, in the same
+ * column the table above uses for its values.
+ */
+@Composable
+private fun RowScope.StepBody(row: JourneyRow) {
+    Row(
+        Modifier.weight(1f),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            row.action.orEmpty(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(12.dp))
+        Text(
+            row.text.orEmpty(),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * A pill naming a source — norppa, MusicBrainz, you. The one that decided the answer is lit; the
+ * one that was asked nothing stays quiet.
+ */
+@Composable
+private fun Pill(label: String, active: Boolean, tint: Color) {
+    Surface(
+        shape = CircleShape,
+        color = if (active) tint.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (active) tint else MaterialTheme.colorScheme.outline,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+        )
+    }
+}
+
+/**
+ * The weights behind the winning reading, as they were first drawn: each one a bar growing from a
+ * centre axis — right for what argued for this reading, left for what argued against it — scaled
+ * against the strongest single weight, with the argument set out above it and the legend below.
+ *
+ * Refined in three places: the axis now runs once through the whole graph instead of restarting at
+ * every row, the numbers use the app's own face with tabular figures instead of the platform's
+ * monospaced one, and the bars stay still — this is a record of a decision, not a performance.
+ */
+@Composable
+private fun WeightGraph(rows: List<TraceRow>) {
+    val ordered = rows.sortedByDescending { abs(it.weight) }.take(CHART_ROWS)
+    val scale = ordered.maxOf { abs(it.weight) }.coerceAtLeast(0.5)
+    val net = rows.sumOf { it.weight }
+    val axis = MaterialTheme.colorScheme.outlineVariant
+
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            "net ${"%+.2f".format(net)}",
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(4.dp))
+        Box(Modifier.fillMaxWidth()) {
+            Canvas(Modifier.matchParentSize()) {
+                val x = size.width - AXIS_FROM_RIGHT.toPx()
+                drawLine(axis, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+            }
+            Column {
+                ordered.forEach { row -> WeightRow(row, scale) }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Text(
+                "against",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "for this reading",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WeightRow(row: TraceRow, scale: Double) {
+    val positive = row.weight >= 0
+    val fraction = (abs(row.weight) / scale).toFloat().coerceIn(0.04f, 1f)
+    val barColor = if (positive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            row.label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(10.dp))
+        Canvas(
+            Modifier
+                .width(BAR_WIDTH)
+                .height(BAR_HEIGHT),
+        ) {
+            val middle = size.width / 2f
+            val reach = middle - 1.dp.toPx()
+            val width = reach * fraction
+            if (width <= 0f) return@Canvas
+            val top = 1.dp.toPx()
+            val height = size.height - 2.dp.toPx()
+            val left = if (positive) middle + 1.dp.toPx() else middle - 1.dp.toPx() - width
+            drawRoundRect(
+                color = barColor,
+                topLeft = Offset(left, top),
+                size = Size(width, height),
+                cornerRadius = CornerRadius(height / 2f),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "%+.2f".format(row.weight),
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = if (positive) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.error
+            },
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(WEIGHT_COLUMN),
+        )
+    }
+}
+
+/**
+ * The listener's own word on the reading, as the last row of the table: "Manual edit", and what you
+ * can do about it. A dialog asks for the two fields, prefilled with what the scrobble would say;
+ * what is typed is remembered against the track and never expires, and it is offered back as "Undo"
+ * rather than hidden, so a mistake stays repairable.
+ */
+@Composable
+private fun ManualEdit(
     trace: ScrobbleTrace,
     artist: String,
     title: String,
     onCorrect: (String, String) -> Unit,
     onForget: () -> Unit,
 ) {
-    var editing by remember(trace.corrected) { mutableStateOf(false) }
+    var showingDialog by remember(trace.corrected) { mutableStateOf(false) }
+    if (showingDialog) {
+        FixDialog(
+            artist = artist,
+            title = title,
+            onDismiss = { showingDialog = false },
+            onRemember = { fixedArtist, fixedTitle ->
+                onCorrect(fixedArtist, fixedTitle)
+                showingDialog = false
+            },
+        )
+    }
+    // The row is the field itself: the label in the table's label column, the action where a value
+    // would be, so it reads as one more thing about the scrobble rather than a call to action.
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { if (trace.corrected) onForget() else showingDialog = true }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "Manual edit",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.42f),
+        )
+        Text(
+            if (trace.corrected) "Undo" else "Fix it",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(0.58f),
+        )
+    }
+}
+
+@Composable
+private fun FixDialog(
+    artist: String,
+    title: String,
+    onDismiss: () -> Unit,
+    onRemember: (String, String) -> Unit,
+) {
     var typedArtist by remember(artist) { mutableStateOf(artist) }
     var typedTitle by remember(title) { mutableStateOf(title) }
-
-    if (!editing) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (trace.corrected) "You named this track." else "Wrong?",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = { if (trace.corrected) onForget() else editing = true }) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Fix the scrobble") },
+        text = {
+            Column {
                 Text(
-                    if (trace.corrected) "Undo" else "Fix it",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    "What this track should be scrobbled as. Your answer is remembered for this track and never expires.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Spacer(Modifier.height(12.dp))
+                Field("Artist", typedArtist) { typedArtist = it }
+                Spacer(Modifier.height(8.dp))
+                Field("Title", typedTitle) { typedTitle = it }
             }
-        }
-        return
-    }
-
-    Column(Modifier.padding(top = 4.dp)) {
-        Field("Artist", typedArtist) { typedArtist = it }
-        Spacer(Modifier.height(6.dp))
-        Field("Title", typedTitle) { typedTitle = it }
-        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-            TextButton(onClick = {
-                editing = false
-                typedArtist = artist
-                typedTitle = title
-            }) {
-                Text("Cancel", style = MaterialTheme.typography.labelSmall)
-            }
+        },
+        confirmButton = {
             TextButton(
                 enabled = typedArtist.isNotBlank() && typedTitle.isNotBlank(),
-                onClick = {
-                    onCorrect(typedArtist, typedTitle)
-                    editing = false
-                },
-            ) {
-                Text(
-                    "Remember",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
-    }
+                onClick = { onRemember(typedArtist.trim(), typedTitle.trim()) },
+            ) { Text("Remember") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -173,249 +619,60 @@ private fun Field(label: String, value: String, onChange: (String) -> Unit) {
 }
 
 /**
- * Whose answer this is: the local read, the work of settling it, the catalogue. Written as three
- * names with a wave between them, since "norppa" and "MusicBrainz" are words and the middle one is
- * the thing that moves.
+ * The one honest sentence about what will actually happen to this reading. It sits with the reading
+ * rather than at the bottom of the sheet, so it is read before the steps are trusted.
  */
-@Composable
-private fun PipelineRow(decidedBy: String, asking: Boolean) {
-    val inactive = MaterialTheme.colorScheme.outlineVariant
-    val active = MaterialTheme.colorScheme.primary
-    val line = MaterialTheme.colorScheme.outlineVariant
-
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "norppa",
-            style = MaterialTheme.typography.labelSmall,
-            // The listener's own answer is still norppa's answer — just typed by hand.
-            color = if (decidedBy == ScrobbleTrace.TRACE_SEAL ||
-                decidedBy == ScrobbleTrace.TRACE_LISTENER
-            ) active else inactive,
-        )
-        Connector(line)
-        WaveMark(if (asking) active else line, active = asking)
-        Connector(line)
-        Text(
-            "MusicBrainz",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (decidedBy == ScrobbleTrace.TRACE_BRAINZ) active else inactive,
-        )
-    }
+private fun statusOf(preview: ScrobblePreview): String? = when {
+    preview.trace?.corrected == true ->
+        "Your correction is remembered — this is what will be scrobbled."
+    !preview.connected -> "No service connected — this is the reading that would be sent."
+    !preview.smart -> "Sent as uploaded — smart scrobbling is off."
+    preview.pending -> "Several credits — MusicBrainz names this when it is scrobbled."
+    else -> null
 }
 
-@Composable
-private fun Connector(color: Color) {
-    Canvas(Modifier.width(24.dp).height(1.dp)) {
-        drawLine(color, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), strokeWidth = size.height)
-    }
-}
-
-/** A wave that breathes while the answer is still being worked out. */
-@Composable
-private fun WaveMark(color: Color, active: Boolean) {
-    val phase = if (!active) 0f else {
-        val transition = rememberInfiniteTransition(label = "wave")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2 * Math.PI).toFloat(),
-            animationSpec = infiniteRepeatable(tween(durationMillis = 2600), RepeatMode.Restart),
-            label = "phase",
-        ).value
-    }
-    Canvas(Modifier.size(18.dp)) {
-        val path = Path()
-        val middle = size.height / 2
-        val amplitude = size.height * 0.22f
-        val steps = 40
-        for (step in 0..steps) {
-            val x = size.width * step / steps
-            val y = middle + amplitude * sin(step / steps.toFloat() * 3f * Math.PI.toFloat() + phase)
-            if (step == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        drawPath(path, color, style = Stroke(width = size.minDimension * 0.09f, cap = StrokeCap.Round))
-    }
-}
-
-@Composable
-private fun Confidence(value: Double) {
-    val label = when {
-        value >= 0.9 -> "sure"
-        value >= 0.75 -> "likely"
-        value >= 0.5 -> "maybe"
-        else -> "guessing"
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier
-                .width(54.dp)
-                .height(3.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(value.toFloat().coerceIn(0.02f, 1f))
-                    .height(3.dp)
-                    .background(
-                        if (value >= 0.75) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.tertiary,
-                    ),
-            )
-        }
-        Spacer(Modifier.width(6.dp))
-        Text(
-            "$label ${(value * 100).toInt()}%",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+/** The word for a calibrated confidence; the number beside it says how much to trust the word. */
+private fun confidenceWord(value: Double): String = when {
+    value >= 0.9 -> "sure"
+    value >= 0.75 -> "likely"
+    value >= 0.5 -> "maybe"
+    else -> "guessing"
 }
 
 /** The version this audio is, and who made it — the part that stays in the title. */
-@Composable
-private fun VersionLine(version: String, artists: List<String>) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(5.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(MaterialTheme.colorScheme.tertiary),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            buildString {
-                append(version)
-                if (artists.isNotEmpty()) {
-                    append(" · ")
-                    append(artists.joinToString(" & "))
-                }
-            },
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            if (artists.isEmpty()) "stays in the title" else "in the title, not the artist",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+private fun versionValue(version: String, artists: List<String>): String =
+    if (artists.isEmpty()) version else "$version · ${artists.joinToString(" & ")}"
+
+/** `Artist` for one credit, `Artists (3)` when the row holds a list — the label carries the count. */
+private fun artistsLabel(artist: String): String {
+    val count = artist.split(CREDITS).count { it.isNotBlank() }
+    return if (count > 1) "Artists ($count)" else "Artist"
 }
 
-@Composable
-private fun Stage(stage: TraceStage) {
-    val mark = if (stage.stage == ScrobbleTrace.TRACE_BRAINZ) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.secondary
-    }
-    Row(Modifier.fillMaxWidth()) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(18.dp)) {
-            Box(
-                Modifier
-                    .size(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(mark),
-            )
-            Box(
-                Modifier
-                    .width(1.dp)
-                    .height(if (stage.rows.isEmpty()) 0.dp else (14 + stage.rows.size * 22).dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant),
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                stage.headline,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            stage.rows.forEach { row -> EvidenceRow(row) }
-        }
-    }
-}
+/** A decision is written for a log ("dash: …"); on the rail it starts like a sentence. */
+private fun sentence(text: String): String =
+    text.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
 
-@Composable
-private fun EvidenceRow(row: TraceRow) {
-    val positive = row.weight >= 0
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            row.label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(8.dp))
-        EvidenceBar(row.weight, positive)
-        Spacer(Modifier.width(6.dp))
-        Text(
-            "%+.2f".format(row.weight),
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-            color = if (positive) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-        )
-    }
-}
+/** Where the rail and its nodes sit, so the drawn line and the composed marks agree. */
+private val RAIL_X = 7.dp
+private val NODE_TOP = 5.dp
+private val NODE_COLUMN = 14.dp
+private val MARK_SIZE = 10.dp
+private val NODE_BOTTOM = NODE_TOP + MARK_SIZE
+private val ROW_GAP = 12.dp
 
-/** A bar as long as the weight it carried, so the argument is visible at a glance. */
-@Composable
-private fun EvidenceBar(weight: Double, positive: Boolean) {
-    val width = (44 * (abs(weight) / WEIGHT_SCALE)).coerceIn(2.0, 44.0).dp
-    Box(
-        Modifier
-            .width(44.dp)
-            .height(4.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
-    ) {
-        Box(
-            Modifier
-                .width(width)
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(
-                    if (positive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                ),
-        )
-    }
-}
+/** The live wave's height: as tall as a node row, so the rail keeps its rhythm while it flows. */
+private val WAVE_HEIGHT = 26.dp
 
-@Composable
-private fun Rejected(readings: List<TraceReading>) {
-    Text(
-        "Also considered",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    readings.forEach { reading ->
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                "'${reading.artist}' as the act",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                "%+.2f".format(reading.score),
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.outline,
-            )
-        }
-    }
-}
+/** The graph's fixed furniture: bar, number column, and the axis they share. */
+private val BAR_WIDTH = 92.dp
+private val BAR_HEIGHT = 9.dp
+private val WEIGHT_COLUMN = 44.dp
+private val AXIS_FROM_RIGHT = WEIGHT_COLUMN + 8.dp + (BAR_WIDTH / 2)
+private const val CHART_ROWS = 8
 
-/** The largest weight the bars are scaled against: one full bar is a decisive piece of evidence. */
-private const val WEIGHT_SCALE = 2.8
-
-/** Kept for the layout maths above; the bar never grows past its track. */
-private fun clampWidth(value: Double): Double = max(2.0, value)
+/** How a credit list is cut when counting acts: the separators an uploader actually types. */
+private val CREDITS = Regex(
+    "\\s+(?:x|×|&|\\+|/)\\s+|\\s+(?:ft|feat|featuring)\\.?\\s+",
+    RegexOption.IGNORE_CASE,
+)

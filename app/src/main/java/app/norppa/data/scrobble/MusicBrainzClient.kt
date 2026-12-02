@@ -16,6 +16,18 @@ import okhttp3.Request
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * The questions smart scrobbling can ask a catalogue.
+ *
+ * Extracted from [MusicBrainzClient] so the dialogue's steps and its re-ranker can be run against a
+ * scripted catalogue in a unit test, with no network and no clock of its own.
+ */
+interface MbCatalogue {
+    suspend fun byIsrc(isrc: String): MbTrack?
+    suspend fun searchRecordings(query: String, limit: Int = 10): List<MbTrack>
+    suspend fun artistNamed(name: String): String?
+}
+
 /** A recording MusicBrainz is prepared to name. [score] is relative to that result set, not absolute. */
 data class MbTrack(
     val artist: String,
@@ -24,6 +36,13 @@ data class MbTrack(
     val lengthMs: Long = 0L,
     /** MusicBrainz' own disambiguation comment ("remix", "live", "2011 remaster"). */
     val comment: String = "",
+    /**
+     * The recording's MusicBrainz id. Both scrobbling APIs take it as the field that ties a play to one
+     * recording, so it is worth carrying from the lookup all the way to the submission.
+     */
+    val mbid: String = "",
+    /** The MBIDs of the acts on the recording's credit, in credit order: what a service needs to split it. */
+    val artistMbids: List<String> = emptyList(),
 )
 
 /**
@@ -37,13 +56,13 @@ data class MbTrack(
 class MusicBrainzClient @Inject constructor(
     @PlainClient private val client: OkHttpClient,
     private val json: Json,
-) {
+) : MbCatalogue {
 
     private val gate = Mutex()
     private var lastCall = 0L
 
     /** Look a recording up by ISRC: no fuzzy matching, so the answer is exact when it exists. */
-    suspend fun byIsrc(isrc: String): MbTrack? {
+    override suspend fun byIsrc(isrc: String): MbTrack? {
         val url = HOST.toHttpUrl().newBuilder()
             .addPathSegments("ws/2/isrc/${isrc.trim()}")
             .addQueryParameter("fmt", "json")
@@ -52,11 +71,6 @@ class MusicBrainzClient @Inject constructor(
         return fetch(url.toString())?.recordings?.firstOrNull()?.toMbTrack()
     }
 
-    /** Fuzzy search by credited artist and cleaned title; the caller decides what score is enough. */
-    suspend fun search(artist: String, title: String): MbTrack? =
-        searchRecordings("recording:\"${title.escapeQuery()}\" AND artist:\"${artist.escapeQuery()}\"", 3)
-            .firstOrNull()
-
     /**
      * One question, answered as a ranked list.
      *
@@ -64,7 +78,7 @@ class MusicBrainzClient @Inject constructor(
      * caller has to re-rank locally instead of trusting it. [comment] and [lengthMs] are what make
      * that possible.
      */
-    suspend fun searchRecordings(query: String, limit: Int = 10): List<MbTrack> {
+    override suspend fun searchRecordings(query: String, limit: Int): List<MbTrack> {
         val url = HOST.toHttpUrl().newBuilder()
             .addPathSegments("ws/2/recording")
             .addQueryParameter("query", query)
@@ -82,7 +96,7 @@ class MusicBrainzClient @Inject constructor(
      * dash prefix is a name and not part of the song, and the canonical spelling is what the scrobble
      * should carry.
      */
-    suspend fun artistNamed(name: String): String? {
+    override suspend fun artistNamed(name: String): String? {
         val url = HOST.toHttpUrl().newBuilder()
             .addPathSegments("ws/2/artist")
             .addQueryParameter("query", "artist:\"${name.escapeQuery()}\"")
@@ -140,7 +154,21 @@ class MusicBrainzClient @Inject constructor(
             score = score,
             lengthMs = length ?: 0L,
             comment = disambiguation,
+            mbid = mbidOf(id),
+            artistMbids = artistCredit.map { mbidOf(it.artist.id) }.filter { it.isNotEmpty() }.distinct(),
         )
+    }
+
+    /**
+     * A MusicBrainz identifier, or nothing.
+     *
+     * An MBID is a UUID — 36 characters, 8-4-4-4-12, hex — and MusicBrainz writes it in lower case.
+     * Anything else is an artefact of a parse, and sending it to a service would file the play against
+     * a recording that does not exist.
+     */
+    private fun mbidOf(value: String): String {
+        val trimmed = value.trim().lowercase()
+        return if (MBID.matches(trimmed)) trimmed else ""
     }
 
     @Serializable
@@ -154,6 +182,7 @@ class MusicBrainzClient @Inject constructor(
 
     @Serializable
     private data class MbRecording(
+        val id: String = "",
         val score: Int = 0,
         val title: String = "",
         val length: Long? = null,
@@ -162,7 +191,15 @@ class MusicBrainzClient @Inject constructor(
     )
 
     @Serializable
-    private data class MbCredit(val name: String = "", val joinphrase: String = "")
+    private data class MbCredit(
+        val name: String = "",
+        val joinphrase: String = "",
+        val artist: MbArtistRef = MbArtistRef(),
+    )
+
+    /** The artist an `artist-credit` entry points at; [id] is its MBID. */
+    @Serializable
+    private data class MbArtistRef(val id: String = "", val name: String = "")
 
     private companion object {
         const val HOST = "https://musicbrainz.org"
@@ -171,6 +208,8 @@ class MusicBrainzClient @Inject constructor(
 
         /** A name is taken as an artist only when the search is this sure of it. */
         const val ARTIST_SCORE = 85
+
+        val MBID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
         /** MusicBrainz asks for a real client string with somewhere to complain. */
         val USER_AGENT = "norppa/${BuildConfig.VERSION_NAME} ( https://github.com/iljasrb/norppa )"

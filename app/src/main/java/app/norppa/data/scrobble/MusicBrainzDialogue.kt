@@ -1,7 +1,7 @@
 package app.norppa.data.scrobble
 
 import app.norppa.data.scrobble.parse.Text
-import kotlin.math.abs
+import app.norppa.data.scrobble.parse.VersionReader
 
 /** What the catalogue settled, and why. */
 data class MbVerdict(
@@ -9,7 +9,14 @@ data class MbVerdict(
     val title: String,
     val confidence: Double,
     val reasons: List<String>,
+    /** The recording the catalogue named, when the answer came from a recording rather than a name. */
+    val mbid: String? = null,
+    /** The acts on the recording's credit, by MBID: what lets a service split a credit list. */
+    val artistMbids: List<String> = emptyList(),
 )
+
+/** One reading of the upload: which act it credits, and what song it leaves behind. */
+data class MbReading(val artist: String, val title: String)
 
 /**
  * The MusicBrainz half of smart scrobbling: a conversation with a budget.
@@ -19,27 +26,38 @@ data class MbVerdict(
  *
  *  1. an ISRC, which is an exact key and settles everything;
  *  2. the credited artist with the song, which is the normal case;
- *  3. the song alone, re-ranked locally — MusicBrainz' score is relative to its own result set, so the
- *     top hit is always 100 and raw scores cannot be compared between questions;
- *  4. the artist name alone, which tells us whether a dash prefix is a real act at all;
- *  5. the title the uploader typed, for when the parser's cleaning was the thing that was wrong;
- *  6. the title with the version attached, which is how an edit finds its parent recording.
+ *  3. the reading the parser rejected, when it lost by a whisker: a catalogue can arbitrate an
+ *     orientation that the title alone cannot;
+ *  4. the song alone, re-ranked locally, for when the title names nobody and the act is in the
+ *     catalogue;
+ *  5. the artist name alone, which tells us whether a dash prefix is a real act at all, and how it is
+ *     spelled;
+ *  6. the title the uploader typed, for when the parser's cleaning was the thing that was wrong;
+ *  7. the title with the version attached, which is how an edit finds its parent recording;
+ *  8. the first credit of a credit list, because a catalogue holds one name and never a blob.
  *
- * Every round can end the conversation early. Nothing here throws: a failed request is one turn fewer.
+ * Every round can end the conversation early, and a hit is only accepted when the local re-rank
+ * prefers it to every alternative by a margin. Nothing here throws: a failed request is one turn
+ * fewer. [catalogue] and [clock] are the reasons this can be measured in a unit test without a
+ * network.
  */
 class MusicBrainzDialogue(
-    private val client: MusicBrainzClient,
+    private val catalogue: MbCatalogue,
     private val maxRequests: Int = 6,
     private val deadlineMs: Long = 3_000L,
+    private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
 
     private var asked = 0
-    private var startedAt = 0L
+
+    /** Null until the first question, so a clock that starts at zero is not mistaken for "unset". */
+    private var startedAt: Long? = null
 
     private fun canAsk(): Boolean {
-        if (startedAt == 0L) startedAt = System.currentTimeMillis()
+        val now = clock()
+        val start = startedAt ?: now.also { startedAt = it }
         if (asked >= maxRequests) return false
-        return System.currentTimeMillis() - startedAt < deadlineMs
+        return now - start < deadlineMs
     }
 
     private suspend fun <T> ask(block: suspend () -> T?): T? {
@@ -52,7 +70,9 @@ class MusicBrainzDialogue(
      * @param artist the act the parser settled on
      * @param title the song, cleaned and with its version credit attached
      * @param baseTitle the song without the version credit, which is what a catalogue holds
-     * @param versionArtists who the uploader said made this version
+     * @param uploadTitle what the uploader typed, uncleaned
+     * @param version the type of the version the audio is, when the title named one
+     * @param alternatives the readings the parser weighed and rejected, best first
      */
     suspend fun resolve(
         isrc: String?,
@@ -62,64 +82,172 @@ class MusicBrainzDialogue(
         uploadTitle: String,
         publisherArtist: String?,
         versionArtists: List<String>,
+        version: String? = null,
+        alternatives: List<MbReading> = emptyList(),
+        durationMs: Long = 0L,
     ): MbVerdict? {
         val reasons = mutableListOf<String>()
 
         // 1. An ISRC is the recording. Nothing else needs asking.
         if (isrc != null) {
-            val exact = ask { client.byIsrc(isrc) }
+            val exact = ask { catalogue.byIsrc(isrc) }
             if (exact != null) {
                 reasons += "isrc $isrc is exactly ${exact.artist} — ${exact.title}"
-                return MbVerdict(exact.artist, exact.title, 0.98, reasons)
+                return MbVerdict(
+                    artist = exact.artist,
+                    title = exact.title,
+                    confidence = 0.98,
+                    reasons = reasons,
+                    mbid = exact.mbid.takeIf { it.isNotBlank() },
+                    artistMbids = exact.artistMbids,
+                )
             }
         }
 
-        // 2/3. The act and the song, then the song alone re-ranked.
-        val credited = ask { client.searchRecordings(query(artist, baseTitle), 5) }
-        val byTitle = ask { client.searchRecordings("recording:\"${baseTitle.escape()}\"", 12) }
-        val candidates = (credited.orEmpty() + byTitle.orEmpty()).distinctBy { it.title.lowercase() + "|" + it.artist.lowercase() }
+        val our = MbReading(artist, baseTitle)
+        val readings = (listOf(our) + alternatives)
+            .filter { it.artist.isNotBlank() && it.title.isNotBlank() }
+            .distinctBy { Text.fold(it.artist) + "|" + Text.fold(it.title) }
+            .take(ALTERNATIVES + 1)
 
-        val ranked = candidates.map { candidate ->
-            candidate to rank(candidate, baseTitle, artist, publisherArtist, versionArtists)
-        }.sortedByDescending { it.second }
+        // 2/3. The act and the song as we read it, then the reading it beat. Each answer is ranked
+        // against the reading it was asked for, so a confirmed alternative is a real disagreement.
+        val asked = readings.mapNotNull { reading ->
+            val candidates = ask { catalogue.searchRecordings(query(reading.artist, reading.title), 5) }
+            if (candidates.isNullOrEmpty()) null else reading to candidates
+        }
+        val ranked = asked.flatMap { (reading, candidates) ->
+            candidates.map { candidate ->
+                Ranked(
+                    candidate = candidate,
+                    reading = reading,
+                    score = rank(candidate, reading, publisherArtist, versionArtists, version, durationMs) -
+                        (if (reading == our) 0.0 else ALTERNATIVE_PRIOR),
+                )
+            }
+        }.sortedByDescending { it.score }
 
         val best = ranked.firstOrNull()
-        // The act exists but the recording does not: the parser's artist was right and only the title
-        // needs the catalogue's spelling.
-        if (best != null && best.second >= ACCEPT) {
-            val (candidate, score) = best
-            reasons += "musicbrainz: ${candidate.artist} — ${candidate.title} (${score.asPercent()})"
-            if (candidate.title.foldEquals(baseTitle)) reasons += "the catalogue spells the song the same way"
-            return MbVerdict(candidate.artist, candidate.title, confidenceOf(score), reasons)
+        val rival = ranked.firstOrNull { it.reading != best?.reading }
+        if (best != null && best.score >= ACCEPT && (rival == null || best.score - rival.score >= MARGIN)) {
+            val fromOurs = best.reading == our
+            reasons += "musicbrainz: ${best.candidate.artist} — ${best.candidate.title} (${best.score.asPercent()})"
+            if (!fromOurs) {
+                reasons += "the catalogue agrees with the reading we rejected: " +
+                    "'${best.reading.artist}' is the act, not '${artist.take(28)}'"
+            }
+            return MbVerdict(
+                artist = best.candidate.artist,
+                title = best.candidate.title,
+                confidence = confidenceOf(best.score, if (fromOurs) 0.84 else 0.74),
+                reasons = reasons,
+                mbid = best.candidate.mbid.takeIf { it.isNotBlank() },
+                artistMbids = best.candidate.artistMbids,
+            )
         }
 
-        // 4. The act alone: is the dash prefix a name at all?
-        val canonical = ask { client.artistNamed(artist) }
+        // 4. The song alone: the title names nobody, or names the wrong one, and the catalogue knows
+        // which act recorded it. Ranked against every reading we hold, because that is the question
+        // this step exists to answer.
+        val byTitle = ask { catalogue.searchRecordings("recording:\"${baseTitle.escape()}\"", 12) }
+        // Every reading is a fair reading for this question; with none left (a title that names
+        // nobody) the question is our own.
+        val held = readings.ifEmpty { listOf(our) }
+        val byTitleBest = byTitle.orEmpty()
+            .map { candidate ->
+                Ranked(
+                    candidate = candidate,
+                    reading = our,
+                    score = held.maxOf {
+                        rank(candidate, it, publisherArtist, versionArtists, version, durationMs)
+                    },
+                )
+            }
+            .maxByOrNull { it.score }
+        if (byTitleBest != null && byTitleBest.score >= ACCEPT) {
+            reasons += "the song alone finds ${byTitleBest.candidate.artist} — ${byTitleBest.candidate.title}"
+            return MbVerdict(
+                artist = byTitleBest.candidate.artist,
+                title = byTitleBest.candidate.title,
+                confidence = confidenceOf(byTitleBest.score, 0.8),
+                reasons = reasons,
+                mbid = byTitleBest.candidate.mbid.takeIf { it.isNotBlank() },
+                artistMbids = byTitleBest.candidate.artistMbids,
+            )
+        }
+
+        // 5. The act alone: is the dash prefix a name at all, and how does the catalogue spell it?
+        val canonical = ask { catalogue.artistNamed(artist) }
         if (canonical != null) {
             reasons += "musicbrainz knows the act as \"$canonical\""
-            // 5. The upload as typed, for when our cleaning was the wrong part.
-            val raw = ask { client.searchRecordings("recording:\"${uploadTitle.escape()}\"", 5) }
-            val match = raw.orEmpty().maxByOrNull { rank(it, baseTitle, artist, publisherArtist, versionArtists) }
-            if (match != null && rank(match, baseTitle, artist, publisherArtist, versionArtists) >= WEAK) {
-                reasons += "the upload's own spelling finds ${match.artist} — ${match.title}"
-                return MbVerdict(match.artist, match.title, 0.72, reasons)
+            // 6. The upload as typed, for when our cleaning was the wrong part.
+            val raw = ask { catalogue.searchRecordings("recording:\"${uploadTitle.escape()}\"", 5) }
+            val match = raw.orEmpty().maxByOrNull {
+                rank(it, our, publisherArtist, versionArtists, version, durationMs)
             }
-            if (Text.fold(canonical) != Text.fold(artist)) {
-                return MbVerdict(canonical, title, 0.7, reasons)
+            if (match != null && rank(match, our, publisherArtist, versionArtists, version, durationMs) >= WEAK) {
+                reasons += "the upload's own spelling finds ${match.artist} — ${match.title}"
+                return MbVerdict(
+                    artist = match.artist,
+                    title = match.title,
+                    confidence = 0.72,
+                    reasons = reasons,
+                    mbid = match.mbid.takeIf { it.isNotBlank() },
+                    artistMbids = match.artistMbids,
+                )
+            }
+            // The catalogue's spelling is the one listeners' libraries use, so it is adopted even when
+            // it differs only in punctuation or casing.
+            if (canonical.trim() != artist.trim()) {
+                return MbVerdict(canonical, title, confidence = 0.7, reasons = reasons)
             }
         }
 
-        // 6. The version as a whole: "Song (X Remix)" is a recording of its own when it is in there.
+        // 7. The version as a whole: "Song (X Remix)" is a recording of its own when it is in there.
         if (versionArtists.isNotEmpty()) {
-            val versioned = ask { client.searchRecordings("recording:\"${title.escape()}\"", 5) }
-            val hit = versioned.orEmpty().maxByOrNull { rank(it, baseTitle, artist, publisherArtist, versionArtists) }
-            if (hit != null && rank(hit, baseTitle, artist, publisherArtist, versionArtists) >= WEAK) {
+            val versioned = ask { catalogue.searchRecordings("recording:\"${title.escape()}\"", 5) }
+            val hit = versioned.orEmpty().maxByOrNull {
+                rank(it, our, publisherArtist, versionArtists, version, durationMs)
+            }
+            if (hit != null && rank(hit, our, publisherArtist, versionArtists, version, durationMs) >= WEAK) {
                 reasons += "the version itself is catalogued as ${hit.artist} — ${hit.title}"
-                return MbVerdict(hit.artist, hit.title, 0.78, reasons)
+                return MbVerdict(
+                    artist = hit.artist,
+                    title = hit.title,
+                    confidence = 0.78,
+                    reasons = reasons,
+                    mbid = hit.mbid.takeIf { it.isNotBlank() },
+                    artistMbids = hit.artistMbids,
+                )
+            }
+        }
+
+        // 8. A credit list is not a name: ask again with the act a catalogue is most likely to hold.
+        val first = ScrobbleRules.firstCreditName(artist)
+        if (ScrobbleRules.isXSeparated(artist) && first.isNotBlank()) {
+            // The question names one act, so it is answered against one act: ranking it against the
+            // whole blob would fail the hit on the text the question deliberately left out.
+            val single = MbReading(first, baseTitle)
+            val answer = ask { catalogue.searchRecordings(query(first, baseTitle), 3) }
+            val hit = answer.orEmpty().maxByOrNull {
+                rank(it, single, publisherArtist, versionArtists, version, durationMs)
+            }
+            if (hit != null && rank(hit, single, publisherArtist, versionArtists, version, durationMs) >= WEAK) {
+                reasons += "the first credit alone finds ${hit.artist} — ${hit.title}"
+                return MbVerdict(
+                    artist = hit.artist,
+                    title = hit.title,
+                    confidence = 0.76,
+                    reasons = reasons,
+                    mbid = hit.mbid.takeIf { it.isNotBlank() },
+                    artistMbids = hit.artistMbids,
+                )
             }
         }
         return null
     }
+
+    private data class Ranked(val candidate: MbTrack, val reading: MbReading, val score: Double)
 
     private fun query(artist: String, title: String): String =
         "recording:\"${title.escape()}\" AND artist:\"${artist.escape()}\""
@@ -127,51 +255,128 @@ class MusicBrainzDialogue(
     /**
      * Re-ranks a candidate against what the upload actually said. A catalogue hit is only useful if it
      * is *this* act and *this* song; the score MusicBrainz attached describes its own result set.
+     *
+     * Which recording it is matters as much as which song: a candidate whose artist *is* the version
+     * maker is the mix, not the record it was cut from, and a candidate that carries a different
+     * version word ("Song (Original Mix)" for an upload of "(X Remix)") is a different take.
      */
-    private fun rank(
+    internal fun rank(
         candidate: MbTrack,
-        baseTitle: String,
-        artist: String,
+        reading: MbReading,
         publisherArtist: String?,
         versionArtists: List<String>,
+        version: String?,
+        durationMs: Long = 0L,
     ): Double {
         var score = 0.0
-        val titleFit = Text.similarity(candidate.title, baseTitle)
+        val titleFit = maxOf(
+            Text.similarity(candidate.title, reading.title),
+            Text.similarity(baseOf(candidate.title), reading.title),
+        )
         score += TITLE_WEIGHT * titleFit
-        // A catalogue title that carries our version credit is a better witness than a bare one.
-        if (versionArtists.isNotEmpty() && versionArtists.any { candidate.title.contains(it, true) }) {
+        val artistFit = if (reading.artist.isBlank() && publisherArtist.isNullOrBlank()) {
+            // The upload named nobody: the catalogue is not contradicting an act, it is supplying the
+            // one the title never had, so the term is neutral-positive rather than a failed match.
+            MISSING_ACT_FIT
+        } else {
+            maxOf(
+                Text.similarity(candidate.artist, reading.artist),
+                publisherArtist?.let { Text.similarity(candidate.artist, it) } ?: 0.0,
+            )
+        }
+        score += ARTIST_WEIGHT * artistFit
+
+        val ours = version?.lowercase()?.let { setOf(it) }.orEmpty()
+        val theirs = versionWordsIn(candidate)
+        if (theirs.any { it in ours }) score += VERSION_AGREEMENT
+        score -= VERSION_DISCORD * theirs.count { it !in ours }.coerceAtMost(2)
+        // A catalogue title or comment that names the person who made this version is a witness.
+        if (versionArtists.isNotEmpty() && versionArtists.any { witnessIn(candidate, it) }) {
             score += VERSION_WITNESS
         }
-        val artistFit = maxOf(
-            Text.similarity(candidate.artist, artist),
-            publisherArtist?.let { Text.similarity(candidate.artist, it) } ?: 0.0,
-        )
-        score += ARTIST_WEIGHT * artistFit
-        if (candidate.comment.isNotBlank() && versionArtists.any { candidate.comment.contains(it, true) }) {
-            score += VERSION_WITNESS
+        // …unless it names them as the artist, which is the mix being credited as the record.
+        if (versionArtists.any { names(candidate.artist, it) }) score -= VERSION_MAKER_AS_ARTIST
+        // A recording that runs a minute longer is not the file that is playing: the length the
+        // catalogue holds is the cheapest independent check on a title that looks right.
+        if (durationMs > 0 && candidate.lengthMs > 0) {
+            val gapMs = kotlin.math.abs(candidate.lengthMs - durationMs)
+            score += when {
+                gapMs <= DURATION_AGREES_MS -> DURATION_AGREEMENT
+                gapMs >= DURATION_CONTRADICTS_MS -> -DURATION_AGREEMENT
+                else -> 0.0
+            }
         }
         return score
     }
 
-    private fun confidenceOf(score: Double): Double =
-        (0.14 * score + 0.42).coerceIn(0.5, 0.95)
+    /** The version words a candidate carries in its title or its disambiguation comment. */
+    private fun versionWordsIn(candidate: MbTrack): Set<String> =
+        (VersionReader.read(candidate.title) + VersionReader.read(candidate.comment))
+            .flatMap { it.typeWords }
+            .map { it.lowercase() }
+            .toSet()
+
+    private fun witnessIn(candidate: MbTrack, name: String): Boolean =
+        candidate.title.contains(name, ignoreCase = true) || candidate.comment.contains(name, ignoreCase = true)
+
+    private fun names(artist: String, name: String): Boolean {
+        if (artist.isBlank() || name.isBlank()) return false
+        if (Text.fold(artist) == Text.fold(name)) return true
+        return Text.credits(artist).any { credit -> credit.length >= 3 && Text.credits(name).contains(credit) }
+    }
+
+    /** A candidate's song without its version credits, for the fit against a base title. */
+    private fun baseOf(title: String): String {
+        var text = title.trim()
+        while (true) {
+            val stripped = text.replace(Regex("\\s*\\([^()]*\\)\\s*$"), "").trim()
+            if (stripped == text || stripped.isEmpty()) return text
+            text = stripped
+        }
+    }
+
+    private fun confidenceOf(score: Double, base: Double): Double =
+        (base + 0.03 * (score - ACCEPT)).coerceIn(0.5, 0.95)
 
     private fun Double.asPercent(): String = "${(this * 100).toInt()}%"
-
-    private fun String.foldEquals(other: String): Boolean = Text.fold(this) == Text.fold(other)
 
     private fun String.escape(): String = replace("\\", "\\\\").replace("\"", "\\\"")
 
     private companion object {
         const val TITLE_WEIGHT = 2.0
         const val ARTIST_WEIGHT = 1.6
+
+        /** What an act the upload never named is worth: enough to accept a strong song match alone. */
+        const val MISSING_ACT_FIT = 0.7
         const val VERSION_WITNESS = 0.6
+        const val VERSION_AGREEMENT = 0.3
+
+        /** A different take is a different recording: "(Original Mix)" does not answer "(X Remix)". */
+        const val VERSION_DISCORD = 0.9
+
+        /** The version maker in the artist field is the mix, not the record it was cut from. */
+        const val VERSION_MAKER_AS_ARTIST = 1.2
+
+        /** Two recordings within this of each other are the same file, or close enough for a scrobble. */
+        const val DURATION_AGREES_MS = 4_000L
+
+        /** …and this far apart is a different edit of it, however alike the titles look. */
+        const val DURATION_CONTRADICTS_MS = 25_000L
+
+        const val DURATION_AGREEMENT = 0.4
+
+        /** How many rejected readings are worth a request each. */
+        const val ALTERNATIVES = 2
+
+        /** The parser's own reading keeps the benefit of the doubt against one it rejected. */
+        const val ALTERNATIVE_PRIOR = 0.25
 
         /** Enough local agreement to accept a catalogue hit. */
         const val ACCEPT = 2.6
-        const val WEAK = 1.9
 
-        @Suppress("unused")
-        fun Long.deltaSeconds(other: Long): Long = abs(this - other) / 1000
+        /** …and enough separation from the next reading to prefer it to the parser's own. */
+        const val MARGIN = 0.3
+
+        const val WEAK = 1.9
     }
 }

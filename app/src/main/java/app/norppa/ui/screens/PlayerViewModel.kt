@@ -116,6 +116,18 @@ class PlayerViewModel @Inject constructor(
         .mapLatest { track -> track?.let { scrobbler.preview(it) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /**
+     * Whether the sheet should already have a Scrobbling section, before the reading itself has been
+     * worked out. The trace is a database read plus a parse, so it lands a beat after the sheet opens;
+     * reserving the section keeps the details below it from jumping when it arrives.
+     */
+    val scrobbleSection: StateFlow<Boolean> = combine(
+        playback.state.map { it.current },
+        accounts.accounts.map { list -> list.any { it.enabled && it.connected } },
+        settings.smartScrobble,
+    ) { track, listening, smart -> track != null && (listening || smart) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
     /** The listener says the artist or title is wrong; typed in the sheet, remembered for good. */
     fun correctScrobble(track: Track, artist: String, title: String) {
         viewModelScope.launch { scrobbler.correct(track, artist, title) }

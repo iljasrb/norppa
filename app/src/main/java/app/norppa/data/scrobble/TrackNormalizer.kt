@@ -6,8 +6,9 @@ import app.norppa.data.local.FixEntity
 import app.norppa.data.local.LookupEntity
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Track
-import app.norppa.data.scrobble.parse.TitleInput
+import app.norppa.data.scrobble.parse.ParseResult
 import app.norppa.data.scrobble.parse.ScrobbleWeights
+import app.norppa.data.scrobble.parse.TitleInput
 import app.norppa.data.scrobble.parse.TitleParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -69,14 +70,9 @@ class TrackNormalizer @Inject constructor(
             )
         }
         val uploadedArtist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
-        val input = TitleInput(
-            title = track.title,
-            uploader = track.artist,
-            publisherArtist = track.publisher_metadata?.artist,
-            album = track.publisher_metadata?.album_title,
-            genre = track.genre,
-        )
-        val local = local(input, uploadedArtist)
+        val input = inputOf(track)
+        val parsed = parser().parse(input)
+        val local = local(parsed, uploadedArtist)
         val isrc = (track.isrc ?: track.publisher_metadata?.isrc)?.trim()?.takeIf { it.isNotEmpty() }
         val key = keyFor(isrc, local.artist, local.title)
         when (val cached = cached(key)) {
@@ -84,10 +80,12 @@ class TrackNormalizer @Inject constructor(
             Cached.Miss -> return local
             Cached.Absent -> Unit
         }
-        // Now-playing has no time to wait for a lookup, and a confident reading needs no help.
-        if (!allowNetwork || local.confidence >= CONFIDENT_ENOUGH) return local
+        // Now-playing has no time to wait for a lookup, and a reading with nothing to gain from one
+        // keeps its own answer.
+        if (!allowNetwork) return local
+        if (!ScrobbleRules.worthAskingCatalogue(isrc, local.confidence, local.artist)) return local
 
-        val found = dialogue(input, local, isrc)
+        val found = dialogue(input, parsed, local, isrc, (track.full_duration ?: track.duration).coerceAtLeast(0L))
         remember(key, found)
         found?.let { log(track, it) }
         return found ?: local
@@ -122,29 +120,19 @@ class TrackNormalizer @Inject constructor(
      * evidence, how close the runner-up came, and whether a catalogue answer is already on file.
      */
     suspend fun trace(track: Track): ScrobbleTrace? {
-        val input = TitleInput(
-            title = track.title,
-            uploader = track.artist,
-            publisherArtist = track.publisher_metadata?.artist,
-            album = track.publisher_metadata?.album_title,
-            genre = track.genre,
-        )
         // A correction outranks everything, so there is nothing left to reason about.
         fixed(track.id)?.let { fix -> return traceOfFix(fix) }
-        val parser = parser()
-        val hypotheses = parser.analyse(input)
-        if (hypotheses.isEmpty()) return null
-        val parsed = parser.parse(input)
-        val best = hypotheses.first()
+        val input = inputOf(track)
+        val parsed = parser().parse(input)
         val isrc = (track.isrc ?: track.publisher_metadata?.isrc)?.trim()?.takeIf { it.isNotEmpty() }
-        val local = local(input, track.publisher_metadata?.artist ?: track.artist)
+        val local = local(parsed, track.publisher_metadata?.artist ?: track.artist)
         val cachedHit = cached(keyFor(isrc, local.artist, local.title)) as? Cached.Hit
 
         // Every weight the winning reading was scored on, heaviest first. The sheet has room: a person
         // who doubts the answer is exactly the person who wants to see all of the argument.
-        val evidence = best.features.entries
+        val evidence = parsed.hypotheses.firstOrNull()?.features.orEmpty().entries
             .sortedByDescending { kotlin.math.abs(it.value) }
-            .map { (name, value) -> TraceRow(label = evidenceLabel(name), detail = evidenceDetail(name), weight = value) }
+            .map { (name, value) -> TraceRow(label = evidenceLabel(name), weight = value) }
 
         val stages = mutableListOf(
             TraceStage(
@@ -156,21 +144,23 @@ class TrackNormalizer @Inject constructor(
         if (cachedHit != null) {
             stages += TraceStage(
                 stage = ScrobbleTrace.TRACE_BRAINZ,
-                headline = "MusicBrainz named this earlier",
-                rows = listOf(TraceRow("recording", "${cachedHit.identity.artist} — ${cachedHit.identity.title}", 1.0)),
+                headline = "${cachedHit.identity.artist} — ${cachedHit.identity.title}",
             )
         }
         return ScrobbleTrace(
+            chunks = parsed.chunks,
             confidence = if (parsed.artist.isNullOrBlank()) 1.0 else parsed.confidence,
             decidedBy = if (cachedHit != null) ScrobbleTrace.TRACE_BRAINZ else ScrobbleTrace.TRACE_SEAL,
             version = parsed.version?.canonical,
             versionArtists = parsed.versionArtists,
             stages = stages,
-            rejected = hypotheses.drop(1).filter { it.artistRaw.isNotBlank() }.take(3).map {
-                TraceReading(it.artistRaw, it.titleRaw, it.score)
-            },
-            // Thin and unfiled: the catalogue is worth one bounded conversation.
-            wantsCatalogue = cachedHit == null && parsed.confidence < CONFIDENT_ENOUGH,
+            reasons = parsed.reasons,
+            // Unfiled, and worth one bounded conversation: the sheet turns the wave for it.
+            wantsCatalogue = cachedHit == null && ScrobbleRules.worthAskingCatalogue(
+                isrc = isrc,
+                confidence = parsed.confidence,
+                artist = local.artist,
+            ),
         )
     }
 
@@ -181,11 +171,19 @@ class TrackNormalizer @Inject constructor(
         stages = listOf(
             TraceStage(
                 stage = ScrobbleTrace.TRACE_LISTENER,
-                headline = "You corrected this track",
-                rows = listOf(TraceRow("artist", fix.artist, 1.0), TraceRow("title", fix.title, 1.0)),
+                headline = "${fix.artist} — ${fix.title}",
             ),
         ),
         corrected = true,
+    )
+
+    /** The upload, as the parser reads it: the same shape a SoundCloud track has, without Android. */
+    private fun inputOf(track: Track) = TitleInput(
+        title = track.title,
+        uploader = track.artist,
+        publisherArtist = track.publisher_metadata?.artist,
+        album = track.publisher_metadata?.album_title,
+        genre = track.genre,
     )
 
     /** The listener's own answer for a track, if there is one. */
@@ -210,21 +208,14 @@ class TrackNormalizer @Inject constructor(
         "firstSidePrior" -> "the act usually comes first"
         "noActPrior" -> "no act in the title"
         "bracketAdjacency" -> "sits beside the version"
+        "bracketNamesUploader" -> "the version names the uploader"
         "titleIsBareNumber" -> "the song side is only a number"
         "nameCasing" -> "ordinary name casing"
         else -> name
     }
 
-    private fun evidenceDetail(name: String): String = when {
-        name.startsWith("known") -> "recognised"
-        name == "publisherCredit" || name == "publisherEchoesUploader" -> "matches"
-        name == "uploaderEqual" -> "matches exactly"
-        else -> "counts"
-    }
-
     /** The parser alone: every title gets a reading, even if the reading is "leave it as uploaded". */
-    private suspend fun local(input: TitleInput, uploadedArtist: String): ScrobbleIdentity {
-        val parsed = parser().parse(input)
+    private fun local(parsed: ParseResult, uploadedArtist: String): ScrobbleIdentity {
         val artist = parsed.artist?.takeIf { it.isNotBlank() } ?: uploadedArtist
         return ScrobbleIdentity(
             artist = artist.trim(),
@@ -241,17 +232,27 @@ class TrackNormalizer @Inject constructor(
      * The bounded MusicBrainz dialogue.
      *
      * One reading of the title is already in hand, so the questions are asked in the order that
-     * settles identity fastest: an exact ISRC, then the artist the parser named, then the song title
-     * alone, then the title as the uploader spelled it. MusicBrainz wins on identity; the version
-     * credit the uploader typed stays in the title, because a catalogue usually holds no edit at all.
+     * settles identity fastest: an exact ISRC, then the artist the parser named, then the reading it
+     * rejected, then the song title alone, then the title as the uploader spelled it. MusicBrainz wins
+     * on identity; the version credit the uploader typed stays in the title, because a catalogue
+     * usually holds no edit at all.
      */
     private suspend fun dialogue(
         input: TitleInput,
+        parsed: ParseResult,
         local: ScrobbleIdentity,
         isrc: String?,
+        durationMs: Long,
     ): ScrobbleIdentity? {
         val talk = MusicBrainzDialogue(musicBrainz)
         val baseTitle = local.title.substringBefore(" (").trim()
+        // The readings the parser weighed and rejected, so the catalogue can arbitrate the orientation
+        // instead of only confirming it. Each one costs a request, so only the top two are offered.
+        val alternatives = parsed.hypotheses
+            .drop(1)
+            .filter { it.artistRaw.isNotBlank() && it.titleRaw.isNotBlank() }
+            .map { MbReading(it.artistRaw.trim(), it.titleRaw.substringBefore(" (").trim()) }
+            .distinct()
         val verdict = talk.resolve(
             isrc = isrc,
             artist = local.artist,
@@ -260,6 +261,9 @@ class TrackNormalizer @Inject constructor(
             uploadTitle = input.title,
             publisherArtist = input.publisherArtist,
             versionArtists = local.versionArtists,
+            version = local.version?.canonical,
+            alternatives = alternatives,
+            durationMs = durationMs,
         ) ?: return null
         // MusicBrainz wins on who the act is. The version credit the uploader typed stays in the title:
         // a catalogue usually holds no edit at all, and dropping it would lose what the audio is.
@@ -270,6 +274,8 @@ class TrackNormalizer @Inject constructor(
             source = IdentitySource.MUSICBRAINZ,
             version = local.version,
             versionArtists = local.versionArtists,
+            mbid = verdict.mbid,
+            artistMbids = verdict.artistMbids,
             confidence = verdict.confidence,
             reasons = local.reasons + verdict.reasons,
         )
@@ -311,6 +317,8 @@ class TrackNormalizer @Inject constructor(
                     artist = row.artist,
                     title = row.title,
                     source = IdentitySource.MUSICBRAINZ,
+                    mbid = row.mbid.takeIf { it.isNotBlank() },
+                    artistMbids = row.artistMbids.split(',').filter { it.isNotBlank() },
                 )
             )
         }
@@ -325,6 +333,8 @@ class TrackNormalizer @Inject constructor(
                 title = found?.title.orEmpty(),
                 score = ((found?.confidence ?: 0.0) * 100).toInt(),
                 fetchedAt = now,
+                mbid = found?.mbid.orEmpty(),
+                artistMbids = found?.artistMbids.orEmpty().joinToString(","),
             )
         )
         db.pruneLookups(now - HIT_TTL_MS)
@@ -350,9 +360,6 @@ class TrackNormalizer @Inject constructor(
     }
 
     companion object {
-        /** Above this the reading stands, and no request is spent on it. */
-        const val CONFIDENT_ENOUGH = 0.82
-
         private const val HIT_TTL_MS = 90L * 24 * 60 * 60 * 1000
         private const val MISS_TTL_MS = 7L * 24 * 60 * 60 * 1000
 

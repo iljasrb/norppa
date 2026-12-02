@@ -20,9 +20,7 @@ class BundledModelTest {
     @Test
     fun loadsTheTablesItShips() {
         assertTrue("no artist vocabulary", model.knownArtists.size > 300)
-        assertTrue("no uploader habits", model.uploaderArtists.size > 100)
-        assertTrue("no promo lexicon", model.noisePhrases.isNotEmpty())
-        assertTrue("no dash habits", model.dashCreditUploaders.isNotEmpty())
+        assertTrue("no name decorations", model.decorations.isNotEmpty())
         assertTrue("no credit vocabulary", model.knownCredits.isNotEmpty())
     }
 

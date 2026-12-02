@@ -50,6 +50,13 @@ internal data class ScrobbleWeights(
     val noActPrior: Double = -1.2,
     /** The bracket sits beside the song it belongs to, which tells the dash which way round it goes. */
     val bracketAdjacency: Double = 0.6,
+    /**
+     * The version bracket names the account: the uploader remixed one side of the dash, and the side
+     * carrying their credit is the song. It is the adjacency signal with the person attached, which is
+     * why it is worth a whole name: "Artist - Song (My Remix)" from the remixer's account is never
+     * "Song - Artist".
+     */
+    val bracketNamesUploader: Double = 2.2,
     /** A song is never only a number: a numeric title side means the dash is inside the song. */
     val titleIsBareNumber: Double = -2.5,
     /** The side keeps ordinary word casing, as names do. */
@@ -74,6 +81,7 @@ internal data class ScrobbleWeights(
         "firstSidePrior" to firstSidePrior,
         "noActPrior" to noActPrior,
         "bracketAdjacency" to bracketAdjacency,
+        "bracketNamesUploader" to bracketNamesUploader,
         "titleIsBareNumber" to titleIsBareNumber,
         "nameCasing" to nameCasing,
     )
@@ -104,6 +112,7 @@ internal data class ScrobbleWeights(
                 firstSidePrior = get("firstSidePrior", d.firstSidePrior),
                 noActPrior = get("noActPrior", d.noActPrior),
                 bracketAdjacency = get("bracketAdjacency", d.bracketAdjacency),
+                bracketNamesUploader = get("bracketNamesUploader", d.bracketNamesUploader),
                 titleIsBareNumber = get("titleIsBareNumber", d.titleIsBareNumber),
                 nameCasing = get("nameCasing", d.nameCasing),
             )

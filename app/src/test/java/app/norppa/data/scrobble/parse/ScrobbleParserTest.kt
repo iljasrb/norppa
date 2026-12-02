@@ -1,5 +1,6 @@
 package app.norppa.data.scrobble.parse
 
+import app.norppa.data.scrobble.ChunkRole
 import app.norppa.data.scrobble.ScrobbleRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -40,7 +41,7 @@ class ScrobbleParserTest {
         assertEquals("title of «$title»", song, result.title)
     }
 
-    // ---- the case from algo.txt ----
+    // ---- a remixer's upload of two acts' record: both sides and the bracket matter ----
 
     @Test
     fun `an edit credit keeps the original act and stays in the title`() {
@@ -50,6 +51,54 @@ class ScrobbleParserTest {
             publisher = "Dr Donk, Invaderz",
             artist = "Dr Donk & Invaderz",
             song = "NUMBA 1 (Czyser & SRG Edit)",
+        )
+    }
+
+    // ---- what the player draws as the steps of its timeline ----
+
+    @Test
+    fun `the title is cut into the pieces the reading used`() {
+        // The player shows these as steps instead of describing the cut in a sentence, so the roles and
+        // the order are part of the contract: what was typed, piece by piece, and what it became.
+        val result = parse(
+            "NUMBA 1 - Dr Donk & Invaderz [Czyser x SRG Edit] [Free dl]",
+            uploader = "Czyser",
+            publisher = "Dr Donk, Invaderz",
+        )
+        assertEquals(
+            listOf(
+                "NUMBA 1" to ChunkRole.SONG,
+                "Dr Donk & Invaderz" to ChunkRole.ACT,
+                "Czyser x SRG Edit" to ChunkRole.VERSION,
+                "Free dl" to ChunkRole.JUNK,
+            ),
+            result.chunks.map { it.text to it.role },
+        )
+    }
+
+    @Test
+    fun `a flipped dash marks the act where it was typed`() {
+        val result = parse("Stigma (Mefjus Remix) - Noisia", uploader = "Noisia")
+        assertEquals(
+            listOf(
+                "Stigma" to ChunkRole.SONG,
+                "Mefjus Remix" to ChunkRole.VERSION,
+                "Noisia" to ChunkRole.ACT,
+            ),
+            result.chunks.map { it.text to it.role },
+        )
+    }
+
+    @Test
+    fun `a featured act is its own piece`() {
+        val result = parse("Don Toliver - Cardigan (feat. Lil Durk)", uploader = "Don Toliver")
+        assertEquals(
+            listOf(
+                "Don Toliver" to ChunkRole.ACT,
+                "Cardigan" to ChunkRole.SONG,
+                "Lil Durk" to ChunkRole.FEATURED,
+            ),
+            result.chunks.map { it.text to it.role },
         )
     }
 
@@ -161,13 +210,15 @@ class ScrobbleParserTest {
     // ---- retitles, possessives, take words ----
 
     @Test
-    fun `a quoted retitle inside a version names only the maker`() {
-        // The quote retitles the song and the possessive only existed to own it, so both go.
+    fun `a quoted retitle stays with the version it names`() {
+        // The retitle is the version's own name: a catalogue files "(Maker's "Title" Edit)" as exactly
+        // that, and cutting the quote scrobbles a version nobody has. Over 25 003 held-out recordings
+        // keeping it is worth 0.2 pp of title accuracy.
         assertIdentity(
             title = "Mr. Polska x Ski Aggu x Natte Visstick - Spring (EQUAL2'S \"SUPER SPRING VIP\" EDIT) [FREE DL]",
             uploader = "EQUAL2",
             artist = "Mr. Polska & Ski Aggu & Natte Visstick",
-            song = "Spring (EQUAL2 Edit)",
+            song = "Spring (EQUAL2'S \"SUPER SPRING VIP\" Edit)",
         )
     }
 
@@ -177,7 +228,7 @@ class ScrobbleParserTest {
             title = "Spring (EQUAL2\u2019S \u201cSUPER SPRING VIP\u201d EDIT)",
             uploader = "EQUAL2",
             artist = "EQUAL2",
-            song = "Spring (EQUAL2 Edit)",
+            song = "Spring (EQUAL2\u2019S \u201cSUPER SPRING VIP\u201d Edit)",
         )
     }
 

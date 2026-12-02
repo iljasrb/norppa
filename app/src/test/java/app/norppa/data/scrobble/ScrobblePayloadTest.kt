@@ -1,0 +1,256 @@
+package app.norppa.data.scrobble
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.FormBody
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.MediaType.Companion.toMediaType
+import okio.Buffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.security.MessageDigest
+
+/**
+ * What each service actually receives.
+ *
+ * The payload is the whole contract with Last.fm, Libre.fm and ListenBrainz, and a field that is
+ * silently missing is a scrobble that never lands. So the clients are run against a transport that
+ * records the request and answers with a canned reply, and every field the API documents is checked
+ * here: the signed form for the two Audioscrobbler services, the JSON listen for ListenBrainz, and
+ * the query and client string MusicBrainz is asked with.
+ */
+class ScrobblePayloadTest {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** A transport that answers every request with [body] and keeps what it was sent. */
+    private fun transport(body: String = "{}"): Pair<OkHttpClient, MutableList<Request>> {
+        val seen = mutableListOf<Request>()
+        val interceptor = Interceptor { chain ->
+            seen += chain.request()
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+        return OkHttpClient.Builder().addInterceptor(interceptor).build() to seen
+    }
+
+    private fun Request.form(): Map<String, String> {
+        val body = this.body as FormBody
+        return (0 until body.size).associate { body.name(it) to body.value(it) }
+    }
+
+    private fun Request.text(): String {
+        val buffer = Buffer()
+        this.body?.writeTo(buffer)
+        return buffer.readUtf8()
+    }
+
+    private fun track(mbid: String? = "b1a9c0e0-0000-4000-8000-00000000abcd") = ScrobbleTrack(
+        artist = "Dr Donk & Invaderz",
+        title = "NUMBA 1 (Czyser & SRG Edit)",
+        album = "NUMBA",
+        durationSeconds = 245,
+        isrc = "GBAYE0000001",
+        mbid = mbid,
+        artistMbids = listOf(
+            "13e018c6-ec4d-44a2-95fe-911e123f9484",
+            "9cbf5209-7a15-4bfa-b5b7-cd1abb02bcec",
+        ),
+        startedAt = 1_700_000_000,
+    )
+
+    /** The signature Last.fm documents: md5 of the parameters in key order, then the secret. */
+    private fun expectedSignature(fields: Map<String, String>, secret: String): String {
+        val raw = fields.filterKeys { it != "api_sig" }.toSortedMap()
+            .entries.joinToString(separator = "") { (name, value) -> name + value } + secret
+        return MessageDigest.getInstance("MD5")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString(separator = "") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    @Test
+    fun `a Last fm scrobble carries every field the API documents, signed`() {
+        val (client, seen) = transport("""{"scrobbles":{"@attr":{"accepted":1}}}""")
+        val audioscrobbler = AudioscrobblerClient(client, json)
+        runBlocking {
+            val result = audioscrobbler.scrobble(ScrobbleService.LASTFM, "key", "secret", "session", track())
+            assertTrue(result.isSuccess)
+        }
+        assertEquals(1, seen.size)
+        val request = seen.single()
+        assertEquals("https://ws.audioscrobbler.com/2.0/", request.url.toString())
+        val form = request.form()
+        assertEquals("track.scrobble", form["method"])
+        assertEquals("key", form["api_key"])
+        assertEquals("json", form["format"])
+        assertEquals("session", form["sk"])
+        assertEquals("Dr Donk & Invaderz", form["artist[0]"])
+        assertEquals("NUMBA 1 (Czyser & SRG Edit)", form["track[0]"])
+        assertEquals("1700000000", form["timestamp[0]"])
+        assertEquals("245", form["duration[0]"])
+        assertEquals("NUMBA", form["album[0]"])
+        assertEquals("b1a9c0e0-0000-4000-8000-00000000abcd", form["mbid[0]"])
+        // Last.fm takes one recording id and no per-act ids, so nothing about the credit is sent.
+        assertEquals(null, form["artist_mbids[0]"])
+        assertEquals(expectedSignature(form, "secret"), form["api_sig"])
+        // The client string is what the service uses to complain about a misbehaving client.
+        assertTrue(request.header("User-Agent")!!.startsWith("norppa/"))
+    }
+
+    @Test
+    fun `a Libre fm scrobble goes to GNU FM with the same fields`() {
+        val (client, seen) = transport("""{"scrobbles":{"@attr":{"accepted":1}}}""")
+        val audioscrobbler = AudioscrobblerClient(client, json)
+        runBlocking {
+            audioscrobbler.scrobble(ScrobbleService.LIBREFM, "key", "secret", "session", track()).getOrThrow()
+        }
+        val request = seen.single()
+        assertEquals("https://libre.fm/2.0/", request.url.toString())
+        val form = request.form()
+        assertEquals("track.scrobble", form["method"])
+        assertEquals("Dr Donk & Invaderz", form["artist[0]"])
+        assertEquals(expectedSignature(form, "secret"), form["api_sig"])
+    }
+
+    @Test
+    fun `now playing sends the track but never a timestamp`() {
+        val (client, seen) = transport("""{"nowplaying":{}}""")
+        val audioscrobbler = AudioscrobblerClient(client, json)
+        runBlocking {
+            audioscrobbler.nowPlaying(ScrobbleService.LASTFM, "key", "secret", "session", track()).getOrThrow()
+        }
+        val form = seen.single().form()
+        assertEquals("track.updateNowPlaying", form["method"])
+        assertEquals("Dr Donk & Invaderz", form["artist"])
+        assertEquals("NUMBA 1 (Czyser & SRG Edit)", form["track"])
+        assertEquals("245", form["duration"])
+        assertEquals("b1a9c0e0-0000-4000-8000-00000000abcd", form["mbid"])
+        assertNull(form["timestamp"])
+        assertNull(form["artist[0]"])
+    }
+
+    @Test
+    fun `an albumless and id-less track still scrobbles`() {
+        val (client, seen) = transport("""{"scrobbles":{"@attr":{"accepted":1}}}""")
+        val audioscrobbler = AudioscrobblerClient(client, json)
+        val bare = track(mbid = null).copy(album = null)
+        runBlocking {
+            audioscrobbler.scrobble(ScrobbleService.LASTFM, "key", "secret", "session", bare).getOrThrow()
+        }
+        val form = seen.single().form()
+        assertNull("an empty album is not sent as a blank one", form["album[0]"])
+        assertNull(form["mbid[0]"])
+        assertEquals("Dr Donk & Invaderz", form["artist[0]"])
+    }
+
+    @Test
+    fun `a ListenBrainz listen carries the metadata and the recording id`() {
+        val (client, seen) = transport("""{"status":"ok"}""")
+        val listenBrainz = ListenBrainzClient(client, json)
+        runBlocking { listenBrainz.submit("token", track()).getOrThrow() }
+        val request = seen.single()
+        assertEquals("https://api.listenbrainz.org/1/submit-listens", request.url.toString())
+        assertEquals("Token token", request.header("Authorization"))
+        val body = json.parseToJsonElement(request.text()).jsonObject
+        assertEquals("single", body["listen_type"]!!.jsonPrimitive.content)
+        val listen = body["payload"]!!.let { it as kotlinx.serialization.json.JsonArray }[0].jsonObject
+        assertEquals("1700000000", listen["listened_at"]!!.jsonPrimitive.content)
+        val metadata = listen["track_metadata"]!!.jsonObject
+        assertEquals("Dr Donk & Invaderz", metadata["artist_name"]!!.jsonPrimitive.content)
+        assertEquals("NUMBA 1 (Czyser & SRG Edit)", metadata["track_name"]!!.jsonPrimitive.content)
+        assertEquals("NUMBA", metadata["release_name"]!!.jsonPrimitive.content)
+        val info = metadata["additional_info"]!!.jsonObject
+        assertEquals("245000", info["duration_ms"]!!.jsonPrimitive.content)
+        assertEquals("GBAYE0000001", info["isrc"]!!.jsonPrimitive.content)
+        assertEquals("b1a9c0e0-0000-4000-8000-00000000abcd", info["recording_mbid"]!!.jsonPrimitive.content)
+        // The credit's acts, in credit order: what lets the listen map to the recording's own credit.
+        assertEquals(
+            listOf(
+                "13e018c6-ec4d-44a2-95fe-911e123f9484",
+                "9cbf5209-7a15-4bfa-b5b7-cd1abb02bcec",
+            ),
+            (info["artist_mbids"] as kotlinx.serialization.json.JsonArray).map { it.jsonPrimitive.content },
+        )
+        assertEquals("norppa", info["submission_client"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `now playing to ListenBrainz means right now, so it carries no timestamp`() {
+        val (client, seen) = transport("""{"status":"ok"}""")
+        val listenBrainz = ListenBrainzClient(client, json)
+        runBlocking { listenBrainz.nowPlaying("token", track()).getOrThrow() }
+        val body = json.parseToJsonElement(seen.single().text()).jsonObject
+        assertEquals("playing_now", body["listen_type"]!!.jsonPrimitive.content)
+        val listen = (body["payload"] as kotlinx.serialization.json.JsonArray)[0].jsonObject
+        assertNull(listen["listened_at"])
+    }
+
+    @Test
+    fun `a retried listen is an import, so it keeps the time it happened`() {
+        val (client, seen) = transport("""{"status":"ok"}""")
+        val listenBrainz = ListenBrainzClient(client, json)
+        runBlocking { listenBrainz.submit("token", track(), importing = true).getOrThrow() }
+        val body = json.parseToJsonElement(seen.single().text()).jsonObject
+        assertEquals("import", body["listen_type"]!!.jsonPrimitive.content)
+        val listen = (body["payload"] as kotlinx.serialization.json.JsonArray)[0].jsonObject
+        assertEquals("1700000000", listen["listened_at"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `a MusicBrainz recording is read with its own id and its credit's ids`() {
+        val body = """
+            {"recordings":[
+              {"id":"F613B932-5C0D-4895-9B86-3C644AB50348","score":100,"title":"Raveworld",
+               "length":351000,"disambiguation":"",
+               "artist-credit":[
+                 {"name":"DJ Distortion","joinphrase":" & ","artist":{"id":"13e018c6-ec4d-44a2-95fe-911e123f9484","name":"DJ Distortion"}},
+                 {"name":"MC R.A.W.","joinphrase":" vs ","artist":{"id":"9cbf5209-7a15-4bfa-b5b7-cd1abb02bcec","name":"MC R.A.W."}},
+                 {"name":"Bass-D & King Matthew","joinphrase":"","artist":{"id":"not-a-uuid","name":"Bass-D & King Matthew"}}
+               ]},
+              {"id":"","score":90,"title":"","artist-credit":[]}
+            ]}
+        """.trimIndent()
+        val (client, _) = transport(body)
+        val musicBrainz = MusicBrainzClient(client, json)
+        val hits = runBlocking { musicBrainz.searchRecordings("""recording:"Raveworld"""") }
+        val hit = hits.single()
+        // A MusicBrainz id is a 36-character UUID, written in lower case.
+        assertEquals("f613b932-5c0d-4895-9b86-3c644ab50348", hit.mbid)
+        assertEquals(
+            listOf(
+                "13e018c6-ec4d-44a2-95fe-911e123f9484",
+                "9cbf5209-7a15-4bfa-b5b7-cd1abb02bcec",
+            ),
+            hit.artistMbids,
+        )
+        assertEquals("DJ Distortion & MC R.A.W. vs Bass-D & King Matthew", hit.artist)
+    }
+
+    @Test
+    fun `a MusicBrainz search asks with both fields and a client string with a contact`() {
+        val (client, seen) = transport("""{"recordings":[]}""")
+        val musicBrainz = MusicBrainzClient(client, json)
+        runBlocking { musicBrainz.searchRecordings("""recording:"NUMBA 1" AND artist:"Dr Donk"""") }
+        val request = seen.single()
+        assertEquals("https://musicbrainz.org/ws/2/recording", request.url.toString().substringBefore('?'))
+        assertEquals("""recording:"NUMBA 1" AND artist:"Dr Donk"""", request.url.queryParameter("query"))
+        assertEquals("json", request.url.queryParameter("fmt"))
+        assertEquals("artist-credits", request.url.queryParameter("inc"))
+        // MusicBrainz asks for a client string with somewhere to send a complaint.
+        assertTrue(request.header("User-Agent")!!.contains("https://"))
+    }
+}

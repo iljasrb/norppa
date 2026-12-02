@@ -91,8 +91,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
@@ -103,16 +101,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.data.folderDisplayName
 import app.norppa.data.model.Comment
 import app.norppa.data.scrobble.ScrobblePreview
-import app.norppa.ui.components.ScrobbleThinking
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.playback.AudioStats
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.Artwork
+import app.norppa.ui.components.DetailRow
+import app.norppa.ui.components.DetailSection
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LikeButton
 import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.ScrobbleThinking
 import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.formatAge
@@ -155,6 +155,7 @@ fun PlayerScreen(
     val commentsState by commentsViewModel.state.collectAsStateWithLifecycle()
     val exports by viewModel.exports.collectAsStateWithLifecycle()
     val scrobblePreview by viewModel.scrobblePreview.collectAsStateWithLifecycle()
+    val scrobbleSection by viewModel.scrobbleSection.collectAsStateWithLifecycle()
     val askForFolder by viewModel.askForFolder.collectAsStateWithLifecycle()
 
     if (showDetails && track != null) {
@@ -164,6 +165,7 @@ fun PlayerScreen(
                 audio = state.audio,
                 track = track,
                 scrobble = scrobblePreview,
+                scrobbleExpected = scrobbleSection,
                 onCorrect = viewModel::correctScrobble,
                 onForget = viewModel::forgetScrobbleCorrection,
             )
@@ -734,6 +736,7 @@ private fun StreamDetailsSheet(
     audio: AudioStats?,
     track: Track,
     scrobble: ScrobblePreview?,
+    scrobbleExpected: Boolean,
     onCorrect: (Track, String, String) -> Unit,
     onForget: (Long) -> Unit,
 ) {
@@ -769,9 +772,9 @@ private fun StreamDetailsSheet(
         }
 
         DetailSection("Stream")
-        StreamDetailRow("Codec", audio?.codec ?: "—")
-        StreamDetailRow("Sample rate", audio?.sampleRateHz?.let { "$it Hz" } ?: "—")
-        StreamDetailRow(
+        DetailRow("Codec", audio?.codec ?: "—")
+        DetailRow("Sample rate", audio?.sampleRateHz?.let { "$it Hz" } ?: "—")
+        DetailRow(
             "Channels",
             audio?.channels?.let {
                 when (it) {
@@ -781,9 +784,9 @@ private fun StreamDetailsSheet(
                 }
             } ?: "—",
         )
-        StreamDetailRow("Bitrate", audio?.bitrateKbps?.let { "$it kbps" } ?: "—")
-        StreamDetailRow("Delivery", audio?.protocol ?: "—")
-        if (track.isDrm) StreamDetailRow("Encryption", "CENC · Widevine L3")
+        DetailRow("Bitrate", audio?.bitrateKbps?.let { "$it kbps" } ?: "—")
+        DetailRow("Delivery", audio?.protocol ?: "—")
+        if (track.isDrm) DetailRow("Encryption", "CENC · Widevine L3")
         if (audio == null) {
             Text(
                 "Waiting for the decoder to report the stream.",
@@ -794,17 +797,17 @@ private fun StreamDetailsSheet(
         }
 
         DetailSection("Track")
-        StreamDetailRow("Album", track.publisher_metadata?.album_title ?: "—")
-        StreamDetailRow("Label", track.label_name ?: "—")
-        StreamDetailRow("Genre", track.genre?.takeIf { it.isNotBlank() } ?: "—")
-        StreamDetailRow("Released", dateOf(track.release_date) ?: "—")
-        StreamDetailRow("Uploaded", dateOf(track.created_at) ?: "—")
-        StreamDetailRow("Duration", durationOf(track))
-        track.playback_count?.let { StreamDetailRow("Plays", grouped(it)) }
-        track.likes_count?.let { StreamDetailRow("Likes", grouped(it)) }
-        track.comment_count?.let { StreamDetailRow("Comments", grouped(it)) }
-        StreamDetailRow("Policy", track.policy ?: "—")
-        StreamDetailRow(
+        DetailRow("Album", track.publisher_metadata?.album_title ?: "—")
+        DetailRow("Label", track.label_name ?: "—")
+        DetailRow("Genre", track.genre?.takeIf { it.isNotBlank() } ?: "—")
+        DetailRow("Released", dateOf(track.release_date) ?: "—")
+        DetailRow("Uploaded", dateOf(track.created_at) ?: "—")
+        DetailRow("Duration", durationOf(track))
+        track.playback_count?.let { DetailRow("Plays", grouped(it)) }
+        track.likes_count?.let { DetailRow("Likes", grouped(it)) }
+        track.comment_count?.let { DetailRow("Comments", grouped(it)) }
+        DetailRow("Policy", track.policy ?: "—")
+        DetailRow(
             "Playable",
             when {
                 track.isGoPlusLocked -> "Go+ only"
@@ -813,41 +816,30 @@ private fun StreamDetailsSheet(
                 else -> "Yes"
             },
         )
-        StreamDetailRow("ISRC", track.isrc ?: track.publisher_metadata?.isrc ?: "—")
-        StreamDetailRow("Permalink", track.permalink_url ?: "—")
-        StreamDetailRow("Track id", track.id.toString())
+        DetailRow("ISRC", track.isrc ?: track.publisher_metadata?.isrc ?: "—")
+        DetailRow("Permalink", track.permalink_url ?: "—")
+        DetailRow("Track id", track.id.toString())
 
         // Only when a service would actually receive it: a scrobble section with nothing connected
-        // describes a thing that is not happening.
-        scrobble?.let { preview ->
-            DetailSection("Scrobbling")
-            StreamDetailRow("Artist", preview.artist)
-            StreamDetailRow("Title", preview.title)
-            StreamDetailRow("Album", preview.album ?: "—")
-            // How those two lines were reached, when smart scrobbling is the thing that chose them.
-            preview.trace?.let { trace ->
-                Spacer(Modifier.height(10.dp))
-                ScrobbleThinking(
-                    trace = trace,
-                    artist = preview.artist,
-                    title = preview.title,
-                    onCorrect = { correctedArtist, correctedTitle ->
-                        onCorrect(track, correctedArtist, correctedTitle)
-                    },
-                    onForget = { onForget(track.id) },
-                )
-            }
-            Text(
-                when {
-                    !preview.connected -> "No service connected — this is the reading that would be sent."
-                    !preview.smart -> "Sent as uploaded — smart scrobbling is off."
-                    preview.pending -> "Several credits — MusicBrainz names this when it is scrobbled."
-                    preview.rewritten -> "Artist and title rewritten by smart scrobbling."
-                    else -> "Nothing to clean — smart scrobbling left it as uploaded."
+        // describes a thing that is not happening. The reading, its source and the reasoning behind
+        // it are one component, so the section says one thing instead of a table row per field.
+        if (scrobble != null) {
+            ScrobbleThinking(
+                preview = scrobble,
+                onCorrect = { correctedArtist, correctedTitle ->
+                    onCorrect(track, correctedArtist, correctedTitle)
                 },
-                style = MaterialTheme.typography.bodySmall,
+                onForget = { onForget(track.id) },
+            )
+        } else if (scrobbleExpected) {
+            // The reading is a parse and a database read, so it lands a beat after the sheet opens.
+            // The section is reserved at once so nothing below it shifts when it arrives.
+            DetailSection("Scrobbling")
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Working out what this would be scrobbled as…",
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
             )
         }
     }
@@ -932,16 +924,6 @@ private fun AddToPlaylistDialog(
     )
 }
 
-@Composable
-private fun DetailSection(title: String) {
-    Text(
-        title,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 16.dp, bottom = 2.dp),
-    )
-}
-
 /** `2024-05-31T09:12:47Z` → `2024-05-31`. */
 private fun dateOf(timestamp: String?): String? =
     timestamp?.substringBefore('T')?.takeIf { it.length >= 10 } ?: timestamp
@@ -951,28 +933,6 @@ private fun durationOf(track: Track): String =
 
 /** Exact digits: "21,267", not "21.3K" — this panel is meant to be read, not skimmed. */
 private fun grouped(value: Long): String = "%,d".format(value)
-
-@Composable
-private fun StreamDetailRow(label: String, value: String) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(0.42f),
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(0.58f),
-        )
-    }
-}
 
 /** An `OutlinedTextField`'s minimum height; the send button matches it so the row reads as one line. */
 private val FIELD_HEIGHT = 56.dp

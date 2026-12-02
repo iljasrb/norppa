@@ -40,8 +40,8 @@ internal data class VersionCredit(
      */
     fun canonical(join: String = " & "): String {
         val text = VersionReader.canonicaliseWords(raw.ifBlank { type.canonical })
-            .replace(VersionLexicon.joiners, join)
-        return text.replace(Regex("\\s{2,}"), " ").trim()
+            .replace(VersionLexicon.makerJoiners, join)
+        return text.replace(Regex("\\s{2,}"), " ").trim().let { VersionReader.collapseCommaCredits(it, join) }
     }
 }
 
@@ -60,13 +60,6 @@ internal object VersionReader {
 
     private val CHAIN_SPLIT = Regex("\\s*[/|]\\s*")
 
-    /**
-     * A retitle inside a version bracket — `(MAKER'S "SOMETHING ELSE" EDIT)` — names the take, not the
-     * person: what is left is `(MAKER Edit)`. The possessive goes with it, because it only existed to
-     * own the quoted words. A name that merely contains an apostrophe is untouched, since no quote
-     * follows it.
-     */
-    private val QUOTED_RETITLE = Regex("""(?:['\u2019][sS]\s*)?[""\u201c\u00ab][^""\u201d\u00bb]*[""\u201d\u00bb]""")
     private val TRAILING_POSSESSIVE = Regex("(?i)['\u2019]s$")
     private val TRAILING_YEAR = Regex("\\s*\\(?(?:19|20)\\d{2}\\)?\\s*$")
 
@@ -94,22 +87,28 @@ internal object VersionReader {
     }
 
     private fun readOne(rawPart: String): VersionCredit? {
-        val part = unquote(rawPart).trim(' ', ',', ';', '-', '–', '—')
+        // The quoted text is kept: a catalogue names the recording "(Maker's “Title” Remix)" and a
+        // nickname like "Eric “Dunks” Duncan" is the person's own spelling. Cutting it made a version
+        // that exists into one that does not.
+        val part = rawPart.trim(' ', ',', ';', '-', '–', '—')
         if (part.isEmpty()) return null
-        val folded = part.lowercase()
 
         // The version word is the last one that names a version: "Extended 16:9 Ratio Club Mix" is a
         // club mix, not an extended mix that lost its tail.
         // Rightmost first (the version word ends the bracket), then longest: "Original Mix" is an
         // original mix and not a plain "Mix" that happens to end in the same place.
+        //
+        // The search is case-insensitive on the text as typed rather than on a lowercased copy: a
+        // lowercase can change a string's length ("İ" becomes two characters), and an offset from the
+        // copy then points at the wrong character or past the end.
         val head = VersionLexicon.headPhrases
-            .mapNotNull { phrase -> lastIndexOfPhrase(folded, phrase)?.let { it + phrase.length to phrase } }
+            .mapNotNull { phrase -> lastIndexOfPhrase(part, phrase)?.let { it + phrase.length to phrase } }
             .maxWithOrNull(compareBy({ it.first }, { it.second.length }))
             ?.second ?: return null
         val type = VersionLexicon.typeOf(head) ?: return null
 
         val text = part
-        val headAt = text.lowercase().lastIndexOf(head)
+        val headAt = lastIndexOfPhrase(text, head) ?: return null
         val before = text.substring(0, headAt)
         val after = text.substring(headAt + head.length)
 
@@ -139,12 +138,6 @@ internal object VersionReader {
             typeWords = versionWords,
         )
     }
-
-    /** Drops a quoted retitle, and the possessive that only existed to own it. */
-    fun unquote(text: String): String = QUOTED_RETITLE
-        .replace(text, " ")
-        .replace(Regex("\\s{2,}"), " ")
-        .trim()
 
     /** "by Maker" -> "Maker"; anything else -> null. */
     private fun stripBy(text: String): String? {
@@ -213,27 +206,40 @@ internal object VersionReader {
         }
 
     /**
+     * A comma list inside a version credit is a list of makers only when every part could be a name. A
+     * place and a date ("Church, Los Angeles, January 13, 1972") or a numbered part ("…, Pt. 2") is one
+     * name's detail, so those commas stay: joining them would put an ampersand in a place name.
+     */
+    fun collapseCommaCredits(text: String, join: String): String {
+        if (!text.contains(',')) return text
+        val parts = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size !in 2..3) return text
+        val nameShaped = parts.all { part ->
+            val words = Text.words(part)
+            words.size in 1..3 &&
+                words.none { word -> word.any(Char::isDigit) } &&
+                words.first().lowercase().trim('.') !in NON_NAME_STARTS
+        }
+        return if (nameShaped) parts.joinToString(join) else text
+    }
+
+    /** A part that opens with one of these continues the name before it instead of being a name. */
+    private val NON_NAME_STARTS = setOf("pt", "part", "vol", "no", "op", "feat", "and", "live", "at", "from")
+
+    /**
      * Rewrites every version word in [text] to its canonical spelling and leaves the rest alone:
      * "club Edit" -> "Club Edit", "Maker Rmx" -> "Maker Remix".
      */
     fun canonicaliseWords(text: String): String {
-        val folded = text.lowercase()
-        val consumed = BooleanArray(folded.length)
+        val consumed = BooleanArray(text.length)
         val replacements = mutableListOf<Triple<Int, Int, String>>()
         VersionLexicon.canonicalPhrases.forEach { phrase ->
-            var from = 0
-            while (true) {
-                val at = folded.indexOf(phrase, from)
-                if (at < 0) break
+            occurrences(text, phrase).forEach { at ->
                 val end = at + phrase.length
-                val free = (at until end).none { consumed[it] }
-                val startsWord = at == 0 || !folded[at - 1].isLetterOrDigit()
-                val endsWord = end == folded.length || !folded[end].isLetterOrDigit()
-                if (free && startsWord && endsWord) {
+                if ((at until end).none { consumed[it] }) {
                     (at until end).forEach { consumed[it] = true }
                     replacements += Triple(at, end, VersionLexicon.canonicalWord.getValue(phrase))
                 }
-                from = at + 1
             }
         }
         if (replacements.isEmpty()) return text
@@ -249,60 +255,35 @@ internal object VersionReader {
      * word phrases are matched first so "a cappella" does not become two words.
      */
     private fun versionWordsOf(part: String): List<String> {
-        val folded = part.lowercase()
-        val consumed = BooleanArray(folded.length)
+        val consumed = BooleanArray(part.length)
         val found = mutableListOf<Pair<Int, String>>()
         VersionLexicon.canonicalPhrases.forEach { phrase ->
-            var from = 0
-            while (true) {
-                val at = folded.indexOf(phrase, from)
-                if (at < 0) break
+            occurrences(part, phrase).forEach { at ->
                 val end = at + phrase.length
-                val free = (at until end).none { consumed[it] }
-                val startsWord = at == 0 || !folded[at - 1].isLetterOrDigit()
-                val endsWord = end == folded.length || !folded[end].isLetterOrDigit()
-                if (free && startsWord && endsWord) {
+                if ((at until end).none { consumed[it] }) {
                     (at until end).forEach { consumed[it] = true }
                     found += at to VersionLexicon.canonicalWord.getValue(phrase)
                 }
-                from = at + 1
             }
         }
         return found.sortedBy { it.first }.map { it.second }.distinct()
     }
 
-    /** Where the phrase occurs as a whole word, or null. */
-    private fun lastIndexOfPhrase(folded: String, phrase: String): Int? {
-        var from = 0
-        var found: Int? = null
-        while (true) {
-            val at = folded.indexOf(phrase, from)
-            if (at < 0) return found
-            val before = folded.getOrNull(at - 1)
-            val after = folded.getOrNull(at + phrase.length)
-            val startsWord = before == null || !before.isLetterOrDigit()
-            val endsWord = after == null || !after.isLetterOrDigit()
-            if (startsWord && endsWord) {
-                found = at
-                from = at + 1
-            } else {
-                from = at + 1
+    /** Where the phrase occurs as a whole word, or null. Case-insensitive, on [text]'s own offsets. */
+    private fun lastIndexOfPhrase(text: String, phrase: String): Int? = occurrences(text, phrase).lastOrNull()
+
+    /** Every whole-word, case-insensitive occurrence of [phrase] in [text]. */
+    private fun occurrences(text: String, phrase: String): List<Int> {
+        if (phrase.isEmpty() || phrase.length > text.length) return emptyList()
+        val found = mutableListOf<Int>()
+        for (at in 0..text.length - phrase.length) {
+            if (!text.regionMatches(at, phrase, 0, phrase.length, ignoreCase = true)) continue
+            val before = text.getOrNull(at - 1)
+            val after = text.getOrNull(at + phrase.length)
+            if ((before == null || !before.isLetterOrDigit()) && (after == null || !after.isLetterOrDigit())) {
+                found += at
             }
         }
-    }
-
-    /** Whole-word containment that also copes with a head glued to a bracket edge. */
-    private fun containsPhrase(folded: String, phrase: String): Boolean {
-        var from = 0
-        while (true) {
-            val at = folded.indexOf(phrase, from)
-            if (at < 0) return false
-            val before = folded.getOrNull(at - 1)
-            val after = folded.getOrNull(at + phrase.length)
-            val startsWord = before == null || !before.isLetterOrDigit()
-            val endsWord = after == null || !after.isLetterOrDigit()
-            if (startsWord && endsWord) return true
-            from = at + 1
-        }
+        return found
     }
 }

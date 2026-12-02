@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -51,10 +52,15 @@ class ListenBrainzClient @Inject constructor(
     }
 
     suspend fun nowPlaying(token: String, track: ScrobbleTrack): Result<Unit> =
-        post(token, listen(track, playingNow = true))
+        post(token, listen(track, playingNow = true, importing = false))
 
-    suspend fun submit(token: String, track: ScrobbleTrack): Result<Unit> =
-        post(token, listen(track, playingNow = false))
+    /**
+     * @param importing a listen that is being handed over late — a retry from the session queue. The
+     *   API has a type for that ("import"), which files the play under the time it happened instead of
+     *   treating it as one that just finished, and a type for a play submitted on time ("single").
+     */
+    suspend fun submit(token: String, track: ScrobbleTrack, importing: Boolean = false): Result<Unit> =
+        post(token, listen(track, playingNow = false, importing = importing))
 
     private suspend fun post(token: String, body: String): Result<Unit> {
         val request = Request.Builder()
@@ -66,8 +72,15 @@ class ListenBrainzClient @Inject constructor(
         return execute(request).map { }
     }
 
-    private fun listen(track: ScrobbleTrack, playingNow: Boolean): String = buildJsonObject {
-        put("listen_type", if (playingNow) "playing_now" else "single")
+    private fun listen(track: ScrobbleTrack, playingNow: Boolean, importing: Boolean): String = buildJsonObject {
+        put(
+            "listen_type",
+            when {
+                playingNow -> "playing_now"
+                importing -> "import"
+                else -> "single"
+            },
+        )
         putJsonArray("payload") {
             add(
                 buildJsonObject {
@@ -88,6 +101,12 @@ class ListenBrainzClient @Inject constructor(
             buildJsonObject {
                 put("duration_ms", track.durationSeconds * 1000)
                 track.isrc?.let { put("isrc", it) }
+                track.mbid?.takeIf { it.isNotBlank() }?.let { put("recording_mbid", it) }
+                // The credit's acts, so the listen maps to the recording's own artist credit instead
+                // of one unparsed string.
+                if (track.artistMbids.isNotEmpty()) {
+                    putJsonArray("artist_mbids") { track.artistMbids.forEach { add(JsonPrimitive(it)) } }
+                }
                 put("submission_client", "norppa")
                 put("submission_client_version", BuildConfig.VERSION_NAME)
                 put("media_player", "norppa")

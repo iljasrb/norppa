@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Collections
 import java.util.LinkedHashSet
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -164,7 +165,7 @@ class Scrobbler @Inject constructor(
      * Tracks already taken to the catalogue in this session. A miss is remembered for a week anyway;
      * this only stops the same thin reading from being asked twice while the sheet is open.
      */
-    private val asked = java.util.Collections.synchronizedSet(LinkedHashSet<Long>())
+    private val asked = Collections.synchronizedSet(LinkedHashSet<Long>())
 
     /**
      * What a scrobble of [track] would carry right now, for the player's info sheet.
@@ -176,18 +177,13 @@ class Scrobbler @Inject constructor(
      */
     suspend fun preview(track: Track): ScrobblePreview? {
         val audio = payloadFor(track, startedAt = 0, allowNetwork = false) ?: return null
-        val uploadedArtist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() }
-            ?: track.artist
         val published = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() }
         val trace = if (settings.smartScrobble.value) smartScrobble.trace(track) else null
         val asking = trace != null && askQuietly(track, trace)
         return ScrobblePreview(
             artist = audio.artist,
             title = audio.title,
-            album = audio.album,
             smart = settings.smartScrobble.value,
-            rewritten = audio.artist != uploadedArtist.trim() ||
-                audio.title != track.title.trim(),
             // The sheet has no time for a lookup, but the scrobble will make one for a credit list.
             pending = settings.smartScrobble.value && published != null &&
                 ScrobbleRules.isXSeparated(published),
@@ -260,6 +256,8 @@ class Scrobbler @Inject constructor(
             album = track.publisher_metadata?.album_title?.takeIf { it.isNotBlank() },
             durationSeconds = durationOf(track).coerceAtLeast(0L) / 1000,
             isrc = track.isrc ?: track.publisher_metadata?.isrc,
+            mbid = identity?.mbid,
+            artistMbids = identity?.artistMbids.orEmpty(),
             startedAt = startedAt.takeIf { it > 0 } ?: System.currentTimeMillis() / 1000,
         )
     }
@@ -270,6 +268,7 @@ class Scrobbler @Inject constructor(
         service: ScrobbleService,
         audio: ScrobbleTrack,
         nowPlaying: Boolean,
+        retrying: Boolean = false,
     ): Outcome {
         val result: Result<Unit> = if (service.isAudioscrobbler) {
             val key = accounts.apiKey(service)
@@ -283,7 +282,12 @@ class Scrobbler @Inject constructor(
         } else {
             val token = accounts.token(service)
             if (token.isNullOrBlank()) return Outcome.AUTH
-            if (nowPlaying) listenBrainz.nowPlaying(token, audio) else listenBrainz.submit(token, audio)
+            if (nowPlaying) {
+                listenBrainz.nowPlaying(token, audio)
+            } else {
+                // A listen that is handed over late is an import, which is what keeps its own time.
+                listenBrainz.submit(token, audio, importing = retrying)
+            }
         }
         val error = result.exceptionOrNull() ?: return Outcome.OK
         val refusal = error as? ScrobbleException
@@ -332,7 +336,7 @@ class Scrobbler @Inject constructor(
                 val batch = synchronized(pending) { pending.toList() }
                 if (batch.isEmpty()) break
                 for (item in batch) {
-                    val outcome = dispatch(item.service, item.track, nowPlaying = false)
+                    val outcome = dispatch(item.service, item.track, nowPlaying = false, retrying = true)
                     synchronized(pending) {
                         if (outcome == Outcome.TRANSIENT && ++item.attempts < MAX_ATTEMPTS) {
                             // Stays queued for the next round.

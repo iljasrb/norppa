@@ -125,12 +125,6 @@ internal object VersionLexicon {
     /** Longest phrase first, so "vip mix" is never read as "vip" plus a stray word. */
     val headPhrases: List<String> = heads.keys.sortedByDescending { it.length }
 
-    /**
-     * Phrasings that credit the version maker before the version word, and carry no name of their own:
-     * "Remixed by X" and "X Remix" mean the same thing.
-     */
-    val byPhrases: List<String> = listOf("remixed by", "remix by", "edited by", "edit by", "flipped by", "reworked by", "bootleg by", "mashup by")
-
     /** Words that decorate a version bracket without naming anyone: "(Extended Mix)", "(Original)". */
     val modifierWords: Set<String> = setOf(
         "extended", "radio", "club", "original", "instrumental", "acoustic", "live", "acapella",
@@ -191,39 +185,37 @@ internal object VersionLexicon {
     /** Longest phrase first, so "a cappella" is one word of output and not two. */
     val canonicalPhrases: List<String> = canonicalWord.keys.sortedByDescending { it.length }
 
-    /** Genuine types whose bracket may also carry a take modifier: "Radio Edit", "Extended Mix". */
-    val genericHeads: Set<VersionType> = setOf(VersionType.MIX, VersionType.EDIT, VersionType.VERSION)
-
-    /**
-     * Prefix forms that name a take before the title rather than after it: "Sped Up", "Nightcore",
-     * "Slowed + Reverb". Read on the left of a title they are versions, not artists.
-     */
-    val prefixForms: Map<String, VersionType> = mapOf(
-        "live" to VersionType.LIVE,
-        "remastered" to VersionType.REMASTER,
-        "remaster" to VersionType.REMASTER,
-        "acoustic" to VersionType.ACOUSTIC,
-        "instrumental" to VersionType.INSTRUMENTAL,
-        "nightcore" to VersionType.NIGHTCORE,
-        "slowed" to VersionType.SLOWED,
-        "slowed + reverb" to VersionType.SLOWED,
-        "sped up" to VersionType.SPED_UP,
-        "speed up" to VersionType.SPED_UP,
-    )
-
     /**
      * Separators between the names of several acts. A comma counts because uploaders write credit
      * lists that way ("Maker, Other Edit") and because the publisher field is a comma list; a name that
      * survives as a whole is protected from being split by the vocabulary, not by this pattern.
+     *
+     * "and" is deliberately not here: it is a word, not a stylised separator, and acts are spelled with
+     * it ("Siouxsie and the Banshees", "Florence and the Machine"). Rewriting it to an ampersand
+     * scrobbles a real name to a page that does not exist.
      */
     val joiners: Regex = Regex(
-        "\\s(?:x|×|&|\\+|/|and|vs\\.?|b2b)\\s|,\\s*",
+        "\\s(?:x|×|&|\\+|/|vs\\.?|b2b)\\s|,\\s*",
         RegexOption.IGNORE_CASE,
     )
 
-    /** Words that introduce a featured act rather than a version maker. */
+    /**
+     * The same separators without the comma: what a version credit joins with an ampersand when the app
+     * writes it out. A comma is decided separately, because "Church, Los Angeles, January 13, 1972" is
+     * one place and one date, not two acts.
+     */
+    val makerJoiners: Regex = Regex(
+        "\\s(?:x|×|&|\\+|/|vs\\.?|b2b)\\s",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Words that introduce a featured act rather than a version maker. "with" and "w/" are not here:
+     * they are ordinary English inside a song's own bracket ("(A Deal with God)", "(With the Two-Pronged
+     * Crown)"), and reading one as a guest credit puts a phrase that is not a name in the artist field.
+     */
     val featMarkers: Regex = Regex(
-        "\\s(?:feat\\.?|ft\\.?|featuring|featuring\\.|w/|with)\\s",
+        "\\s(?:feat\\.?|ft\\.?|featuring|featuring\\.)\\s",
         RegexOption.IGNORE_CASE,
     )
 
