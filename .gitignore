@@ -13,3 +13,6 @@ local.properties
 # signing material never belongs in the repo
 *.jks
 *.keystore
+
+# local agent notes, written from the code and kept out of the tree
+/.vibe/
