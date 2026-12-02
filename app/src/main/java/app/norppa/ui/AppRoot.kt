@@ -184,7 +184,7 @@ internal fun Modifier.nowPlayingShared(
     val state = with(nowPlaying.shared) { rememberSharedContentState(key) }
     return with(nowPlaying.shared) {
         this@nowPlayingShared.sharedElement(
-            state = state,
+            sharedContentState = state,
             animatedVisibilityScope = nowPlaying.visibility,
             boundsTransform = bounds,
             // A share of the element's own size, not a fixed radius: the cover's corners stay
