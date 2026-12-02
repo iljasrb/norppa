@@ -66,25 +66,15 @@ data class ScrobbleIdentity(
  * [weights] are the orientation table, when an artifact carries a fitted one.
  *
  * @param knownArtists folded publisher-artist names: the vocabulary of artists the corpus knows.
- * @param knownCredits the same vocabulary split on its credit separators, so that "Dr. Donk" is
- *   recognised inside a publisher blob like "Maker & Other".
  * @param decorations folded words that decorate an uploader's name ("official", "records") and never
  *   form part of an artist's name, so "Maker(DJ)" can still be read as "Maker".
  */
 class ScrobbleModel(
     val knownArtists: Set<String> = emptySet(),
     val decorations: Set<String> = emptySet(),
-    val knownCredits: Set<String> = emptySet(),
     /** The fitted orientation weights that came with the artifact, if any. */
     val weights: Map<String, Double> = emptyMap(),
-) {
-    val isEmpty: Boolean
-        get() = knownArtists.isEmpty() && decorations.isEmpty() && knownCredits.isEmpty()
-
-    /** Everything the corpus has ever called an artist, whole or as one credit of several. */
-    val vocabulary: Set<String>
-        get() = if (knownCredits.isEmpty()) knownArtists else knownArtists + knownCredits
-}
+)
 
 /**
  * The model the parser reads titles with: the shipped artifact, plus the one habit this phone can
@@ -132,8 +122,7 @@ object ScrobbleRules {
     fun modelFrom(tracks: List<Track>): ScrobbleModel {
         val samples = tracks.map(CorpusSample::of)
         return ScrobbleModel(
-            knownArtists = vocabulary(samples).first,
-            knownCredits = vocabulary(samples).second,
+            knownArtists = vocabulary(samples),
             decorations = decorations(samples),
         )
     }
@@ -148,7 +137,6 @@ object ScrobbleRules {
         if (corpus.isEmpty()) return base
         return ScrobbleModel(
             knownArtists = base.knownArtists,
-            knownCredits = base.knownCredits,
             decorations = base.decorations + decorations(corpus),
             weights = base.weights,
         )
@@ -160,36 +148,29 @@ object ScrobbleRules {
             BUNDLED_JSON.decodeFromString(BundledModel.serializer(), text)
         }.getOrNull() ?: return NO_MODEL
         val artists = mutableSetOf<String>()
-        val artistCredits = mutableSetOf<String>()
         dto.artists.forEach { raw ->
             val artist = clearArtist(raw)
             val folded = fold(artist)
             if (artist.isEmpty() || folded.isEmpty()) return@forEach
             artists += folded
-            artistCredits += credits(artist)
         }
         return ScrobbleModel(
             knownArtists = artists,
             decorations = dto.decorations.toSet(),
-            knownCredits = artistCredits,
             weights = dto.weights,
         )
     }
 
-    /** The artist names a corpus carries, folded, plus the individual credits inside them. */
-    private fun vocabulary(samples: List<CorpusSample>): Pair<Set<String>, Set<String>> {
+    /** The artist names a corpus carries, folded. */
+    private fun vocabulary(samples: List<CorpusSample>): Set<String> {
         val known = mutableSetOf<String>()
-        val knownCredits = mutableSetOf<String>()
         samples.forEach { sample ->
             // A label that folds to nothing (".", "=(") is junk, and an empty fold in the vocabulary
             // would make every piece of punctuation look like a known artist.
-            val artist = clearArtist(sample.artist)
-            val folded = fold(artist)
-            if (artist.isEmpty() || folded.isEmpty()) return@forEach
-            known += folded
-            knownCredits += credits(artist)
+            val folded = fold(clearArtist(sample.artist))
+            if (folded.isNotEmpty()) known += folded
         }
-        return known to knownCredits
+        return known
     }
 
     /**

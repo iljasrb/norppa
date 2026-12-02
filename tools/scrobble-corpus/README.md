@@ -1,8 +1,8 @@
 # The shipped scrobble model
 
 `app/src/main/assets/scrobble_model.json` is what smart scrobbling knows before it has seen a single
-track: the artist names it recognises, the accounts whose naming habits it learned, the promo phrases
-it strips. 38 KB, five tables, no code.
+track: the artist names it recognises, and the words an account adds to its own name. No code, and
+nothing it does not read: a table that no longer decides a reading is deleted, not shipped.
 
 Nothing about the person using the app is in it. The corpus is fetched anonymously — public charts,
 public search results, public artist pages — and reduced to six fields per track
@@ -26,15 +26,14 @@ that read it. It skips itself when `SCROBBLE_CORPUS` is unset, so CI stays offli
 
 | table | entries | learned from |
 |---|---|---|
-| `artists` | 365 | publisher credits, kept only when **two different accounts** use the name |
-| `uploaders` | 896 | accounts whose released tracks agree on one artist (≥2 tracks, ≥80%) |
-| `dash` | 141 | accounts whose dash prefixes name the artist (≥2, ≥80%) |
-| `noise` | 205 | bracket text that recurs and never appears in a publisher artist or album |
-| `decorations` | 122 | words in account names that never appear in an artist name |
+| `artists` | ~49k | publisher credits from the corpus, plus the MusicBrainz dump, kept only when **two different accounts** use the name |
+| `decorations` | 113 | words in account names that never appear in an artist name |
+| `weights` | 0 or 20 | a fitted orientation table, when one ships |
 
-The two-account rule for `artists` is the whole reason the vocabulary is small: names carried by a
-single account are what make the rules read a genre word ("Slowed", "Euphoric", "Drift Phonk") as an
-artist. Pruning them costs no precision and buys coverage.
+The two-account rule is what keeps a genre word ("Slowed", "Euphoric", "Drift Phonk") out of the
+vocabulary. It is not enough on its own: the list is 690 KB raw and about 270 KB inside the APK, which
+is the largest single thing in the app. Trimming it means re-running the miner with a higher bar, which
+needs the corpus — `fetch.py` rebuilds it in a few minutes.
 
 ## Measured on public data
 
