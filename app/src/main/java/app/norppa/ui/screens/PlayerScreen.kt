@@ -1,5 +1,7 @@
 package app.norppa.ui.screens
 
+import android.content.Context
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -103,6 +106,7 @@ import app.norppa.data.model.Comment
 import app.norppa.data.scrobble.ScrobblePreview
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
+import app.norppa.data.model.TrackLinks
 import app.norppa.playback.AudioStats
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalPlayback
@@ -190,7 +194,8 @@ fun PlayerScreen(
 
     // A download leaves the app's world, so where it lands is asked per download: the picker opens
     // on every export and the download starts the moment a folder comes back.
-    val resolver = LocalContext.current.contentResolver
+    val context = LocalContext.current
+    val resolver = context.contentResolver
     val pickDownloadFolder =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri == null) {
@@ -687,6 +692,21 @@ fun PlayerScreen(
                         )
                     }
                 }
+                // The one action here that needs the track to have a page: a download queued by a
+                // build that stored no track JSON comes back without a permalink, and a dead-looking
+                // icon in a fixed slot says that without moving the row around.
+                val shareLink = TrackLinks.permalink(track)
+                IconButton(
+                    onClick = { shareTrack(context, shareLink) },
+                    enabled = shareLink != null,
+                ) {
+                    Icon(
+                        Icons.Filled.Share,
+                        contentDescription = "Share track",
+                        tint = if (shareLink != null) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+                    )
+                }
                 IconButton(onClick = { showDetails = true }) {
                     Icon(
                         Icons.Filled.Info,
@@ -933,6 +953,20 @@ private fun durationOf(track: Track): String =
 
 /** Exact digits: "21,267", not "21.3K" — this panel is meant to be read, not skimmed. */
 private fun grouped(value: Long): String = "%,d".format(value)
+
+/**
+ * The payload is the bare permalink: SoundCloud's own page already carries the player, the cover
+ * and the artist, so any text the app wrapped around the link would only compete with the preview
+ * the receiving app builds from it. A chooser title is left to the system for the same reason —
+ * the heading would repeat what the content description already says.
+ */
+private fun shareTrack(context: Context, link: String?) {
+    val permalink = link ?: return
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_TEXT, permalink)
+    context.startActivity(Intent.createChooser(send, null))
+}
 
 /** An `OutlinedTextField`'s minimum height; the send button matches it so the row reads as one line. */
 private val FIELD_HEIGHT = 56.dp
