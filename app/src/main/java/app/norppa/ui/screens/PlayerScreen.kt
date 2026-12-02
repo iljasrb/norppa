@@ -102,6 +102,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -1221,8 +1222,11 @@ private fun SlimSeekBar(
     val activeColor = MaterialTheme.colorScheme.primary
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
     val knob = 13.dp
+    // material3 1.5 moved the thumb/track slots onto the state-based overload; the
+    // value-based one lost them, so the state is hoisted here instead.
+    val sliderState = rememberSliderState(value = fraction)
     Slider(
-        value = fraction,
+        state = sliderState,
         onValueChange = onValueChange,
         onValueChangeFinished = onValueChangeFinished,
         colors = SliderDefaults.colors(
