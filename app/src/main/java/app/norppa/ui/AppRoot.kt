@@ -50,13 +50,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import app.norppa.data.model.Track
 import app.norppa.data.remote.SessionStore
+import app.norppa.data.repo.LinkTarget
 import app.norppa.playback.PlaybackConnection
 import app.norppa.ui.components.Artwork
 import app.norppa.ui.screens.ArtistScreen
@@ -112,7 +115,12 @@ private val tabs = listOf(
 fun AppRoot(
     startSignedIn: Boolean,
     startAsGuest: Boolean,
+    /** The soundcloud.com address the activity was opened with, if it was opened with one. */
+    link: String?,
     onLoginScreenShown: () -> Unit,
+    /** Called once [link] has been handed over, so the same link tapped again is a new request. */
+    onLinkTaken: () -> Unit = {},
+    deepLinks: DeepLinkViewModel = hiltViewModel(),
 ) {
     val nav = rememberNavController()
     val playback = LocalPlayback.current
@@ -150,6 +158,40 @@ fun AppRoot(
         val message = playbackState.message ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         playback.consumeMessage()
+    }
+
+    val deepLink by deepLinks.state.collectAsStateWithLifecycle()
+
+    // Parsing, resolving and saying why something cannot be opened all happen in the view model,
+    // which keeps the activity down to handing over an address.
+    LaunchedEffect(link) {
+        val address = link ?: return@LaunchedEffect
+        deepLinks.open(address)
+        onLinkTaken()
+    }
+
+    LaunchedEffect(deepLink.target, route) {
+        val target = deepLink.target ?: return@LaunchedEffect
+        // A link that arrives before sign-in waits: signing in replaces the whole stack, so opening
+        // it now would only be undone a moment later. This effect runs again on the new route.
+        if (route == null || route == "login") return@LaunchedEffect
+        when (target) {
+            is LinkTarget.Track -> {
+                // The player is the app's track screen; it is an overlay, so the link opens it over
+                // whatever is underneath, and back closes it the way it always does.
+                playback.play(listOf(target.track), 0)
+                playerOpen = true
+            }
+            is LinkTarget.Artist -> nav.openAsRoot("artist/${target.id}")
+            is LinkTarget.Playlist -> nav.openAsRoot("playlist/${target.key}")
+        }
+        deepLinks.consumeTarget()
+    }
+
+    LaunchedEffect(deepLink.message) {
+        val message = deepLink.message ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        deepLinks.consumeMessage()
     }
 
     val bottomInset: Dp = (if (showTabs) Dimens.navBarHeight else 0.dp) +
@@ -256,6 +298,17 @@ fun AppRoot(
             }
         }
         }
+    }
+}
+
+/**
+ * A link opens straight onto what it names. Everything already on the stack goes, including Home,
+ * so back leaves the app instead of handing you a screen you never visited.
+ */
+private fun NavHostController.openAsRoot(route: String) {
+    navigate(route) {
+        popUpTo(graph.id) { inclusive = true }
+        launchSingleTop = true
     }
 }
 

@@ -8,6 +8,7 @@ import app.norppa.data.model.SelectionCollection
 import app.norppa.data.model.StreamUrlResponse
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
+import kotlinx.serialization.json.JsonObject
 import retrofit2.Response
 import retrofit2.http.DELETE
 import retrofit2.http.GET
@@ -26,6 +27,16 @@ interface SoundCloudApi {
 
     @GET("me")
     suspend fun me(): User
+
+    /**
+     * What a permalink names. Takes the address as a person would paste it — never an api-v2 URL —
+     * and answers with the object itself, or 404 for anything gone, private or never there.
+     *
+     * Left as a [JsonObject] because the answer is a track, a user or a playlist; the caller reads
+     * `kind` before choosing which of the models to decode it into.
+     */
+    @GET("resolve")
+    suspend fun resolve(@Query("url") url: String): JsonObject
 
     @GET("search/tracks")
     suspend fun searchTracks(
