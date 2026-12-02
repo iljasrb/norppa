@@ -34,12 +34,13 @@ kept.
 
 ## The dialogue with MusicBrainz
 
-`MusicBrainzDialogue` is now eight steps instead of six, and it can disagree with the parser rather
+`MusicBrainzDialogue` is now nine steps instead of six, and it can disagree with the parser rather
 than only confirm it:
 
 1. ISRC (exact), 2. the act and the song, 3. **the reading the parser rejected**, when it lost by a
    whisker, 4. the song alone, re-ranked against every reading, 5. the act alone, 6. the upload as
-   typed, 7. the version as a whole, 8. the first credit of a credit list.
+   typed, 7. the version as a whole, 8. the first credit of a credit list, 9. **the spelling of each
+   act** of the credit, for the uploads no recording settled.
 
 The re-ranker gained the evidence that was missing: a candidate whose artist *is* the version maker is
 the mix and not the record, a candidate carrying a different version word is a different take, and the
@@ -48,8 +49,15 @@ three seconds, and both are now measured: under the shipped deadline about three
 is why the step order matters more than the step count.
 
 The whole conversation is testable offline: `MbCatalogue` is an interface, the clock is injected, and
-`MusicBrainzDialogueTest` runs ten scripted conversations covering the budget, the deadline, the
-version-maker refusal, a different take, a rejected reading that wins, and the credit-list step.
+`MusicBrainzDialogueTest` runs fourteen scripted conversations covering the budget, the deadline, the
+version-maker refusal, a different take, a rejected reading that wins, the credit-list step, and the
+spelling of a credit's acts.
+
+Step 9 is the one that cannot change what a scrobble says beyond its letters: each act of the credit is
+asked about on its own, the separators the uploader typed are kept verbatim, and an act the catalogue
+does not know keeps what was written. A credit naming one act is already answered by step 5, so the
+step is felt on credit lists, and it is spent from the same six requests and three seconds as
+everything else — which, under the shipped deadline, usually means it gets no request at all.
 
 ## What the services receive
 
