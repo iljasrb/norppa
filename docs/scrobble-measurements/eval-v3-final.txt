@@ -1,0 +1,67 @@
+== smart scrobble accuracy (25003 held-out labels)
+   artist field exact   98.9%
+   title exact          99.1%
+   both exact           98.4%
+   -- today, smart off: artist 62.5%  both 3.8%
+   per version type:
+     remix            8093  artist  98.5%  both  98.1%
+     live             3864  artist  99.5%  both  99.0%
+     instrumental     2423  artist  99.2%  both  98.4%
+     radio edit       1882  artist  98.9%  both  98.4%
+     demo             1881  artist  99.4%  both  99.2%
+     edit             1770  artist  99.0%  both  98.4%
+     remastered        944  artist  98.6%  both  98.4%
+     dub               842  artist  99.3%  both  98.5%
+     extended mix      750  artist  99.5%  both  99.3%
+     club mix          705  artist  98.6%  both  98.0%
+     original mix      556  artist  98.9%  both  98.2%
+     acoustic          480  artist  99.6%  both  99.6%
+     reprise           310  artist  99.0%  both  98.1%
+     acapella          212  artist  99.1%  both  98.6%
+     cover              85  artist  98.8%  both  83.5%
+     rework             80  artist  97.5%  both  97.5%
+     bootleg            35  artist  94.3%  both  94.3%
+     vip                25  artist 100.0%  both 100.0%
+     nightcore          18  artist 100.0%  both 100.0%
+     blend              17  artist  82.4%  both  82.4%
+     refix              12  artist 100.0%  both 100.0%
+     flip                9  artist 100.0%  both 100.0%
+     sped up             8  artist 100.0%  both 100.0%
+     mashup              2  artist 100.0%  both  50.0%
+   what is still wrong:
+     artist: took the account    155  0.6%
+     title: version spelled differently    131  0.5%
+     artist: picked the wrong side     46  0.2%
+     artist: lost a credit      40  0.2%
+     artist: refused the account     22  0.1%
+     artist: took the publisher      3  0.0%
+   worst cases:
+     «You Oughta Know - 2015 (Remastered)» [remastered] want 'Alanis Morissette' / 'You Oughta Know - 2015 (Remastered)' got 'You Oughta Know' / '2015 (Remastered)'
+     «Troy (John Creamer & Stephane K Remix)» [remix] want 'Sinéad O’Connor' / 'Troy (John Creamer & Stephane K Remix)' got 'John Creamer & Stephane K' / 'Troy (John Creamer & Stephane K Remix)'
+     «Shameless (Still Going Instrumental)» [instrumental] want 'Bryan Ferry' / 'Shameless (Still Going Instrumental)' got 'Still Going' / 'Shameless (Still Going Instrumental)'
+     «Livin' la Vida Loca (Pablo Flores English Club Mix)» [club mix] want 'Ricky Martin' / 'Livin' la Vida Loca (Pablo Flores English Club Mix)' got 'Pablo Flores English' / 'Livin' la Vida Loca (Pablo Flores English Club Mix)'
+     «Ricky Martin - Dime que me quieres (Bring a Little Lovin') (ver. Radio Edit) [FREE DL]» [radio edit] want 'Ricky Martin' / 'Dime que me quieres (Bring a Little Lovin') (ver. Radio Edit)' got 'Ricky Martin' / 'Dime que me quieres (Bring a Little Lovin') (Version. Radio Edit)'
+     «Hydroponic (Live)» [live] want '311' / 'Hydroponic (Live)' got '311 Music' / 'Hydroponic (Live)'
+     «311 - Mindspin - (John Anno Remix)» [remix] want '311' / 'Mindspin - (John Anno Remix)' got '311' / 'Mindspin (John Anno Remix)'
+     «Elevate (Dr. Cool & Babe Remix)» [remix] want 'Papa Roach' / 'Elevate (Dr. Cool & Babe Remix)' got 'Dr. Cool & Babe' / 'Elevate (Dr. Cool & Babe Remix)'
+     «DMX - LORD GIVE ME A SIGN (2024 MIX) (RE-RECORD) (INSTRUMENTAL)» [instrumental] want 'DMX' / 'Lord Give Me A Sign (2024 Mix) (Re-Record) (Instrumental)' got 'DMX' / 'LORD GIVE ME A SIGN (RE-RECORD) (2024 Mix) (Instrumental)'
+     «Make a Move (Radio Edit)» [radio edit] want 'DMX' / 'Make a Move (Radio Edit)' got 'DMX Music' / 'Make a Move (Radio Edit)'
+   a case for every kind:
+     artist: took the account    155  «Troy (John Creamer & Stephane K Remix)» want 'Sinéad O’Connor' / 'Troy (John Creamer & Stephane K Remix)' got 'John Creamer & Stephane K' / 'Troy (John Creamer & Stephane K Remix)'
+     artist: took the account    155  «Shameless (Still Going Instrumental)» want 'Bryan Ferry' / 'Shameless (Still Going Instrumental)' got 'Still Going' / 'Shameless (Still Going Instrumental)'
+     artist: took the account    155  «Livin' la Vida Loca (Pablo Flores English Club Mix)» want 'Ricky Martin' / 'Livin' la Vida Loca (Pablo Flores English Club Mix)' got 'Pablo Flores English' / 'Livin' la Vida Loca (Pablo Flores English Club Mix)'
+     title: version spelled differently    131  «Ricky Martin - Dime que me quieres (Bring a Little Lovin') (ver. Radio Edit) [FREE DL]» want 'Ricky Martin' / 'Dime que me quieres (Bring a Little Lovin') (ver. Radio Edit)' got 'Ricky Martin' / 'Dime que me quieres (Bring a Little Lovin') (Version. Radio Edit)'
+     title: version spelled differently    131  «311 - Mindspin - (John Anno Remix)» want '311' / 'Mindspin - (John Anno Remix)' got '311' / 'Mindspin (John Anno Remix)'
+     title: version spelled differently    131  «DMX - LORD GIVE ME A SIGN (2024 MIX) (RE-RECORD) (INSTRUMENTAL)» want 'DMX' / 'Lord Give Me A Sign (2024 Mix) (Re-Record) (Instrumental)' got 'DMX' / 'LORD GIVE ME A SIGN (RE-RECORD) (2024 Mix) (Instrumental)'
+     artist: picked the wrong side     46  «ARETHA FRANKLIN - ROLLING IN THE DEEP (THE ARETHA VERSION) (MARIO WINANS REMIX)» want 'Aretha Franklin' / 'Rolling in the Deep (the Aretha version) (Mario Winans Remix)' got 'MARIO WINANS' / 'ROLLING IN THE DEEP (THE ARETHA Version) (MARIO WINANS Remix)'
+     artist: picked the wrong side     46  «Ultravox - Serenade (2025 single Remix)» want 'Ultravox' / 'Serenade (2025 single Remix)' got 'Serenade' / 'Ultravox (2025 single Remix)'
+     artist: picked the wrong side     46  «Ultravox - Vienna (2006 digital Remastered)» want 'Ultravox' / 'Vienna (2006 digital Remastered)' got 'Vienna' / 'Ultravox (2006 digital Remastered)'
+     artist: lost a credit      40  «Milk Inc. - Blackout (Ryan Thistlebeck instrumental Radio Edit)» want 'Milk Inc.' / 'Blackout (Ryan Thistlebeck instrumental Radio Edit)' got 'Blackout' / 'Milk Inc. (Ryan Thistlebeck Instrumental Radio Edit)'
+     artist: lost a credit      40  «Blackout (Danny Corten dub Remix) - Milk Inc.» want 'Milk Inc.' / 'Blackout (Danny Corten dub Remix)' got 'Blackout' / 'Milk Inc. (Danny Corten Dub Remix)'
+     artist: lost a credit      40  «Milk Inc. - Oceans (Pat Krimson Remix)» want 'Milk Inc.' / 'Oceans (Pat Krimson Remix)' got 'Oceans' / 'Milk Inc. (Pat Krimson Remix)'
+     artist: refused the account     22  «You Oughta Know - 2015 (Remastered)» want 'Alanis Morissette' / 'You Oughta Know - 2015 (Remastered)' got 'You Oughta Know' / '2015 (Remastered)'
+     artist: refused the account     22  «I’m Every Woman / Respect (Eric Kupper Club Mix)» want 'Aretha Franklin' / 'I’m Every Woman / Respect (Eric Kupper Club Mix)' got 'Respect' / 'I’m Every Woman (Eric Kupper Club Mix)'
+     artist: refused the account     22  «The Brand New Heavies - Never Stop (feat. N'Dea Davenport) (Radio Edit)» want 'The Brand New Heavies' / 'Never Stop (feat. N'Dea Davenport) (Radio Edit)' got 'The Brand New Heavies feat. N'Dea Davenport' / 'Never Stop (Radio Edit)'
+     artist: took the publisher      3  «B(if)tek - Wireless Sounds (Genlevel Remix) [FREE DL]» want 'B(if)tek' / 'Wireless Sounds (Genlevel Remix)' got 'B (if) tek' / 'Wireless Sounds (Genlevel Remix)'
+     artist: took the publisher      3  «Hardwired for Sound (Disco Stu Remix) - B(if)tek» want 'B(if)tek' / 'Hardwired for Sound (Disco Stu Remix)' got 'B (if) tek' / 'Hardwired for Sound (Disco Stu Remix)'
+     artist: took the publisher      3  «We Think You're Dishy (Koshowko Remix) - B(if)tek» want 'B(if)tek' / 'We Think You're Dishy (Koshowko Remix)' got 'B (if) tek' / 'We Think You're Dishy (Koshowko Remix)'

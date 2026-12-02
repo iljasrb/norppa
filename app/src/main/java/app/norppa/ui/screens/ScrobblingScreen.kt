@@ -7,6 +7,7 @@ import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,12 +26,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -46,7 +51,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -106,15 +112,59 @@ fun ScrobblingScreen(
 
         Spacer(Modifier.height(8.dp))
 
+        Text(
+            "Services",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = Dimens.screenPadding, bottom = 6.dp),
+        )
+        // One card per service: what it is, whether it is signed in, and the switch that decides
+        // whether a play is sent there. The status is a dot and a sentence, because a switch alone
+        // does not say whether it is on and working or on and refused.
         accounts.forEach { account ->
-            ScrobbleRow(
-                account = account,
-                onToggle = { enabled -> viewModel.setEnabled(account.service, enabled) },
-                onManage = {
-                    editingWasConnected = account.connected
-                    editing = account.service
-                },
-            )
+            val onToggle: () -> Unit = { viewModel.setEnabled(account.service, !account.enabled) }
+            val onManage: () -> Unit = {
+                editingWasConnected = account.connected
+                editing = account.service
+            }
+            OutlinedCard(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Dimens.screenPadding, vertical = 4.dp),
+            ) {
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text(account.service.label, style = MaterialTheme.typography.bodyLarge) },
+                    supportingContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColor(account)),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                accountStatus(account),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (account.error != null) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = account.enabled,
+                            // Turning it on is only meaningful once a session is on file; before that
+                            // the switch opens the setup instead of doing nothing.
+                            onCheckedChange = { wanted ->
+                                if (!account.connected) onManage() else if (wanted != account.enabled) onToggle()
+                            },
+                        )
+                    },
+                    modifier = Modifier.clickable { onManage() },
+                )
+            }
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -154,50 +204,21 @@ fun ScrobblingScreen(
     }
 }
 
-@Composable
-private fun ScrobbleRow(
-    account: ScrobbleAccount,
-    onToggle: (Boolean) -> Unit,
-    onManage: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = Dimens.screenPadding, end = 12.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            Modifier
-                .weight(1f)
-                .clickable(onClick = onManage)
-                .padding(vertical = 2.dp),
-        ) {
-            Text(account.service.label, style = MaterialTheme.typography.bodyLarge)
-            // State only — what is connected, or what went wrong. Never an explanation.
-            accountStatus(account)?.let { status ->
-                Text(
-                    status,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (account.error != null) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = account.enabled,
-            // A switch on a service that was never set up opens the setup instead of doing nothing.
-            onCheckedChange = { wanted -> if (account.connected) onToggle(wanted) else onManage() },
-        )
-    }
-}
-
-private fun accountStatus(account: ScrobbleAccount): String? = when {
-    account.error != null -> account.error
+/** State only — what is connected, or what went wrong. Never an explanation. */
+private fun accountStatus(account: ScrobbleAccount): String = when {
+    account.error != null -> account.error!!
     account.connected && account.username != null -> "Connected as ${account.username}"
     account.connected -> "Connected"
     else -> "Not connected"
+}
+
+/** The dot beside the status: green-ish when it will receive plays, red when it refused one. */
+@Composable
+private fun statusColor(account: ScrobbleAccount): Color = when {
+    account.error != null -> MaterialTheme.colorScheme.error
+    account.enabled && account.connected -> MaterialTheme.colorScheme.primary
+    account.connected -> MaterialTheme.colorScheme.tertiary
+    else -> MaterialTheme.colorScheme.outlineVariant
 }
 
 /**

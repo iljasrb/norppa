@@ -1,6 +1,7 @@
 package app.norppa.data.scrobble.parse
 
 import app.norppa.data.scrobble.IdentitySource
+import app.norppa.data.scrobble.TitleChunk
 
 /** What the parser was told about an upload. The same shape as a SoundCloud track, without Android. */
 internal data class TitleInput(
@@ -20,8 +21,10 @@ internal data class ParseResult(
     val source: IdentitySource,
     val confidence: Double,
     val reasons: List<String> = emptyList(),
-    /** Every hypothesis that was considered, best first. The debug log prints the top ones. */
+    /** Every hypothesis that was considered, best first: the runner-up is what the margin is against. */
     val hypotheses: List<Hypothesis> = emptyList(),
+    /** The title cut into the pieces the reading used, in the order they were typed. */
+    val chunks: List<TitleChunk> = emptyList(),
 )
 
 /** One way of reading a title: which side is the act, which is the song, and what scored it. */
@@ -34,4 +37,6 @@ internal data class Hypothesis(
     val notes: List<String> = emptyList(),
     /** Which dash-separated sides ended up as the song; empty for a reading of the whole title. */
     val titleSides: Set<Int> = emptySet(),
+    /** Which side this reading credits as the act, or null when no side names one. */
+    val artistSide: Int? = null,
 )

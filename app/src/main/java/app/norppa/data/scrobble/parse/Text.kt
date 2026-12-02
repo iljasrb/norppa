@@ -15,7 +15,14 @@ internal object Text {
     private val NON_WORD = Regex("[^\\p{L}\\p{N}&]+")
     /** Separators are single characters here, so the fold can never match nothing and rewrite a name. */
     private val SEPARATOR_CHARS = Regex("[&×,;+/]")
-    private val SEPARATOR_WORDS = Regex("\\b(?:x|feat|ft|featuring|vs|and|b2b)\\b", RegexOption.IGNORE_CASE)
+    /**
+     * Separators between acts, flattened so "Maker & Other" and "Maker x Other" are one key.
+     *
+     * "and" is not one of them: it is how real names are spelled, and folding it away makes
+     * "Florence and the Machine" impossible to match against the catalogue's "Florence + the Machine"
+     * whichever way the uploader typed it.
+     */
+    private val SEPARATOR_WORDS = Regex("\\b(?:x|feat|ft|featuring|vs|b2b)\\b", RegexOption.IGNORE_CASE)
     private val CREDIT_SPLIT = Regex(
         "\\s*(?:,|;|&|\\bx\\b|×|/|\\+|\\.\\s|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
         RegexOption.IGNORE_CASE,
@@ -32,10 +39,11 @@ internal object Text {
      * "А" in "MАKI". Uploaders use them for style, and an unfixed fold makes the same act two acts.
      */
     private val HOMOGLYPHS: Map<Char, Char> = buildMap {
-        "ΑΛΒΕΖΗΙΚΜΝΟΡΤΥΧ".forEachIndexed { index, char -> put(char, "AΛBEZHI…".getOrElse(index) { char }) }
-        put('Λ', 'A'); put('Α', 'A'); put('Β', 'B'); put('Ε', 'E'); put('Ζ', 'Z'); put('Η', 'H')
-        put('Ι', 'I'); put('Κ', 'K'); put('Μ', 'M'); put('Ν', 'N'); put('Ο', 'O'); put('Ρ', 'P')
+        // Greek capitals that are drawn like Latin ones.
+        put('Α', 'A'); put('Β', 'B'); put('Ε', 'E'); put('Ζ', 'Z'); put('Η', 'H'); put('Ι', 'I')
+        put('Κ', 'K'); put('Λ', 'A'); put('Μ', 'M'); put('Ν', 'N'); put('Ο', 'O'); put('Ρ', 'P')
         put('Τ', 'T'); put('Υ', 'Y'); put('Χ', 'X')
+        // …and the Cyrillic ones.
         put('А', 'A'); put('В', 'B'); put('Е', 'E'); put('К', 'K'); put('М', 'M'); put('Н', 'H')
         put('О', 'O'); put('Р', 'P'); put('С', 'C'); put('Т', 'T'); put('У', 'Y'); put('Х', 'X')
         put('а', 'a'); put('е', 'e'); put('о', 'o'); put('р', 'p'); put('с', 'c'); put('у', 'y')
@@ -107,13 +115,6 @@ internal object Text {
             current = swap
         }
         return previous[b.length]
-    }
-
-    /** Title case that keeps an already capitalised word and never touches an acronym. */
-    fun titleCase(token: String): String {
-        if (token.isEmpty()) return token
-        if (isAllCaps(token) && token.length > 1) return token
-        return token[0].uppercaseChar() + token.substring(1)
     }
 
     /** Removes the punctuation left behind when a group or a promo word is cut out. */

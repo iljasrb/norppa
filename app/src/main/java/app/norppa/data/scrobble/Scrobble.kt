@@ -62,6 +62,10 @@ data class ScrobbleTrack(
     val album: String?,
     val durationSeconds: Long,
     val isrc: String?,
+    /** The MusicBrainz recording id, when smart scrobbling found one. Sent as `mbid[0]` / `recording_mbid`. */
+    val mbid: String? = null,
+    /** The acts on that recording's credit, by MBID. Sent as `additional_info.artist_mbids`. */
+    val artistMbids: List<String> = emptyList(),
     /** Epoch seconds when the track started; last.fm back-dates the scrobble with it. */
     val startedAt: Long,
 )
@@ -74,11 +78,8 @@ data class ScrobbleTrack(
 data class ScrobblePreview(
     val artist: String,
     val title: String,
-    val album: String?,
-    /** The experimental switch is on. Whatever [rewritten] says, the rules were asked. */
+    /** The experimental switch is on, so the parser was asked for these names. */
     val smart: Boolean,
-    /** …and it changed artist or title, rather than agreeing with what SoundCloud states. */
-    val rewritten: Boolean,
     /**
      * The upload credits several acts at once, so the scrobble itself will ask MusicBrainz what the
      * recording is filed under. The names above are the rules' answer until that comes back.
@@ -111,10 +112,14 @@ data class ScrobbleTrace(
     /** Who made that version. They belong in the title, not in the artist field. */
     val versionArtists: List<String> = emptyList(),
     val stages: List<TraceStage> = emptyList(),
-    /** Readings that were considered and lost, best first, with the score they reached. */
-    val rejected: List<TraceReading> = emptyList(),
-    /** The questions asked of MusicBrainz, in order, and what came back. */
-    val dialogue: List<TraceExchange> = emptyList(),
+    /**
+     * What the parser decided, one sentence per decision, in the order it decided them — the dash it
+     * split on, the version that owns the audio, the featured act it moved. The player draws these as
+     * the steps of its timeline, which is why they are written for a person, not for a log.
+     */
+    val reasons: List<String> = emptyList(),
+    /** The upload title cut into the pieces the reading used, in the order it was typed. */
+    val chunks: List<TitleChunk> = emptyList(),
     /** True while the catalogue is being asked about this very track. */
     val asking: Boolean = false,
     /**
@@ -135,20 +140,38 @@ data class ScrobbleTrace(
 
 /** One stage of the reasoning: the local read, or the catalogue's verdict. */
 data class TraceStage(
-    /** [ScrobbleTrace.TRACE_SEAL] or [ScrobbleTrace.TRACE_BRAINZ]. */
+    /** [ScrobbleTrace.TRACE_SEAL], [ScrobbleTrace.TRACE_BRAINZ] or [ScrobbleTrace.TRACE_LISTENER]. */
     val stage: String,
+    /** What this stage found, in a few words: the catalogue's recording, or who answered. */
     val headline: String,
     val rows: List<TraceRow> = emptyList(),
 )
 
-/** One piece of evidence: what was noticed, what it said, and how much it weighed. */
-data class TraceRow(val label: String, val detail: String, val weight: Double)
+/** One piece of evidence: what was noticed, and how much it weighed. */
+data class TraceRow(val label: String, val weight: Double)
 
-/** A reading that lost, and how close it came. */
-data class TraceReading(val artist: String, val title: String, val score: Double)
+/**
+ * One piece of the upload title as it was typed, and what the scrobble did with it. The player draws
+ * these as the steps of its timeline, so the cut is visible without a sentence describing it.
+ */
+data class TitleChunk(val text: String, val role: ChunkRole)
 
-/** One turn of the MusicBrainz dialogue. */
-data class TraceExchange(val question: String, val answer: String)
+enum class ChunkRole {
+    /** The side the scrobble credits. */
+    ACT,
+
+    /** The song. */
+    SONG,
+
+    /** A version bracket, which stays in the title. */
+    VERSION,
+
+    /** A featured act, which moves into the artist field. */
+    FEATURED,
+
+    /** Promo debris, cut from both fields. */
+    JUNK,
+}
 
 /** The pair `auth.getSession` hands back. */
 data class ScrobbleSession(val key: String, val username: String)

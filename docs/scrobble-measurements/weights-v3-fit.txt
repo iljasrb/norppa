@@ -1,0 +1,55 @@
+== the orientation weights, fitted on MusicBrainz labels
+   command: SCROBBLE_LABELS=labels/mb_version.jsonl SCROBBLE_WEIGHTS_OUT=weights.tsv \
+            SCROBBLE_TRAIN_LIMIT=160000 \
+            ./gradlew :app:testDebugUnitTest --tests 'ScrobbleEvalTest.fit*'
+   optimizer: softmax regression, Adagrad, 6 epochs, L2 1e-4, every fifth title held out
+
+   == fitting on 117115 rows, held out 29356
+      epoch 1: held-out rank-1 99.92%
+      epoch 2: held-out rank-1 99.92%
+      epoch 3: held-out rank-1 99.92%
+      epoch 4: held-out rank-1 99.93%
+      epoch 5: held-out rank-1 99.93%
+      epoch 6: held-out rank-1 99.93%
+   == hand-set table: held-out rank-1 96.55%
+      fitted table:   held-out rank-1 99.93%  (epoch 4)
+      uploaderEqual              1.072  (was   3.200)
+      uploaderCredit             3.296  (was   1.400)
+      uploaderWordsInArtist      1.137  (was   1.600)
+      publisherCredit            1.644  (was   2.600)
+      publisherEchoesUploader   -2.680  (was   0.800)
+      knownWhole                 1.370  (was   1.350)
+      knownCredit                1.327  (was   1.050)
+      creditListShape           -0.208  (was   1.200)
+      hasDigits                  0.367  (was  -1.100)
+      wordCount3                 1.197  (was   0.500)
+      wordCountLong              0.844  (was  -1.400)
+      titleIsKnownArtist        -0.264  (was  -1.600)
+      isChannel                  0.379  (was  -1.800)
+      allCaps                   -0.622  (was  -0.150)
+      firstSidePrior             0.963  (was   0.900)
+      noActPrior                 2.389  (was  -1.200)
+      bracketAdjacency           3.023  (was   0.600)
+      bracketNamesUploader       0.935  (was   2.200)
+      titleIsBareNumber          0.917  (was  -2.500)
+      nameCasing                 0.281  (was   0.300)
+
+== …and what that fitted table does to the scrobble it is meant to improve
+   command: SCROBBLE_LABELS=labels/mb_version.jsonl SCROBBLE_WEIGHTS_IN=weights.tsv \
+            ./gradlew :app:testDebugUnitTest --tests 'ScrobbleEvalTest.report*'
+
+   hand-set table (shipped)   artist 98.9%  title 99.1%  both 98.4%
+   fitted table               artist 98.6%  title 98.2%  both 97.4%
+
+   the fit loses 1.0 pp of whole scrobbles while winning its own objective by 3.4 pp.
+   Where it goes wrong: it is trained to pick the reading whose *song side* is the song,
+   and on catalogue rows the act is almost always in the metadata, so the objective
+   rewards "there is no act in this title" (noActPrior +2.39) and then hands the artist
+   field to whatever the metadata says. The artist field, not the dash direction, is what
+   that costs — "took the account" 155 -> 287 and "version spelled differently" 131 -> 295.
+
+   conclusion: the hand-set table ships. A fitted one has to be fitted on the outcome that
+   is being measured — the artist and title that go out — not on the side assignment that
+   stands in for it. That means enumerating the reading, applying the ownership rules to it,
+   and labelling whichever reading reproduces the gold scrobble. Not done here; it is the
+   next piece of work if the weights are ever to be fitted at all.

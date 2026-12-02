@@ -27,10 +27,6 @@ data class TrackEntity(
 )
 
 /**
- * A MusicBrainz answer for one messy upload, or a remembered miss ([artist] empty). Keyed by ISRC when
- * the track has one and by folded artist+title otherwise, so a track is looked up once in its life.
- */
-/**
  * A listener's own answer for one track, remembered forever.
  *
  * Kept apart from [LookupEntity] because it is not a cache: nothing expires it, nothing overwrites it,
@@ -44,6 +40,13 @@ data class FixEntity(
     val savedAt: Long,
 )
 
+/**
+ * A MusicBrainz answer for one messy upload, or a remembered miss ([artist] empty). Keyed by ISRC when
+ * the track has one and by folded artist+title otherwise, so a track is looked up once in its life.
+ *
+ * The identifiers are kept with the answer: a service files a play by them, and a cache that forgot
+ * them would send every later play of the same track without one.
+ */
 @Entity(tableName = "scrobble_lookup")
 data class LookupEntity(
     @PrimaryKey val key: String,
@@ -51,6 +54,10 @@ data class LookupEntity(
     val title: String,
     val score: Int,
     val fetchedAt: Long,
+    /** The recording's MBID, empty when the catalogue named no recording. */
+    val mbid: String = "",
+    /** The credit's act MBIDs, comma-separated, in credit order. */
+    val artistMbids: String = "",
 )
 
 /**
@@ -200,7 +207,7 @@ interface NorppaDb {
 
 @Database(
     entities = [TrackEntity::class, LookupEntity::class, SampleEntity::class, HistoryEntity::class, FixEntity::class],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -284,6 +291,17 @@ abstract class NorppaDatabase : RoomDatabase() {
          * Adds the remembered corrections. One row per track the listener has fixed, keyed by SoundCloud
          * id: a new table, so no existing row is touched.
          */
+        /**
+         * Adds the catalogue identifiers to the lookup cache, so a play inside the cache window carries
+         * the same recording as the one that filled it.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `scrobble_lookup` ADD COLUMN `mbid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `scrobble_lookup` ADD COLUMN `artistMbids` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(

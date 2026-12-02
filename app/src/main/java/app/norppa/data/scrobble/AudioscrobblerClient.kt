@@ -81,6 +81,9 @@ class AudioscrobblerClient @Inject constructor(
             put("track", track.title)
             put("duration", track.durationSeconds.toString())
             track.album?.let { put("album", it) }
+            // The recording id, when smart scrobbling found one: Last.fm files the play against that
+            // recording rather than guessing from the text, and Libre.fm accepts the same field.
+            track.mbid?.takeIf { it.isNotBlank() }?.let { put("mbid", it) }
         }
         return call(service.apiHost, apiKey, secret, "track.updateNowPlaying", params).map { }
     }
@@ -99,6 +102,7 @@ class AudioscrobblerClient @Inject constructor(
             put("timestamp[0]", track.startedAt.toString())
             put("duration[0]", track.durationSeconds.toString())
             track.album?.let { put("album[0]", it) }
+            track.mbid?.takeIf { it.isNotBlank() }?.let { put("mbid[0]", it) }
         }
         return call(service.apiHost, apiKey, secret, "track.scrobble", params).map { }
     }
