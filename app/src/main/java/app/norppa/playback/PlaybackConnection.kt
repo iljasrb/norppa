@@ -253,8 +253,10 @@ class PlaybackConnection @Inject constructor(
                     )
                 }
                 scrobbler.sample(queue.getOrNull(index), c.isPlaying, c.currentPosition, c.duration)
-                val remaining = c.duration - c.currentPosition
-                if (c.duration <= 0 || remaining <= PREFETCH_MS) prepareNext()
+                // An unknown duration is C.TIME_UNSET (Long.MIN_VALUE + 1), and subtracting the
+                // position from it overflows. Answering that case first keeps the arithmetic below
+                // between two real numbers, so the comparison cannot be rescued by luck.
+                if (c.duration <= 0 || c.duration - c.currentPosition <= PREFETCH_MS) prepareNext()
             }
         }
     }

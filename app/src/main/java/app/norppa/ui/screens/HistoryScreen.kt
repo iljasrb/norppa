@@ -37,11 +37,13 @@ import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.ageAt
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** One row of the history: the track, and when it was played. */
 data class HistoryItem(val rowId: Long, val track: Track, val playedAt: Long)
@@ -74,8 +76,12 @@ class HistoryViewModel @Inject constructor(
     fun loadMore() {
         viewModelScope.launch {
             val offset = _state.value.items.size
-            val page = db.history(PAGE, offset).mapNotNull { row ->
-                music.decodeCached(row.track)?.let { HistoryItem(row.rowId, it, row.playedAt) }
+            val rows = db.history(PAGE, offset)
+            // A page is a hundred JSON parses; they belong off the frame thread.
+            val page = withContext(Dispatchers.Default) {
+                rows.mapNotNull { row ->
+                    music.decodeCached(row.track)?.let { HistoryItem(row.rowId, it, row.playedAt) }
+                }
             }
             _state.update {
                 it.copy(

@@ -3,7 +3,6 @@ package app.norppa.playback
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
@@ -32,15 +31,13 @@ class NorppaDownloadService : DownloadService(
         notMetRequirements: Int,
     ): Notification {
         val channels = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            channels.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID,
-                    getString(app.norppa.R.string.download_channel),
-                    NotificationManager.IMPORTANCE_LOW,
-                )
+        channels.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID,
+                getString(app.norppa.R.string.download_channel),
+                NotificationManager.IMPORTANCE_LOW,
             )
-        }
+        )
         val count = downloads.size
         val progress = downloads
             .map { it.percentDownloaded.coerceIn(0f, 100f) }

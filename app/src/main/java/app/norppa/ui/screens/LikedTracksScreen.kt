@@ -53,11 +53,13 @@ import app.norppa.ui.components.trackCountLabel
 import app.norppa.ui.theme.Dimens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Orders offered by the sort icon on the liked-tracks page. */
 enum class LikedSort(val label: String) {
@@ -93,7 +95,11 @@ class LikedTracksViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             db.likedTracks().collect { entities ->
-                val tracks = entities.mapNotNull { music.decodeCached(it) }
+                // Decoding is a JSON parse per row and this list is the longest in the app, so it
+                // belongs off the frame thread — the same split HomeViewModel makes for its recents.
+                val tracks = withContext(Dispatchers.Default) {
+                    entities.mapNotNull { music.decodeCached(it) }
+                }
                 _state.update { it.copy(loading = false, tracks = ordered(tracks, it.sort)) }
             }
         }
