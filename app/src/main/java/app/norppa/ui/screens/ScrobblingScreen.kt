@@ -206,7 +206,7 @@ fun ScrobblingScreen(
 
 /** State only — what is connected, or what went wrong. Never an explanation. */
 private fun accountStatus(account: ScrobbleAccount): String = when {
-    account.error != null -> account.error!!
+    account.error != null -> account.error
     account.connected && account.username != null -> "Connected as ${account.username}"
     account.connected -> "Connected"
     else -> "Not connected"

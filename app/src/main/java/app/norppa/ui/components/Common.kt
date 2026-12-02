@@ -51,6 +51,7 @@ import app.norppa.data.model.Track
 import app.norppa.data.model.User
 import app.norppa.ui.theme.Dimens
 import coil.compose.AsyncImage
+import java.util.Locale
 
 @Composable
 fun Artwork(
@@ -459,11 +460,16 @@ fun LoadingBox(modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * `1.5M`, `21.3K`, `980`. One decimal at most, and the `.0` is dropped, so a round thousand reads as
+ * `1K` rather than `1.0K` — which is why the format is pinned to [Locale.ROOT]: a locale with a comma
+ * decimal separator would print `1,0K` and never match the trim.
+ */
 fun formatCount(count: Long?): String {
     val value = count ?: return "0"
     return when {
-        value >= 1_000_000 -> String.format("%.1fM", value / 1_000_000.0).replace(".0M", "M")
-        value >= 1_000 -> String.format("%.1fK", value / 1_000.0).replace(".0K", "K")
+        value >= 1_000_000 -> String.format(Locale.ROOT, "%.1fM", value / 1_000_000.0).replace(".0M", "M")
+        value >= 1_000 -> String.format(Locale.ROOT, "%.1fK", value / 1_000.0).replace(".0K", "K")
         else -> value.toString()
     }
 }

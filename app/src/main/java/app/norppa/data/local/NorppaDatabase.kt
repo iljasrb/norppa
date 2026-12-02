@@ -283,15 +283,6 @@ abstract class NorppaDatabase : RoomDatabase() {
         }
 
         /**
-         * Adds the listening history. The old `track_cache.playedAt` column only ever held the last
-         * play of a track, so each of those stamps becomes one history row — the moments the app
-         * already knew about — and every play from here on adds its own.
-         */
-        /**
-         * Adds the remembered corrections. One row per track the listener has fixed, keyed by SoundCloud
-         * id: a new table, so no existing row is touched.
-         */
-        /**
          * Adds the catalogue identifiers to the lookup cache, so a play inside the cache window carries
          * the same recording as the one that filled it.
          */
@@ -302,6 +293,10 @@ abstract class NorppaDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the remembered corrections. One row per track the listener has fixed, keyed by SoundCloud
+         * id: a new table, so no existing row is touched.
+         */
         val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -312,6 +307,11 @@ abstract class NorppaDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the listening history. The old `track_cache.playedAt` column only ever held the last
+         * play of a track, so each of those stamps becomes one history row — the moments the app
+         * already knew about — and every play from here on adds its own.
+         */
         val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(

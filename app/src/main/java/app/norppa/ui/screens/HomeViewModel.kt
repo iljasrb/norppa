@@ -3,7 +3,6 @@ package app.norppa.ui.screens
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.norppa.data.local.NorppaDb
-import app.norppa.data.local.TrackEntity
 import app.norppa.data.model.Shelf
 import app.norppa.data.model.Track
 import app.norppa.data.remote.SessionStore
@@ -51,7 +50,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             db.recentlyPlayed().collect { entities ->
                 localRecents = withContext(Dispatchers.Default) {
-                    entities.mapNotNull { music.decodeCached(it as TrackEntity) }
+                    entities.mapNotNull { music.decodeCached(it) }
                 }
                 rebuild()
             }

@@ -50,18 +50,31 @@ class WebBridge @Inject constructor(
     private val clientIdProvider: ClientIdProvider,
 ) {
 
-    private var webView: WebView? = null
+    /**
+     * [webView] and [pageGeneration] are written on the main thread and read from the IO coroutines
+     * that call [request], so they are volatile: a stale read would either accept a result from a
+     * page that has since been replaced or touch a WebView that is already destroyed.
+     */
+    @Volatile private var webView: WebView? = null
     /** Bumped on every navigation, so a result from a page that has since been replaced is dropped. */
-    private var pageGeneration = 0
+    @Volatile private var pageGeneration = 0
     private val callMutex = Mutex()
     private var nextCallId = 0
 
-    private var versionForGeneration = -1
-    private var appVersion: String? = null
+    @Volatile private var versionForGeneration = -1
+    @Volatile private var appVersion: String? = null
 
+    /**
+     * Parks the bridge in [activity]'s window. Attaching twice to the same activity is a no-op;
+     * attaching to a different one (a rotation, a re-created window) replaces the parked WebView,
+     * because the old one belongs to a destroyed window: Chromium throttles a detached WebView, so
+     * keeping it would both leak the Activity and make every write answer `page_unavailable`.
+     */
     @SuppressLint("SetJavaScriptEnabled")
     fun attach(activity: Activity) {
-        if (webView != null) return
+        val existing = webView
+        if (existing != null && existing.context === activity) return
+        if (existing != null) detach()
         val wv = WebView(activity).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
