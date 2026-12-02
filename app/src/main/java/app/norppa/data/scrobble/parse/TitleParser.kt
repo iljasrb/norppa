@@ -565,14 +565,18 @@ internal class TitleParser(
         } else {
             null
         }
+        // Several acts on the release are several acts, whoever uploaded it: the account being one of
+        // them says only how the file got here, not who made it.
+        val severalActs = releaseAll?.takeIf { Text.credits(it).size > 1 }
         val wholeList = releaseAll?.takeIf {
             uploader.isEmpty() || !Text.credits(it).contains(Text.fold(uploader))
         }
         val makerCredit = last?.makers?.joinToString(" & ")?.takeIf { it.isNotBlank() }
-        val artist = selfSpelling ?: wholeList ?: uploader.takeIf { it.isNotBlank() } ?: makerCredit
+        val artist = severalActs ?: selfSpelling ?: wholeList
+            ?: uploader.takeIf { it.isNotBlank() } ?: makerCredit
         val source = when {
             artist == null -> IdentitySource.RAW
-            artist == selfSpelling || artist == wholeList -> IdentitySource.PUBLISHER
+            artist == severalActs || artist == selfSpelling || artist == wholeList -> IdentitySource.PUBLISHER
             artist == makerCredit -> IdentitySource.VERSION_MAKER
             else -> IdentitySource.UPLOADER
         }
