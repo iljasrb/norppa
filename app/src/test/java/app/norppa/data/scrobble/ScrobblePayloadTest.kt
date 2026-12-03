@@ -61,6 +61,7 @@ class ScrobblePayloadTest {
 
     private fun track(mbid: String? = "b1a9c0e0-0000-4000-8000-00000000abcd") = ScrobbleTrack(
         artist = "Dr Donk & Invaderz",
+        artistCredits = listOf("Dr Donk", "Invaderz"),
         title = "NUMBA 1 (Czyser & SRG Edit)",
         album = "NUMBA",
         durationSeconds = 245,
@@ -98,7 +99,8 @@ class ScrobblePayloadTest {
         assertEquals("key", form["api_key"])
         assertEquals("json", form["format"])
         assertEquals("session", form["sk"])
-        assertEquals("Dr Donk & Invaderz", form["artist[0]"])
+        // One artist field, no notion of a credit: the FIRST act of the credit is what goes out.
+        assertEquals("Dr Donk", form["artist[0]"])
         assertEquals("NUMBA 1 (Czyser & SRG Edit)", form["track[0]"])
         assertEquals("1700000000", form["timestamp[0]"])
         assertEquals("245", form["duration[0]"])
@@ -122,7 +124,7 @@ class ScrobblePayloadTest {
         assertEquals("https://libre.fm/2.0/", request.url.toString())
         val form = request.form()
         assertEquals("track.scrobble", form["method"])
-        assertEquals("Dr Donk & Invaderz", form["artist[0]"])
+        assertEquals("Dr Donk", form["artist[0]"])
         assertEquals(expectedSignature(form, "secret"), form["api_sig"])
     }
 
@@ -135,7 +137,7 @@ class ScrobblePayloadTest {
         }
         val form = seen.single().form()
         assertEquals("track.updateNowPlaying", form["method"])
-        assertEquals("Dr Donk & Invaderz", form["artist"])
+        assertEquals("Dr Donk", form["artist"])
         assertEquals("NUMBA 1 (Czyser & SRG Edit)", form["track"])
         assertEquals("245", form["duration"])
         assertEquals("b1a9c0e0-0000-4000-8000-00000000abcd", form["mbid"])
@@ -154,7 +156,7 @@ class ScrobblePayloadTest {
         val form = seen.single().form()
         assertNull("an empty album is not sent as a blank one", form["album[0]"])
         assertNull(form["mbid[0]"])
-        assertEquals("Dr Donk & Invaderz", form["artist[0]"])
+        assertEquals("Dr Donk", form["artist[0]"])
     }
 
     @Test
@@ -170,6 +172,7 @@ class ScrobblePayloadTest {
         val listen = body["payload"]!!.let { it as kotlinx.serialization.json.JsonArray }[0].jsonObject
         assertEquals("1700000000", listen["listened_at"]!!.jsonPrimitive.content)
         val metadata = listen["track_metadata"]!!.jsonObject
+        // artist_name stays the joined display string; the split happens through artist_mbids.
         assertEquals("Dr Donk & Invaderz", metadata["artist_name"]!!.jsonPrimitive.content)
         assertEquals("NUMBA 1 (Czyser & SRG Edit)", metadata["track_name"]!!.jsonPrimitive.content)
         assertEquals("NUMBA", metadata["release_name"]!!.jsonPrimitive.content)
@@ -185,7 +188,31 @@ class ScrobblePayloadTest {
             ),
             (info["artist_mbids"] as kotlinx.serialization.json.JsonArray).map { it.jsonPrimitive.content },
         )
+        // artist_names is not a field the server reads, so it is not sent.
+        assertNull(info["artist_names"])
         assertEquals("norppa", info["submission_client"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `a ListenBrainz listen sends the credit's mbids even without a recording verdict`() {
+        // The acts' ids can come from per-act lookups, not only from a settled recording: a multi-act
+        // credit is exactly what needs them, and recording_mbid stays absent when none was found.
+        val (client, seen) = transport("""{"status":"ok"}""")
+        val listenBrainz = ListenBrainzClient(client, json)
+        runBlocking { listenBrainz.submit("token", track(mbid = null)).getOrThrow() }
+        val body = json.parseToJsonElement(seen.single().text()).jsonObject
+        val listen = (body["payload"] as kotlinx.serialization.json.JsonArray)[0].jsonObject
+        val metadata = listen["track_metadata"]!!.jsonObject
+        assertEquals("Dr Donk & Invaderz", metadata["artist_name"]!!.jsonPrimitive.content)
+        val info = metadata["additional_info"]!!.jsonObject
+        assertNull(info["recording_mbid"])
+        assertEquals(
+            listOf(
+                "13e018c6-ec4d-44a2-95fe-911e123f9484",
+                "9cbf5209-7a15-4bfa-b5b7-cd1abb02bcec",
+            ),
+            (info["artist_mbids"] as kotlinx.serialization.json.JsonArray).map { it.jsonPrimitive.content },
+        )
     }
 
     @Test

@@ -25,28 +25,40 @@ class ScrobbleEvalTest {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     /**
-     * Streams the corpora and keeps a bounded sample: the full MusicBrainz-derived set is millions of
-     * rows and hundreds of megabytes, and a test JVM does not need to hold it to measure a percentage.
+     * Streams the label rows one at a time. The full MusicBrainz-derived file is 1.4 M rows and
+     * hundreds of megabytes, which a test JVM streams fine but does not hold, so there is no cap by
+     * default; SCROBBLE_LABEL_LIMIT sets one explicitly, and hitting it is printed rather than silent.
      */
-    private fun labels(max: Int = 250_000, only: String? = null): List<Example> {
-        val paths = System.getenv("SCROBBLE_LABELS")?.split(',')?.filter { it.isNotBlank() } ?: return emptyList()
-        val examples = ArrayList<Example>()
+    private fun forEachLabel(
+        only: String? = null,
+        limit: Int = labelLimit(),
+        block: (Example) -> Unit,
+    ) {
+        val paths = System.getenv("SCROBBLE_LABELS")?.split(',')?.filter { it.isNotBlank() } ?: return
+        var count = 0
         for (path in paths.filter { File(it).isFile }) {
             File(path).bufferedReader().use { reader ->
-                while (examples.size < max) {
+                while (count < limit) {
                     val line = reader.readLine() ?: break
                     if (line.isBlank()) continue
                     val example = runCatching {
                         parseExample(json.parseToJsonElement(line).jsonObject)
                     }.getOrNull() ?: continue
                     if (only != null && example.split != only) continue
-                    examples += example
+                    count++
+                    block(example)
                 }
             }
-            if (examples.size >= max) break
+            if (count >= limit) break
         }
-        return examples
+        if (count >= limit && limit != Int.MAX_VALUE) {
+            println("labels: stopped at the explicit $limit-row limit")
+        }
     }
+
+    /** The row cap, when one was asked for; the whole file by default. */
+    private fun labelLimit(): Int =
+        System.getenv("SCROBBLE_LABEL_LIMIT")?.toIntOrNull()?.takeIf { it > 0 } ?: Int.MAX_VALUE
 
     private fun parseExample(row: JsonObject): Example {
         val input = row["input"]!!.jsonObject
@@ -92,19 +104,15 @@ class ScrobbleEvalTest {
      */
     @Test
     fun `report accuracy on the labelled corpora`() {
-        val examples = labels()
-        org.junit.Assume.assumeTrue(
-            "no SCROBBLE_LABELS, nothing to measure",
-            examples.isNotEmpty(),
-        )
+        var anyLabels = false
         val model = ScrobbleRules.fromBundled(File("src/main/assets/scrobble_model.json").readText())
         // A fitted table can be measured before it ships: point SCROBBLE_WEIGHTS_IN at the TSV the
         // fitting test wrote and this run scores it on the same held-out rows as the shipped table.
         val parser = TitleParser(model, ScrobbleWeights.of(fittedWeights() ?: model.weights))
 
-        val test = examples.filter { it.split == "test" }.ifEmpty { examples }
-        org.junit.Assume.assumeTrue("need at least a hundred held-out labels", test.size >= 100)
+        var testCount = 0
         var artistHits = 0
+        var artistSetHits = 0
         var titleHits = 0
         var bothHits = 0
         var rawArtistHits = 0
@@ -120,13 +128,17 @@ class ScrobbleEvalTest {
         // One worked example per kind of mistake, so the report argues for the fix as well as the count.
         val samples = mutableMapOf<String, MutableList<String>>()
 
-        test.forEach { example ->
+        fun measure(example: Example) {
+            testCount++
             val parsed = parser.parse(input(example))
             val artistHit = parsed.artist.equals(example.artist, ignoreCase = true)
+            // The credit as a set: every act the label names is credited, in any order or join.
+            val artistSetHit = Text.credits(parsed.artist.orEmpty()).toSet() == Text.credits(example.artist).toSet()
             // Case-insensitively, like Last.fm: MusicBrainz spells a remix "remix" 43 times for every
             // "Remix", so demanding one casing would measure the corpus, not the parser.
             val titleHit = parsed.title.equals(example.song, ignoreCase = true)
             if (artistHit) artistHits++
+            if (artistSetHit) artistSetHits++
             if (titleHit) titleHits++
             if (artistHit && titleHit) bothHits++ else {
                 if (failures.size < 10) {
@@ -167,14 +179,28 @@ class ScrobbleEvalTest {
             if (artistHit && titleHit) bucket[2]++
         }
 
+        // Held-out rows are streamed, never held: the whole 1.4 M-row file fits through here.
+        forEachLabel { example ->
+            anyLabels = true
+            if (example.split == "test") measure(example)
+        }
+        if (testCount == 0) {
+            // No test split in the file: score every row, as the old capped run did.
+            println("no test split found, scoring every row")
+            forEachLabel { example -> anyLabels = true; measure(example) }
+        }
+        org.junit.Assume.assumeTrue("no SCROBBLE_LABELS, nothing to measure", anyLabels)
+        org.junit.Assume.assumeTrue("need at least a hundred held-out labels", testCount >= 100)
+
         fun percent(part: Int, whole: Int) = if (whole == 0) "—" else "%.1f%%".format(100.0 * part / whole)
 
         val report = mutableListOf<String>()
-        report += "== smart scrobble accuracy (${test.size} held-out labels)"
-        report += "   artist field exact   ${percent(artistHits, test.size)}"
-        report += "   title exact          ${percent(titleHits, test.size)}"
-        report += "   both exact           ${percent(bothHits, test.size)}"
-        report += "   -- today, smart off: artist ${percent(rawArtistHits, test.size)}  both ${percent(rawBothHits, test.size)}"
+        report += "== smart scrobble accuracy ($testCount held-out labels)"
+        report += "   artist field exact   ${percent(artistHits, testCount)}"
+        report += "   artist credit as a set ${percent(artistSetHits, testCount)}"
+        report += "   title exact          ${percent(titleHits, testCount)}"
+        report += "   both exact           ${percent(bothHits, testCount)}"
+        report += "   -- today, smart off: artist ${percent(rawArtistHits, testCount)}  both ${percent(rawBothHits, testCount)}"
         report += "   per version type:"
         perType.entries.sortedByDescending { it.value[0] }.forEach { (type, counts) ->
             report += "     %-14s %6d  artist %6s  both %6s".format(
@@ -182,7 +208,7 @@ class ScrobbleEvalTest {
         }
         report += "   what is still wrong:"
         errorKinds.entries.sortedByDescending { it.value }.forEach { (kind, count) ->
-            report += "     %-22s %6d  %s".format(kind, count, percent(count, test.size))
+            report += "     %-22s %6d  %s".format(kind, count, percent(count, testCount))
         }
         if (failures.isNotEmpty()) {
             report += "   worst cases:"
@@ -254,27 +280,29 @@ class ScrobbleEvalTest {
     }
 
     /**
-     * Fits the orientation weights by softmax regression over the enumerated hypotheses.
+     * Fits the orientation weights by softmax regression over the enumerated hypotheses, against the
+     * objective that ships: the reading whose *rendered artist* reproduces the gold credit, compared
+     * as a set of acts. Rendering each hypothesis through the ownership rules first is what makes the
+     * fit aim at the artist field that goes out instead of at the dash direction that stands in for it.
      *
      * With the hypotheses already enumerated, scoring them is the whole inference, so a linear model is
      * the right size of answer: it learns how much each piece of evidence is worth relative to the
-     * others, which is exactly what the hand-set table guesses. The label for an example is the
-     * hypothesis whose song side is the song: that identifies the artist side too, and it keeps the
-     * trained objective independent of the ownership rules.
+     * others, which is exactly what the hand-set table guesses. The feature map carries raw indicator
+     * values, so the fitted numbers are shippable coefficients, not ratios.
      *
-     * Two things done here are what the previous fit lacked. Every feature gets its own decaying step
-     * (Adagrad), because one weight is set by hundreds of thousands of rows and another by a few hundred,
-     * and a single learning rate makes the rare ones thrash. And every fifth row is held out, so the
-     * reported number is a measurement rather than a memory: the snapshot that wins on the held-out rows
-     * is the one that would ship, and the hand-set table is scored beside it.
+     * The file is streamed, never held: every fifth title by hash is held out (a measurement, not a
+     * memory — the snapshot that wins on the held-out rows is the one that would ship), and the rest
+     * train online in one pass. Every feature gets its own decaying step (Adagrad), because one weight
+     * is set by hundreds of thousands of rows and another by a few hundred, and a single learning rate
+     * makes the rare ones thrash. The hand-set table is scored beside the fit.
      */
     @Test
     fun `fit the orientation weights`() {
         val out = System.getenv("SCROBBLE_WEIGHTS_OUT")
-        val examples = labels(only = "train")
+        val configured = System.getenv("SCROBBLE_LABELS")?.isNotBlank() == true
         org.junit.Assume.assumeTrue(
             "no SCROBBLE_LABELS/SCROBBLE_WEIGHTS_OUT, nothing to fit",
-            examples.isNotEmpty() && !out.isNullOrBlank(),
+            configured && !out.isNullOrBlank(),
         )
         val model = ScrobbleRules.fromBundled(File("src/main/assets/scrobble_model.json").readText())
         val parser = TitleParser(model)
@@ -283,63 +311,96 @@ class ScrobbleEvalTest {
         var weights = defaults.toMutableMap()
         val step = names.associateWith { 0.0 }.toMutableMap()
 
-        val limit = (System.getenv("SCROBBLE_TRAIN_LIMIT") ?: "240000").toInt()
-        // Held out by hash of the title, so the split does not depend on the order of the file.
-        val rows = examples.take(limit).map { example ->
-            example to parser.analyse(input(example)).let { hypotheses ->
-                val label = hypotheses.indexOfFirst { Text.fold(it.titleRaw) == Text.fold(baseOf(example.song)) }
-                if (hypotheses.size < 2 || label < 0) null else hypotheses to label
-            }
-        }
-        val usable = rows.mapNotNull { (example, data) -> data?.let { example to it } }
-        val train = usable.filter { Math.floorMod(it.first.title.hashCode(), 5) != 0 }
-        val valid = usable.filter { Math.floorMod(it.first.title.hashCode(), 5) == 0 }
-        println("== fitting on ${train.size} rows, held out ${valid.size}")
+        // No limit by default: the full 1.4 M-row label file streams through here. SCROBBLE_TRAIN_LIMIT
+        // caps it explicitly, and the held-out fifth is capped by SCROBBLE_VALID_LIMIT.
+        val trainLimit = System.getenv("SCROBBLE_TRAIN_LIMIT")?.toIntOrNull()?.takeIf { it > 0 } ?: Int.MAX_VALUE
+        val validCap = System.getenv("SCROBBLE_VALID_LIMIT")?.toIntOrNull()?.takeIf { it > 0 } ?: 20_000
 
-        fun rank1(candidate: Map<String, Double>, set: List<Pair<Example, Pair<List<Hypothesis>, Int>>>): Double {
-            if (set.isEmpty()) return 0.0
-            val hits = set.count { (_, data) ->
-                val (hypotheses, label) = data
-                val best = hypotheses.indices.maxByOrNull { dot(candidate, hypotheses[it].features) } ?: return@count false
+        // The held-out set, kept compact: only the feature maps and the label, capped. Held out by hash
+        // of the title, so the split does not depend on the order of the file.
+        val valid = mutableListOf<Pair<List<Map<String, Double>>, Int>>()
+        var trainSeen = 0
+        var labelled = 0
+        var bestScore = -1.0
+        var bestWeights = defaults.toMap()
+        var bestAt = 0
+
+        fun labelOf(example: Example, pairs: List<Pair<Hypothesis, ParseResult>>): Int {
+            // The shipped objective: the reading whose rendered artist credit, as a set, equals the
+            // gold credit. Order and join are not evidence.
+            val gold = Text.credits(example.artist).toSet()
+            return pairs.indexOfFirst { (_, result) -> Text.credits(result.artist.orEmpty()).toSet() == gold }
+        }
+
+        fun rank1(candidate: Map<String, Double>): Double {
+            if (valid.isEmpty()) return 0.0
+            val hits = valid.count { (features, label) ->
+                val best = features.indices.maxByOrNull { dot(candidate, features[it]) } ?: return@count false
                 best == label
             }
-            return 100.0 * hits / set.size
+            return 100.0 * hits / valid.size
         }
 
-        val before = rank1(defaults, valid)
-        var best = before
-        var bestWeights = weights.toMap()
-        var bestEpoch = 0
-        repeat(EPOCHS) { epoch ->
-            train.forEach { (_, data) ->
-                val (hypotheses, label) = data
-                val scores = hypotheses.map { hook -> dot(weights, hook.features) }
-                val probabilities = softmax(scores)
-                hypotheses.forEachIndexed { index, hypothesis ->
-                    val error = probabilities[index] - if (index == label) 1.0 else 0.0
-                    if (error == 0.0) return@forEachIndexed
-                    hypothesis.features.forEach { (name, value) ->
-                        // Adagrad: the step is scaled by how much this weight has already moved, so a
-                        // rare feature is not drowned by a common one.
-                        if (name !in weights) return@forEach
-                        val gradient = error * value + L2 * weights.getValue(name)
-                        step[name] = step.getValue(name) + gradient * gradient
-                        weights[name] = weights.getValue(name) -
-                            LEARNING_RATE * gradient / (Math.sqrt(step.getValue(name)) + 1e-8)
-                    }
+        // One streaming pass over the training rows: every fifth title by hash goes to the held-out
+        // set, the rest train online (Adagrad), and the held-out rank-1 is checked every EVAL_EVERY
+        // rows so the snapshot that wins on held-out data is the one that is kept.
+        forEachLabel(only = "train", limit = trainLimit) { example ->
+            val pairs = parser.analyseWithResults(input(example))
+            if (pairs.size < 2) return@forEachLabel
+            val label = labelOf(example, pairs)
+            if (label < 0) return@forEachLabel
+            labelled++
+            if (Math.floorMod(example.title.hashCode(), 5) == 0) {
+                if (valid.size < validCap) valid += pairs.map { it.first.features } to label
+                return@forEachLabel
+            }
+            trainSeen++
+            val scores = pairs.map { dot(weights, it.first.features) }
+            val probabilities = softmax(scores)
+            pairs.forEachIndexed { index, pair ->
+                val error = probabilities[index] - if (index == label) 1.0 else 0.0
+                if (error == 0.0) return@forEachIndexed
+                pair.first.features.forEach { (name, value) ->
+                    // Adagrad: the step is scaled by how much this weight has already moved, so a
+                    // rare feature is not drowned by a common one.
+                    if (name !in weights) return@forEach
+                    val gradient = error * value + L2 * weights.getValue(name)
+                    step[name] = step.getValue(name) + gradient * gradient
+                    weights[name] = weights.getValue(name) -
+                        LEARNING_RATE * gradient / (Math.sqrt(step.getValue(name)) + 1e-8)
                 }
             }
-            val score = rank1(weights, valid)
-            println("   epoch ${epoch + 1}: held-out rank-1 %.2f%%".format(score))
-            if (score > best) {
-                best = score
+            if (trainSeen % EVAL_EVERY == 0) {
+                val score = rank1(weights)
+                println("   after $trainSeen rows: held-out rank-1 %.2f%%".format(score))
+                if (score > bestScore) {
+                    bestScore = score
+                    bestWeights = weights.toMap()
+                    bestAt = trainSeen
+                }
+            }
+        }
+        org.junit.Assume.assumeTrue("no labelled training rows", labelled > 0)
+        println("== fitted on $trainSeen rows (labelled $labelled), held out ${valid.size}")
+        run {
+            val score = rank1(weights)
+            println("   after all $trainSeen rows: held-out rank-1 %.2f%%".format(score))
+            if (score > bestScore) {
+                bestScore = score
                 bestWeights = weights.toMap()
-                bestEpoch = epoch + 1
+                bestAt = trainSeen
             }
         }
 
+        val before = rank1(defaults)
+        if (before >= bestScore) {
+            bestScore = before
+            bestWeights = defaults.toMap()
+            bestAt = 0
+        }
+        val best = bestScore
         println("== hand-set table: held-out rank-1 %.2f%%".format(before))
-        println("   fitted table:   held-out rank-1 %.2f%%  (epoch $bestEpoch)".format(best))
+        println("   fitted table:   held-out rank-1 %.2f%%  (after $bestAt rows)".format(best))
         names.forEach { name ->
             println("   %-24s %7.3f  (was %7.3f)".format(name, bestWeights.getValue(name), defaults.getValue(name)))
         }
@@ -350,19 +411,6 @@ class ScrobbleEvalTest {
             "the fitted weights should stay in a sane range",
             bestWeights.values.all { it > -12.0 && it < 12.0 },
         )
-    }
-
-    /**
-     * The song without its version credits. A chain carries two brackets ("Song (X Remix) (Y Edit)"),
-     * so every trailing group comes off, not just the last one.
-     */
-    private fun baseOf(song: String): String {
-        var text = song.trim()
-        while (true) {
-            val stripped = text.replace(Regex("\\s*\\([^()]*\\)\\s*$"), "").trim()
-            if (stripped == text) return text
-            text = stripped
-        }
     }
 
     private fun dot(weights: Map<String, Double>, features: Map<String, Double>): Double {
@@ -394,7 +442,8 @@ class ScrobbleEvalTest {
     }
 
     private companion object {
-        const val EPOCHS = 6
+        /** Held-out rank-1 is checked every this many training rows, so the best snapshot is kept. */
+        const val EVAL_EVERY = 25_000
 
         /** Adagrad's base step: large, because the accumulated squared gradient divides it down. */
         const val LEARNING_RATE = 0.5

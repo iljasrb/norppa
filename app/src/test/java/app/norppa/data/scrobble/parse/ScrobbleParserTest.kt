@@ -91,13 +91,13 @@ class ScrobbleParserTest {
     }
 
     @Test
-    fun `a featured act is its own piece`() {
+    fun `a guest bracket is part of the song piece`() {
         val result = parse("Don Toliver - Cardigan (feat. Lil Durk)", uploader = "Don Toliver")
         assertEquals(
             listOf(
                 "Don Toliver" to ChunkRole.ACT,
                 "Cardigan" to ChunkRole.SONG,
-                "Lil Durk" to ChunkRole.FEATURED,
+                "(feat. Lil Durk)" to ChunkRole.SONG,
             ),
             result.chunks.map { it.text to it.role },
         )
@@ -297,27 +297,58 @@ class ScrobbleParserTest {
     }
 
     // ---- featured acts ----
+    //
+    // The contract: a featured act moves into the artist field ONLY when the upload title itself
+    // typed "feat." in the plain text of the credit — not when a bracket merely names a guest.
 
     @Test
-    fun `a featured act moves into the artist field`() {
+    fun `a feat marker typed in the act credit moves the guest into the artist field`() {
+        val result = parse("Noisia ft. Foreign Beggars - Shellshock", uploader = "Noisia")
+        assertEquals("Noisia feat. Foreign Beggars", result.artist)
+        assertEquals("Shellshock", result.title)
+        assertEquals(listOf("Noisia", "Foreign Beggars"), result.artistCredits)
+    }
+
+    @Test
+    fun `a bracket that merely names a guest stays in the title`() {
+        val result = parse("Don Toliver - Cardigan (feat. Lil Durk)", uploader = "Don Toliver")
+        assertEquals("Don Toliver", result.artist)
+        assertEquals("Cardigan (feat. Lil Durk)", result.title)
+        assertEquals(listOf("Don Toliver"), result.artistCredits)
+    }
+
+    @Test
+    fun `a feat marker in the song text stays in the title`() {
+        assertIdentity(
+            "Sub Focus - Out the Blue ft. Alice Gold",
+            uploader = "Sub Focus",
+            artist = "Sub Focus",
+            song = "Out the Blue ft. Alice Gold",
+        )
+    }
+
+    @Test
+    fun `a guest bracket after the song keeps the song's own brackets`() {
+        // MusicBrainz files "Never Stop (feat. N'Dea Davenport) (Radio Edit)" under The Brand New
+        // Heavies with the feat. parenthetical in the recording title, so it stays there.
+        assertIdentity(
+            "The Brand New Heavies - Never Stop (feat. N'Dea Davenport) (Radio Edit)",
+            uploader = "The Brand New Heavies",
+            artist = "The Brand New Heavies",
+            song = "Never Stop (feat. N'Dea Davenport) (Radio Edit)",
+        )
+    }
+
+    @Test
+    fun `a guest bracket on a release upload stays in the title too`() {
         // The release credits two acts and the title names neither, so both are the act: the account
         // being one of them says how the file got here, not who made it.
         assertIdentity(
             "Pretty Issue (Remix) [feat. Hunxho]",
             uploader = "Fresco Trey",
             publisher = "Fresco Trey, JinoDaDon",
-            artist = "Fresco Trey & JinoDaDon feat. Hunxho",
-            song = "Pretty Issue (Remix)",
-        )
-    }
-
-    @Test
-    fun `a featured act inside the title leaves the title`() {
-        assertIdentity(
-            "Don Toliver - Cardigan (feat. Lil Durk)",
-            uploader = "Don Toliver",
-            artist = "Don Toliver feat. Lil Durk",
-            song = "Cardigan",
+            artist = "Fresco Trey & JinoDaDon",
+            song = "Pretty Issue [feat. Hunxho] (Remix)",
         )
     }
 

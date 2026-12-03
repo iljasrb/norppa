@@ -25,8 +25,14 @@ import javax.inject.Singleton
 interface MbCatalogue {
     suspend fun byIsrc(isrc: String): MbTrack?
     suspend fun searchRecordings(query: String, limit: Int = 10): List<MbTrack>
-    suspend fun artistNamed(name: String): String?
+    suspend fun artistNamed(name: String): MbArtistName?
 }
+
+/**
+ * An act the catalogue knows, as it spells it and with its MBID when it has one: the spelling is what
+ * the scrobble carries, the MBID is what lets a service split a credit list.
+ */
+data class MbArtistName(val name: String, val mbid: String = "")
 
 /** A recording MusicBrainz is prepared to name. [score] is relative to that result set, not absolute. */
 data class MbTrack(
@@ -90,13 +96,15 @@ class MusicBrainzClient @Inject constructor(
     }
 
     /**
-     * Whether a name is an artist MusicBrainz knows, and how it spells it.
+     * Whether a name is an artist MusicBrainz knows, how it spells it, and its MBID when the search
+     * returns one.
      *
      * This is the question that settles a credit list: "Maker" existing as an artist is evidence the
-     * dash prefix is a name and not part of the song, and the canonical spelling is what the scrobble
-     * should carry.
+     * dash prefix is a name and not part of the song, the canonical spelling is what the scrobble
+     * should carry, and the MBID is what a scrobbling service needs to file the play under that act
+     * instead of a parsed string.
      */
-    override suspend fun artistNamed(name: String): String? {
+    override suspend fun artistNamed(name: String): MbArtistName? {
         val url = HOST.toHttpUrl().newBuilder()
             .addPathSegments("ws/2/artist")
             .addQueryParameter("query", "artist:\"${name.escapeQuery()}\"")
@@ -105,8 +113,8 @@ class MusicBrainzClient @Inject constructor(
             .build()
         return fetch(url.toString())?.artists?.firstOrNull()
             ?.takeIf { it.score >= ARTIST_SCORE }
-            ?.name
-            ?.takeIf { it.isNotBlank() }
+            ?.let { MbArtistName(name = it.name, mbid = mbidOf(it.id)) }
+            ?.takeIf { it.name.isNotBlank() }
     }
 
     private suspend fun fetch(url: String): MbResponse? = gate.withLock {
@@ -178,7 +186,7 @@ class MusicBrainzClient @Inject constructor(
     )
 
     @Serializable
-    private data class MbArtist(val name: String = "", val score: Int = 0)
+    private data class MbArtist(val id: String = "", val name: String = "", val score: Int = 0)
 
     @Serializable
     private data class MbRecording(

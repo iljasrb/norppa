@@ -15,6 +15,12 @@ internal data class TitleInput(
 /** What the parser decided, with the reasoning that decided it. */
 internal data class ParseResult(
     val artist: String?,
+    /**
+     * The credit as the truth of the reading: the acts in credit order. [artist] is only the rendered
+     * display string derived from this list, so the payload layer can choose per service (Last.fm
+     * takes the first act, ListenBrainz the joined string and every act's MBID).
+     */
+    val artistCredits: List<String> = emptyList(),
     val title: String,
     val version: VersionType? = null,
     val versionArtists: List<String> = emptyList(),

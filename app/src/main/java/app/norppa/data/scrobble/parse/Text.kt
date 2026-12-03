@@ -27,6 +27,15 @@ internal object Text {
         "\\s*(?:,|;|&|\\bx\\b|×|/|\\+|\\.\\s|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
         RegexOption.IGNORE_CASE,
     )
+    /**
+     * The same separators for splitting a *display* string, minus the bare ". " — "Dr. Donk" is one
+     * act, and a period followed by a space is not a credit separator. "featuring" is not one either:
+     * MusicBrainz files "The Tamperer featuring Maya" as one act's name.
+     */
+    private val CREDIT_NAME_SPLIT = Regex(
+        "\\s*(?:,|;|&|\\bx\\b|×|/|\\+|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
+        RegexOption.IGNORE_CASE,
+    )
 
     /** Zero-width and bidirectional characters survive copying and break exact matching. */
     private val INVISIBLE = Regex("[\\u200b-\\u200f\\u202a-\\u202e\\u2060\\ufeff\\u00ad]")
@@ -69,6 +78,18 @@ internal object Text {
     fun credits(name: String): List<String> =
         CREDIT_SPLIT.split(name)
             .map { fold(it) }
+            .filter { it.isNotEmpty() }
+
+    /**
+     * The individual credits inside a credit list as they are displayed, in credit order and without
+     * folding: the list behind a rendered artist string like "A & B feat. C". This is what a payload
+     * splits per service — Last.fm takes [first], ListenBrainz sends every MBID — so the order here is
+     * the credit order the uploader typed.
+     */
+    fun creditNames(name: String): List<String> =
+        CREDIT_NAME_SPLIT.split(name)
+            // A trailing "." is the feat marker's, not the name's ("feat. X" splits into "X").
+            .map { it.trim(' ', ',', ';', '.') }
             .filter { it.isNotEmpty() }
 
     fun words(text: String): List<String> = text.split(' ').filter { it.isNotEmpty() }

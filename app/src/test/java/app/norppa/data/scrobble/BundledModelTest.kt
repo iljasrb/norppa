@@ -1,5 +1,6 @@
 package app.norppa.data.scrobble
 
+import app.norppa.data.scrobble.parse.ScrobbleWeights
 import app.norppa.data.scrobble.parse.TitleInput
 import app.norppa.data.scrobble.parse.TitleParser
 import org.junit.Assert.assertEquals
@@ -15,7 +16,9 @@ class BundledModelTest {
 
     private val text = File("src/main/assets/scrobble_model.json").readText()
     private val model = ScrobbleRules.fromBundled(text)
-    private val parser = TitleParser(model)
+    // The parser reads with the table the artifact ships, so a fitted table in the asset is scored
+    // here too instead of being silently ignored.
+    private val parser = TitleParser(model, ScrobbleWeights.of(model.weights))
 
     @Test
     fun loadsTheTablesItShips() {

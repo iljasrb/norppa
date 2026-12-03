@@ -38,6 +38,11 @@ enum class IdentitySource {
 
 data class ScrobbleIdentity(
     val artist: String,
+    /**
+     * The credit as the truth of the reading: the acts in credit order. [artist] is the rendered
+     * display string derived from this list, so the payload layer can choose per service.
+     */
+    val artistCredits: List<String> = emptyList(),
     val title: String,
     val source: IdentitySource,
     /** The version this audio is, when the title named one. */
@@ -50,7 +55,7 @@ data class ScrobbleIdentity(
      * this.
      */
     val mbid: String? = null,
-    /** The acts on the recording's credit, by MBID, in credit order; empty unless a recording named them. */
+    /** The acts on the credit, by MBID, in credit order; empty unless the catalogue named them. */
     val artistMbids: List<String> = emptyList(),
     /** How sure the parser was, 0..1. The info sheet shows this and the reason. */
     val confidence: Double = 1.0,

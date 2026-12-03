@@ -61,7 +61,7 @@ class MusicBrainzDialogue(
      * A credit repeats its acts — inside one upload's credit list, and across the questions this
      * conversation asks — and the same name is never worth two requests to a public catalogue.
      */
-    private val spellings = mutableMapOf<String, String?>()
+    private val spellings = mutableMapOf<String, MbArtistName?>()
 
     private fun canAsk(): Boolean {
         val now = clock()
@@ -77,12 +77,13 @@ class MusicBrainzDialogue(
     }
 
     /**
-     * How the catalogue spells a name, or null when it does not know it.
+     * How the catalogue spells a name, and the act's MBID when it returned one, or null when it does
+     * not know it.
      *
      * A question the budget refused is not an answer, so it is not remembered: the caller can try the
      * same name again and be refused again, rather than be told the catalogue has never heard of it.
      */
-    private suspend fun spelling(name: String): String? {
+    private suspend fun spelling(name: String): MbArtistName? {
         val key = Text.fold(name)
         if (key.isEmpty()) return null
         if (spellings.containsKey(key)) return spellings[key]
@@ -131,6 +132,9 @@ class MusicBrainzDialogue(
             title = title,
             confidence = SPELLING_CONFIDENCE,
             reasons = canonical.reasons,
+            // The acts' MBIDs are worth sending even when no recording was settled: a multi-act
+            // credit is exactly what a service needs ids for.
+            artistMbids = canonical.mbids,
         )
     }
 
@@ -238,8 +242,9 @@ class MusicBrainzDialogue(
         }
 
         // 5. The act alone: is the dash prefix a name at all, and how does the catalogue spell it?
-        val canonical = spelling(artist)
-        if (canonical != null) {
+        val known = spelling(artist)
+        if (known != null) {
+            val canonical = known.name
             reasons += "musicbrainz knows the act as \"$canonical\""
             // 6. The upload as typed, for when our cleaning was the wrong part.
             val raw = ask { catalogue.searchRecordings("recording:\"${uploadTitle.escape()}\"", 5) }
@@ -310,8 +315,13 @@ class MusicBrainzDialogue(
 
     private data class Ranked(val candidate: MbTrack, val reading: MbReading, val score: Double)
 
-    /** A credit rewritten the catalogue's way, with one reason per act that changed. */
-    private data class Canonical(val credit: String, val reasons: List<String>)
+    /** A credit rewritten the catalogue's way, with one reason per act that changed, and the acts' MBIDs. */
+    private data class Canonical(
+        val credit: String,
+        val reasons: List<String>,
+        /** The MBIDs of the acts the catalogue named, in credit order, for the acts it answered. */
+        val mbids: List<String> = emptyList(),
+    )
 
     /**
      * The credit with each act spelled the way the catalogue files it, or null when every act is
@@ -322,23 +332,27 @@ class MusicBrainzDialogue(
      * list is asked act by act, and asked for only while the conversation has a request left — the
      * budget belongs to identity first. Only letters move: the separators stay as typed, and an act the
      * catalogue does not know, or knows under a name that is itself several acts, keeps what was
-     * written.
+     * written. The MBID of every act the catalogue did name is collected on the way, so a multi-act
+     * credit gets its ids even when no recording was settled at all.
      */
     private suspend fun canonicalCredit(credit: String): Canonical? {
         val list = CreditList.of(credit)
         val acts = list.acts.toMutableList()
         val reasons = mutableListOf<String>()
+        val mbids = mutableListOf<String>()
         acts.forEachIndexed { index, act ->
             val typed = act.trim()
             if (typed.isEmpty()) return@forEachIndexed
-            val canonical = spelling(typed)?.trim()?.takeIf { CreditList.namesOneAct(it) }
+            val known = spelling(typed) ?: return@forEachIndexed
+            if (known.mbid.isNotBlank()) mbids += known.mbid
+            val canonical = known.name.trim().takeIf { CreditList.namesOneAct(it) }
                 ?: return@forEachIndexed
             if (canonical == typed) return@forEachIndexed
             acts[index] = canonical
             reasons += "\"$typed\" is filed as \"$canonical\""
         }
-        if (reasons.isEmpty()) return null
-        return Canonical(list.spelled(acts), reasons)
+        if (reasons.isEmpty() && mbids.isEmpty()) return null
+        return Canonical(list.spelled(acts), reasons, mbids)
     }
 
     private fun query(artist: String, title: String): String =

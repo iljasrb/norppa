@@ -1,5 +1,6 @@
 package app.norppa.data.scrobble
 
+import app.norppa.data.scrobble.parse.ScrobbleWeights
 import app.norppa.data.scrobble.parse.TitleInput
 import app.norppa.data.scrobble.parse.TitleParser
 import org.junit.Test
@@ -39,7 +40,8 @@ class RealTitlesEvalTest {
         val dump = File(path)
         if (!dump.isFile) return
         val model = ScrobbleRules.fromBundled(File("src/main/assets/scrobble_model.json").readText())
-        val parser = TitleParser(model)
+        // A fitted table on disk (SCROBBLE_WEIGHTS_IN) or in the artifact is scored, not ignored.
+        val parser = TitleParser(model, ScrobbleWeights.of(fittedWeights() ?: model.weights))
 
         var rows = 0
         var exact = 0
@@ -83,6 +85,18 @@ class RealTitlesEvalTest {
             .map { it.lowercase(Locale.ROOT).filter { char -> char.isLetterOrDigit() || char == '&' } }
             .filter { it.isNotEmpty() }
             .toCollection(linkedSetOf())
+    }
+
+    /** A fitted table on disk, in the `name<TAB>value` form the fitting test writes. */
+    private fun fittedWeights(): Map<String, Double>? {
+        val path = System.getenv("SCROBBLE_WEIGHTS_IN") ?: return null
+        val file = File(path).takeIf { it.isFile } ?: return null
+        return file.readLines()
+            .mapNotNull { line ->
+                val parts = line.split('\t')
+                if (parts.size != 2) null else parts[0] to (parts[1].toDoubleOrNull() ?: return@mapNotNull null)
+            }
+            .toMap()
     }
 
     private fun percent(part: Int, whole: Int) =

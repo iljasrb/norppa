@@ -8,6 +8,7 @@ import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Track
 import app.norppa.data.scrobble.parse.ParseResult
 import app.norppa.data.scrobble.parse.ScrobbleWeights
+import app.norppa.data.scrobble.parse.Text
 import app.norppa.data.scrobble.parse.TitleInput
 import app.norppa.data.scrobble.parse.TitleParser
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,7 @@ class TrackNormalizer @Inject constructor(
         fixed(track.id)?.let { fix ->
             return ScrobbleIdentity(
                 artist = fix.artist,
+                artistCredits = Text.creditNames(fix.artist),
                 title = fix.title,
                 source = IdentitySource.OVERRIDE,
                 confidence = 1.0,
@@ -128,11 +130,14 @@ class TrackNormalizer @Inject constructor(
         val local = local(parsed, track.publisher_metadata?.artist ?: track.artist)
         val cachedHit = cached(keyFor(isrc, local.artist, local.title)) as? Cached.Hit
 
-        // Every weight the winning reading was scored on, heaviest first. The sheet has room: a person
-        // who doubts the answer is exactly the person who wants to see all of the argument.
+        // Every weight the winning reading was scored on, heaviest first. The feature map carries the
+        // raw indicator; the weight it was read with is what turns it into the contribution the sheet
+        // draws. The sheet has room: a person who doubts the answer is exactly the person who wants to
+        // see all of the argument.
+        val table = ScrobbleWeights.of(model().weights).asMap()
         val evidence = parsed.hypotheses.firstOrNull()?.features.orEmpty().entries
-            .sortedByDescending { kotlin.math.abs(it.value) }
-            .map { (name, value) -> TraceRow(label = evidenceLabel(name), weight = value) }
+            .map { (name, value) -> TraceRow(label = evidenceLabel(name), weight = (table[name] ?: 0.0) * value) }
+            .sortedByDescending { kotlin.math.abs(it.weight) }
 
         val stages = mutableListOf(
             TraceStage(
@@ -219,6 +224,7 @@ class TrackNormalizer @Inject constructor(
         val artist = parsed.artist?.takeIf { it.isNotBlank() } ?: uploadedArtist
         return ScrobbleIdentity(
             artist = artist.trim(),
+            artistCredits = parsed.artistCredits.ifEmpty { Text.creditNames(artist) },
             title = parsed.title.trim(),
             source = if (parsed.artist.isNullOrBlank()) IdentitySource.RAW else parsed.source,
             version = parsed.version,
@@ -270,6 +276,7 @@ class TrackNormalizer @Inject constructor(
         val title = if (local.version != null) local.title else verdict.title
         return ScrobbleIdentity(
             artist = verdict.artist,
+            artistCredits = Text.creditNames(verdict.artist),
             title = title,
             source = IdentitySource.MUSICBRAINZ,
             version = local.version,
@@ -315,6 +322,7 @@ class TrackNormalizer @Inject constructor(
             else -> Cached.Hit(
                 ScrobbleIdentity(
                     artist = row.artist,
+                    artistCredits = Text.creditNames(row.artist),
                     title = row.title,
                     source = IdentitySource.MUSICBRAINZ,
                     mbid = row.mbid.takeIf { it.isNotBlank() },
