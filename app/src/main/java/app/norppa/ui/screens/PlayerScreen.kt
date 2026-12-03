@@ -980,7 +980,8 @@ private fun SoftCircle(
 
 /**
  * The two things the player really has — the track in your hand, and the queue behind it — as a
- * connected button group, the shape the reference player puts its audio/video switch in.
+ * joined group built exactly like the shuffle/repeat pair below: connected leading and trailing
+ * shapes, the same tonal colours, icon and word in each half.
  */
 @Composable
 private fun PaneSegments(
@@ -990,33 +991,67 @@ private fun PaneSegments(
 ) {
     ButtonGroup(
         overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
-        modifier = modifier.height(44.dp),
+        modifier = modifier.height(52.dp),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // No weights: the group is only as wide as its two words, so it can sit in the middle of the
-        // bar with the close button to its left.
-        toggleableItem(
-            checked = !showQueue,
-            label = "Track",
-            onCheckedChange = { if (showQueue) onSelect(false) },
-            icon = {
-                Icon(
-                    Icons.Filled.Headphones,
-                    contentDescription = null,
-                    modifier = Modifier.size(ButtonDefaults.IconSize),
+        customItem(
+            buttonGroupContent = {
+                ToggleButton(
+                    checked = !showQueue,
+                    onCheckedChange = { if (showQueue) onSelect(false) },
+                    modifier = Modifier.height(52.dp),
+                    shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                    colors = ShuffleRepeatColors,
+                    icon = {
+                        Icon(
+                            Icons.Filled.Headphones,
+                            contentDescription = null,
+                            modifier = Modifier.size(ButtonDefaults.IconSize),
+                        )
+                    },
+                ) {
+                    Text("Track", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
+            },
+            menuContent = { menuState ->
+                DropdownMenuItem(
+                    text = { Text("Track") },
+                    leadingIcon = { Icon(Icons.Filled.Headphones, contentDescription = null) },
+                    onClick = {
+                        if (showQueue) onSelect(false)
+                        menuState.dismiss()
+                    },
                 )
             },
         )
-        toggleableItem(
-            checked = showQueue,
-            label = "Queue",
-            onCheckedChange = { if (!showQueue) onSelect(true) },
-            icon = {
-                Icon(
-                    Icons.AutoMirrored.Filled.QueueMusic,
-                    contentDescription = null,
-                    modifier = Modifier.size(ButtonDefaults.IconSize),
+        customItem(
+            buttonGroupContent = {
+                ToggleButton(
+                    checked = showQueue,
+                    onCheckedChange = { if (!showQueue) onSelect(true) },
+                    modifier = Modifier.height(52.dp),
+                    shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                    colors = ShuffleRepeatColors,
+                    icon = {
+                        Icon(
+                            Icons.AutoMirrored.Filled.QueueMusic,
+                            contentDescription = null,
+                            modifier = Modifier.size(ButtonDefaults.IconSize),
+                        )
+                    },
+                ) {
+                    Text("Queue", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
+            },
+            menuContent = { menuState ->
+                DropdownMenuItem(
+                    text = { Text("Queue") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
+                    onClick = {
+                        if (!showQueue) onSelect(true)
+                        menuState.dismiss()
+                    },
                 )
             },
         )
