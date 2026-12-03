@@ -17,6 +17,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -128,6 +130,7 @@ import app.norppa.ui.screens.SettingsScreen
 import app.norppa.ui.theme.Dimens
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 val LocalPlayback = staticCompositionLocalOf<PlaybackConnection> { error("no PlaybackConnection") }
@@ -547,9 +550,27 @@ private fun NowPlayingBarContent(
 /** A round, quiet button for the bar: 40dp, no fill of its own beyond one step up from the card. */
 @Composable
 private fun BarButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+    val press = remember { MutableInteractionSource() }
+    val scale = remember { Animatable(1f) }
+    LaunchedEffect(press) {
+        press.interactions.collectLatest { interaction ->
+            when (interaction) {
+                is PressInteraction.Press ->
+                    scale.animateTo(0.82f, spring(dampingRatio = 0.45f, stiffness = 900f))
+                is PressInteraction.Release, is PressInteraction.Cancel ->
+                    scale.animateTo(1f, spring(dampingRatio = 0.3f, stiffness = 800f))
+            }
+        }
+    }
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(Dimens.nowPlayingButton),
+        interactionSource = press,
+        modifier = Modifier
+            .size(Dimens.nowPlayingButton)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            },
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         contentColor = MaterialTheme.colorScheme.onSurface,

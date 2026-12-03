@@ -35,6 +35,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -470,7 +472,6 @@ private fun NowPlayingPane(
     onToggleLike: () -> Unit,
     onOpenArtist: (Long) -> Unit,
 ) {
-    val context = LocalContext.current
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -542,12 +543,7 @@ private fun NowPlayingPane(
                     }
                 }
                 Spacer(Modifier.width(12.dp))
-                ShareLikePair(
-                    shareEnabled = TrackLinks.permalink(track) != null,
-                    onShare = { shareTrack(context, TrackLinks.permalink(track)) },
-                    liked = liked,
-                    onToggleLike = onToggleLike,
-                )
+                LikeButton(liked = liked, onToggle = onToggleLike)
             }
         }
     }
@@ -638,7 +634,7 @@ private fun SeekBlock(
     // panel down instead of scrubbing.
     Column(
         Modifier
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = 20.dp)
             .systemGestureExclusion(),
     ) {
         // A thin round-capped line with a vertical pill handle, which is what the reference player
@@ -655,7 +651,7 @@ private fun SeekBlock(
             thumb = {
                 Box(
                     Modifier
-                        .size(width = 5.dp, height = 22.dp)
+                        .size(width = 6.dp, height = 26.dp)
                         .clip(RoundedCornerShape(50))
                         .background(playedColor),
                 )
@@ -665,7 +661,7 @@ private fun SeekBlock(
                 Canvas(
                     Modifier
                         .fillMaxWidth()
-                        .height(4.dp),
+                        .height(6.dp),
                 ) {
                     val radius = CornerRadius(size.height / 2f, size.height / 2f)
                     drawRoundRect(restColor, cornerRadius = radius, size = Size(size.width, size.height))
@@ -674,13 +670,17 @@ private fun SeekBlock(
                         cornerRadius = radius,
                         size = Size(size.width * played, size.height),
                     )
+                    // The stop mark at the far end, which is where the reference player's eye goes.
+                    drawCircle(
+                        playedColor,
+                        radius = size.height / 2f,
+                        center = Offset(size.width - size.height / 2f, size.height / 2f),
+                    )
                 }
             },
         )
         Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
@@ -722,6 +722,7 @@ private fun ActionRows(
     onExportOriginal: () -> Unit,
     onDetails: () -> Unit,
 ) {
+    val context = LocalContext.current
     val active = download != null && download.isActive
     val cached = download?.isComplete == true
     var downloadMenu by remember { mutableStateOf(false) }
@@ -821,6 +822,18 @@ private fun ActionRows(
                         )
                     }
                 }
+            }
+            // A dead-looking pill in a fixed slot says the track has no page without moving the row
+            // around, which is why it is disabled rather than hidden.
+            ActionPill(
+                onClick = { shareTrack(context, TrackLinks.permalink(track)) },
+                enabled = TrackLinks.permalink(track) != null,
+            ) {
+                Icon(
+                    Icons.Filled.Share,
+                    contentDescription = "Share track",
+                    modifier = Modifier.size(20.dp),
+                )
             }
             ActionPill(onClick = onAddToPlaylist) {
                 Icon(
@@ -1125,6 +1138,29 @@ private fun ShuffleRepeatGroup(
     }
 }
 
+/**
+ * A button that gives under the finger and springs back: scale down on press, overshoot on release.
+ * The button's own [interactionSource] drives it, so clicks, ripples and haptics are untouched.
+ */
+@Composable
+private fun Modifier.pressBounce(interactionSource: MutableInteractionSource): Modifier {
+    val scale = remember { Animatable(1f) }
+    LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collectLatest { interaction ->
+            when (interaction) {
+                is PressInteraction.Press ->
+                    scale.animateTo(0.88f, spring(dampingRatio = 0.45f, stiffness = 900f))
+                is PressInteraction.Release, is PressInteraction.Cancel ->
+                    scale.animateTo(1f, spring(dampingRatio = 0.3f, stiffness = 800f))
+            }
+        }
+    }
+    return graphicsLayer {
+        scaleX = scale.value
+        scaleY = scale.value
+    }
+}
+
 /** The three transport buttons as one thing: the expressive connected button group. */
 private val TransportHeight = 68.dp
 
@@ -1142,6 +1178,9 @@ private fun TransportGroup(
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val previous = remember { MutableInteractionSource() }
+    val play = remember { MutableInteractionSource() }
+    val next = remember { MutableInteractionSource() }
     ButtonGroup(
         overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
         modifier = modifier.height(TransportHeight),
@@ -1152,9 +1191,11 @@ private fun TransportGroup(
             buttonGroupContent = {
                 FilledTonalIconButton(
                     onClick = onPrevious,
+                    interactionSource = previous,
                     modifier = Modifier
                         .weight(1f)
-                        .height(TransportHeight),
+                        .height(TransportHeight)
+                        .pressBounce(previous),
                     shape = ButtonGroupDefaults.connectedLeadingButtonShape,
                 ) {
                     Icon(
@@ -1179,9 +1220,11 @@ private fun TransportGroup(
             buttonGroupContent = {
                 Button(
                     onClick = onToggle,
+                    interactionSource = play,
                     modifier = Modifier
                         .weight(1.9f)
-                        .height(TransportHeight),
+                        .height(TransportHeight)
+                        .pressBounce(play),
                     shape = ButtonGroupDefaults.connectedMiddleButtonShapes().shape,
                     contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                 ) {
@@ -1244,9 +1287,11 @@ private fun TransportGroup(
             buttonGroupContent = {
                 FilledTonalIconButton(
                     onClick = onNext,
+                    interactionSource = next,
                     modifier = Modifier
                         .weight(1f)
-                        .height(TransportHeight),
+                        .height(TransportHeight)
+                        .pressBounce(next),
                     shape = ButtonGroupDefaults.connectedTrailingButtonShape,
                 ) {
                     Icon(
@@ -1271,56 +1316,13 @@ private fun TransportGroup(
 }
 
 /**
- * Share and like as the pair of squares the reference player puts beside the title: two rounded
- * squares side by side, so the two things you do with a track you are holding are one glance away.
+ * The favourite button beside the title: a big rounded square that swells when it takes, on a spring
+ * with real overshoot, so liking a track feels like it landed.
  */
-@Composable
-private fun ShareLikePair(
-    shareEnabled: Boolean,
-    onShare: () -> Unit,
-    liked: Boolean,
-    onToggleLike: () -> Unit,
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        SquareAction(
-            onClick = onShare,
-            enabled = shareEnabled,
-            contentDescription = "Share track",
-        ) {
-            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(22.dp))
-        }
-        LikeButton(liked = liked, onToggle = onToggleLike)
-    }
-}
-
-/** One 46dp rounded square, for the buttons that sit in a pair beside the title. */
-@Composable
-private fun SquareAction(
-    onClick: () -> Unit,
-    contentDescription: String,
-    enabled: Boolean = true,
-    content: @Composable () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.size(46.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = if (enabled) {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-        },
-        enabled = enabled,
-    ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
-    }
-}
-
-/** The favourite button beside the title: a rounded square, and a bounce when it takes. */
 @Composable
 private fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
     val bounce = remember { Animatable(1f) }
+    val press = remember { MutableInteractionSource() }
     var settled by remember { mutableStateOf(false) }
     LaunchedEffect(liked) {
         if (!settled) {
@@ -1328,8 +1330,18 @@ private fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
             settled = true
             return@LaunchedEffect
         }
-        bounce.snapTo(1.3f)
-        bounce.animateTo(1f, spring(dampingRatio = 0.32f, stiffness = 600f))
+        bounce.snapTo(1.45f)
+        bounce.animateTo(1f, spring(dampingRatio = 0.28f, stiffness = 480f))
+    }
+    LaunchedEffect(press) {
+        press.interactions.collectLatest { interaction ->
+            when (interaction) {
+                is PressInteraction.Press ->
+                    bounce.animateTo(0.86f, spring(dampingRatio = 0.5f, stiffness = 900f))
+                is PressInteraction.Release, is PressInteraction.Cancel ->
+                    bounce.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = 700f))
+            }
+        }
     }
     val container by animateColorAsState(
         targetValue = if (liked) {
@@ -1351,8 +1363,9 @@ private fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
     )
     Surface(
         onClick = onToggle,
-        modifier = Modifier.size(46.dp),
-        shape = RoundedCornerShape(16.dp),
+        interactionSource = press,
+        modifier = Modifier.size(58.dp),
+        shape = RoundedCornerShape(20.dp),
         color = container,
         contentColor = tint,
     ) {
@@ -1361,7 +1374,7 @@ private fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
                 if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                 contentDescription = if (liked) "Unlike" else "Like",
                 modifier = Modifier
-                    .size(24.dp)
+                    .size(26.dp)
                     .graphicsLayer {
                         scaleX = bounce.value
                         scaleY = bounce.value
