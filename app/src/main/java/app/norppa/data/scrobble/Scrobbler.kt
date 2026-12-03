@@ -3,6 +3,7 @@ package app.norppa.data.scrobble
 import android.util.Log
 import app.norppa.data.SettingsStore
 import app.norppa.data.model.Track
+import app.norppa.data.scrobble.parse.Text
 import app.norppa.di.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -252,6 +253,8 @@ class Scrobbler @Inject constructor(
         if (artist.isBlank() || title.isBlank()) return null
         return ScrobbleTrack(
             artist = artist,
+            artistCredits = identity?.artistCredits?.ifEmpty { Text.creditNames(artist) }
+                ?: Text.creditNames(artist),
             title = title,
             album = track.publisher_metadata?.album_title?.takeIf { it.isNotBlank() },
             durationSeconds = durationOf(track).coerceAtLeast(0L) / 1000,

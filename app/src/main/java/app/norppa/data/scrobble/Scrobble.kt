@@ -58,17 +58,35 @@ fun scrobbleThresholdMs(durationMs: Long, percent: Int, capMinutes: Int): Long {
 /** What a scrobble submission needs, lifted out of [app.norppa.data.model.Track] once per play. */
 data class ScrobbleTrack(
     val artist: String,
+    /**
+     * The credit behind [artist], in credit order. [artist] is the joined display string; this list is
+     * what a service that can only take one artist reads its `artist` field from.
+     */
+    val artistCredits: List<String> = emptyList(),
     val title: String,
     val album: String?,
     val durationSeconds: Long,
     val isrc: String?,
     /** The MusicBrainz recording id, when smart scrobbling found one. Sent as `mbid[0]` / `recording_mbid`. */
     val mbid: String? = null,
-    /** The acts on that recording's credit, by MBID. Sent as `additional_info.artist_mbids`. */
+    /**
+     * The acts of the credit, by MBID, in credit order — sent whenever they are known, not only when a
+     * recording verdict landed, so ListenBrainz can map a multi-act listen even without a recording.
+     */
     val artistMbids: List<String> = emptyList(),
     /** Epoch seconds when the track started; last.fm back-dates the scrobble with it. */
     val startedAt: Long,
-)
+) {
+    /**
+     * The first act of the credit, which is what the Audioscrobbler API takes as `artist`: a credit
+     * list is a string no artist page owns, so Last.fm and Libre.fm get the lead act only. The
+     * joined string stays available as [artist] for services that take one string.
+     */
+    val leadArtist: String
+        get() = artistCredits.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: app.norppa.data.scrobble.parse.Text.creditNames(artist).firstOrNull()
+            ?: artist
+}
 
 /**
  * What the next scrobble of a track would say, worked out without sending it: the two names that

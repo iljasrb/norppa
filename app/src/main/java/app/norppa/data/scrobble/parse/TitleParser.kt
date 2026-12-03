@@ -68,6 +68,34 @@ internal class TitleParser(
         val hypotheses = ranked(reading, uploaderName, publisher)
         val best = hypotheses.firstOrNull()
             ?: return raw(input, "no hypothesis")
+        return render(input, reading, hypotheses, best)
+    }
+
+    /**
+     * Every reading of [input], each one rendered through the ownership rules as if it had won, best
+     * first. The weight trainer labels a row with the reading whose *rendered artist* reproduces the
+     * gold credit — the shipped objective — so it needs the whole pipeline per hypothesis, not just
+     * the scores.
+     */
+    internal fun analyseWithResults(input: TitleInput): List<Pair<Hypothesis, ParseResult>> {
+        val uploaderName = input.uploader?.trim().orEmpty()
+        val publisher = input.publisherArtist?.trim()?.takeIf { it.isNotEmpty() }
+        val reading = read(input.title)
+        if (reading.sides.isEmpty() && reading.versions.isEmpty()) return emptyList()
+        val hypotheses = ranked(reading, uploaderName, publisher)
+        if (hypotheses.isEmpty()) return emptyList()
+        return hypotheses.map { it to render(input, reading, hypotheses, it) }
+    }
+
+    /** The whole answer for one reading that was chosen: ownership, rendering, confidence. */
+    private fun render(
+        input: TitleInput,
+        reading: Reading,
+        hypotheses: List<Hypothesis>,
+        best: Hypothesis,
+    ): ParseResult {
+        val uploaderName = input.uploader?.trim().orEmpty()
+        val publisher = input.publisherArtist?.trim()?.takeIf { it.isNotEmpty() }
         val margin = best.score - (hypotheses.getOrNull(1)?.score ?: BEST_WITHOUT_RIVAL)
 
         val reasons = mutableListOf<String>()
@@ -87,10 +115,8 @@ internal class TitleParser(
         val baseTitle = cleanTitleText(stripBareVersion(best.titleRaw, chain))
         if (baseTitle.isEmpty()) return raw(input, "no title left after cleaning")
 
-        val featured = reading.featured
-            .flatMap { VersionReader.splitMakers(it) }
-            .filter { it.isNotBlank() }
-        val artist = withFeatured(baseArtist, featured, reasons)
+        val featured = featuredInActText(best.artistRaw)
+        val artist = withFeatured(baseArtist, featured, best.artistRaw, reasons)
         val title = renderTitle(baseTitle, chain, reading)
 
         // With one side and no dash there is no orientation to guess: the only question left is whether
@@ -102,6 +128,7 @@ internal class TitleParser(
         }
         return ParseResult(
             artist = artist.ifEmpty { null },
+            artistCredits = if (artist.isEmpty()) emptyList() else Text.creditNames(artist),
             title = title,
             chunks = chunksOf(reading, best),
             version = chain.lastOrNull()?.type,
@@ -121,7 +148,6 @@ internal class TitleParser(
     private fun chunksOf(reading: Reading, best: Hypothesis): List<TitleChunk> = reading.pieces.map { piece ->
         val role = when (piece.kind) {
             Piece.Kind.VERSION -> ChunkRole.VERSION
-            Piece.Kind.FEATURED -> ChunkRole.FEATURED
             Piece.Kind.JUNK -> ChunkRole.JUNK
             Piece.Kind.TEXT -> if (piece.side != null && piece.side == best.artistSide) ChunkRole.ACT else ChunkRole.SONG
         }
@@ -134,7 +160,6 @@ internal class TitleParser(
     private data class Reading(
         val sides: List<String>,
         val versions: List<VersionCredit>,
-        val featured: List<String>,
         val junk: List<String>,
         /** Which side index each version bracket followed, so a bracket can be read as title-first. */
         val versionAfterSide: List<Int> = emptyList(),
@@ -150,14 +175,13 @@ internal class TitleParser(
 
     /** One span of the typed title, already classified but not yet assigned to act or song. */
     private data class Piece(val text: String, val kind: Kind, val side: Int?) {
-        enum class Kind { TEXT, VERSION, FEATURED, JUNK }
+        enum class Kind { TEXT, VERSION, JUNK }
     }
 
     private fun read(title: String): Reading {
         val spans = SpanScanner.scan(title)
         val sides = mutableListOf<String>()
         val versions = mutableListOf<VersionCredit>()
-        val featured = mutableListOf<String>()
         val junk = mutableListOf<String>()
         val versionAfterSide = mutableListOf<Int>()
         val separators = mutableListOf<String>()
@@ -203,17 +227,15 @@ internal class TitleParser(
                             versionAfterSide += sides.size
                             pieces += Piece(inner, Piece.Kind.VERSION, sides.size)
                         }
-                        is Group.Featured -> {
-                            featured += group.names
-                            pieces += Piece(group.names.joinToString(" & "), Piece.Kind.FEATURED, sides.size)
-                        }
                         is Group.Junk -> {
                             junk += inner
                             pieces += Piece(inner, Piece.Kind.JUNK, sides.size)
                         }
                         is Group.Credit -> if (inner.isNotBlank()) {
                             // Bracket text that is neither junk nor a version is part of the song:
-                            // "Delilah (pull me out of this)" keeps its brackets.
+                            // "Delilah (pull me out of this)" keeps its brackets, and so does a guest
+                            // a bracket merely names — "Cardigan (feat. Lil Durk)" is the song as
+                            // MusicBrainz files it, not a credit the uploader typed.
                             bare.append(if (bare.isEmpty()) span.raw else " ${span.raw}")
                         }
                         Group.Empty -> junk += inner
@@ -229,12 +251,11 @@ internal class TitleParser(
             }
         }
         flushSide()
-        return Reading(sides, versions, featured, junk, versionAfterSide, separators, pieces)
+        return Reading(sides, versions, junk, versionAfterSide, separators, pieces)
     }
 
     private sealed interface Group {
         data class Version(val credits: List<VersionCredit>) : Group
-        data class Featured(val names: List<String>) : Group
         data class Credit(val text: String) : Group
         data class Junk(val reason: String) : Group
         data object Empty : Group
@@ -250,17 +271,9 @@ internal class TitleParser(
             if (credits.isNotEmpty()) return Group.Version(credits)
         }
         if (VersionLexicon.junkReason(inner) != null) return Group.Junk("promo")
-        if (VersionLexicon.featMarkers.containsMatchIn(" $inner ")) {
-            // The marker needs a space on either side, so the padded string is what gets split.
-            val names = VersionLexicon.featMarkers.split(" $inner ").drop(1)
-                .flatMap { VersionReader.splitMakers(it) }
-                .filter { it.isNotBlank() }
-            if (names.isNotEmpty()) return Group.Featured(names)
-        }
         // A producer credit is metadata about someone who is not an artist of the recording.
         if (VersionLexicon.producerCredit.containsMatchIn(inner)) return Group.Junk("producer")
-        // Bracket text that only decorates the original act's name ("[Official]", "(HQ)") is junk;
-        // a bracket that names something is left as artist evidence.
+        // Every other bracket is text: a guest it names stays where it was typed, in the title.
         return Group.Credit(inner)
     }
 
@@ -332,20 +345,28 @@ internal class TitleParser(
 
     // ---- scoring ----
 
+    /**
+     * Scores one hypothesis. The feature map carries the **raw** indicator values (1, -1, …); the
+     * weights are applied exactly once, here, when the score is summed — so the map the UI and the
+     * trainer read is the evidence itself, and a fitted table can be dotted against it directly.
+     */
     private fun score(
         hypothesis: Hypothesis,
         reading: Reading,
         uploader: String,
         publisher: String?,
     ): Pair<Double, Map<String, Double>> {
+        val table = weights.asMap()
+        fun sum(features: Map<String, Double>): Double =
+            features.entries.sumOf { (name, value) -> (table[name] ?: 0.0) * value }
         val artist = hypothesis.artistRaw.trim()
         if (artist.isEmpty()) {
             // Worth keeping, and sometimes the right answer: "You Oughta Know - 2015 (Remastered)"
             // has a dash inside the song, and the act is in the metadata, not in the title.
             val feature = mutableMapOf<String, Double>()
-            feature["noActPrior"] = weights.noActPrior
-            adjacency(hypothesis, reading)?.let { feature["bracketAdjacency"] = weights.bracketAdjacency * it }
-            return (feature.values.sum()) to feature
+            feature["noActPrior"] = 1.0
+            adjacency(hypothesis, reading)?.let { feature["bracketAdjacency"] = it }
+            return sum(feature) to feature
         }
         val titleText = hypothesis.titleRaw.trim()
         val foldedArtist = Text.fold(artist)
@@ -353,28 +374,28 @@ internal class TitleParser(
         val credits = Text.credits(artist)
         val features = mutableMapOf<String, Double>()
 
-        fun add(name: String, weight: Double, value: Double = 1.0) {
-            if (value != 0.0) features[name] = value * weight
+        fun add(name: String, value: Double = 1.0) {
+            if (value != 0.0) features[name] = value
         }
 
-        if (foldedUploader.isNotEmpty() && foldedArtist == foldedUploader) add("uploaderEqual", weights.uploaderEqual)
+        if (foldedUploader.isNotEmpty() && foldedArtist == foldedUploader) add("uploaderEqual")
         else if (foldedUploader.isNotEmpty() && credits.any { it == foldedUploader }) {
-            add("uploaderCredit", weights.uploaderCredit)
+            add("uploaderCredit")
         }
-        if (!publisher.isNullOrBlank() && sharesCredit(artist, publisher)) add("publisherCredit", weights.publisherCredit)
+        if (!publisher.isNullOrBlank() && sharesCredit(artist, publisher)) add("publisherCredit")
         if (publisher != null && Text.fold(publisher) == foldedUploader) {
-            add("publisherEchoesUploader", weights.publisherEchoesUploader)
+            add("publisherEchoesUploader")
         }
-        if (model.knownArtists.contains(foldedArtist)) add("knownWhole", weights.knownWhole)
-        else if (credits.any { model.knownArtists.contains(it) }) add("knownCredit", weights.knownCredit)
+        if (model.knownArtists.contains(foldedArtist)) add("knownWhole")
+        else if (credits.any { model.knownArtists.contains(it) }) add("knownCredit")
         if (uploader.isNotEmpty() && uploaderWordsIn(artist, uploader)) {
-            add("uploaderWordsInArtist", weights.uploaderWordsInArtist)
+            add("uploaderWordsInArtist")
         }
-        if (isCreditList(artist)) add("creditListShape", weights.creditListShape)
-        if (artist.any { it.isDigit() }) add("hasDigits", weights.hasDigits)
+        if (isCreditList(artist)) add("creditListShape")
+        if (artist.any { it.isDigit() }) add("hasDigits")
         val words = Text.words(artist).size
-        if (words in 1..3) add("wordCount3", weights.wordCount3)
-        if (words >= 6) add("wordCountLong", weights.wordCountLong)
+        if (words in 1..3) add("wordCount3")
+        if (words >= 6) add("wordCountLong")
         val artistKnown = model.knownArtists.contains(foldedArtist) ||
             credits.any { model.knownArtists.contains(it) } ||
             sharesCredit(artist, publisher.orEmpty()) ||
@@ -383,23 +404,23 @@ internal class TitleParser(
         // is then the other way round. Credits count as well as the whole string, because the model knows
         // "Dr Donk" and "Invaderz" but not the credit list they are written in.
         if (!artistKnown && titleText.isNotEmpty() && namesAnAct(titleText)) {
-            add("titleIsKnownArtist", weights.titleIsKnownArtist)
+            add("titleIsKnownArtist")
         }
         if (channels.containsMatchIn(artist) && !model.knownArtists.contains(foldedArtist)) {
-            add("isChannel", weights.isChannel)
+            add("isChannel")
         }
         // A bracket sits next to the song it belongs to. That is the one structural signal an upload
         // gives for free, and it decides the dash direction when nothing else does.
-        adjacency(hypothesis, reading)?.let { add("bracketAdjacency", weights.bracketAdjacency, it) }
+        adjacency(hypothesis, reading)?.let { add("bracketAdjacency", it) }
         bracketNamesUploader(hypothesis, reading, uploader, publisher)
-            ?.let { add("bracketNamesUploader", weights.bracketNamesUploader, it) }
+            ?.let { add("bracketNamesUploader", it) }
         // A song is never just a number, so a title side that is one means the dash is inside the song.
-        if (VersionLexicon.bareNumber.matches(titleText)) add("titleIsBareNumber", weights.titleIsBareNumber)
-        if (Text.isAllCaps(artist)) add("allCaps", weights.allCaps)
-        if (hypothesis.source != IdentitySource.DASH_FLIP) add("firstSidePrior", weights.firstSidePrior)
-        if (Text.capsRatio(artist) < 0.6 && artist == artist.trim()) add("nameCasing", weights.nameCasing)
+        if (VersionLexicon.bareNumber.matches(titleText)) add("titleIsBareNumber")
+        if (Text.isAllCaps(artist)) add("allCaps")
+        if (hypothesis.source != IdentitySource.DASH_FLIP) add("firstSidePrior")
+        if (Text.capsRatio(artist) < 0.6 && artist == artist.trim()) add("nameCasing")
 
-        return features.values.sum() to features
+        return sum(features) to features
     }
 
     /**
@@ -623,16 +644,54 @@ internal class TitleParser(
         return Text.collapse(joined)
     }
 
-    private fun withFeatured(artist: String?, featured: List<String>, reasons: MutableList<String>): String {
+    /**
+     * The guests a feat. marker in the act side's own text names: "Noisia ft. Foreign Beggars - Song"
+     * credits both acts, rendered "Noisia feat. Foreign Beggars". Only the plain text counts — the
+     * brackets are stripped first — because a bracket merely names a guest ("Cardigan (feat. Lil
+     * Durk)") and the song keeps it, the way MusicBrainz files such a recording. "featuring" is not a
+     * marker here: "The Tamperer featuring Maya" is one act's name as the catalogue files it.
+     */
+    private fun featuredInActText(actSide: String): List<String> {
+        // The scanner already knows where the brackets are, so the plain text is what is left of them.
+        val plain = SpanScanner.scan(actSide).filter { !it.isGroup }.joinToString(" ") { it.raw }
+        val padded = " ${Text.collapse(plain)} "
+        if (!FEAT_IN_TEXT.containsMatchIn(padded)) return emptyList()
+        return FEAT_IN_TEXT.split(padded).drop(1)
+            .flatMap { VersionLexicon.joiners.split(it) }
+            .map { it.trim(' ', ',', ';', '-', '–', '—') }
+            .filter { it.isNotEmpty() && it.any(Char::isLetter) }
+            .distinct()
+    }
+
+    /**
+     * Renders the artist field from the credit: the acts in credit order joined " & ", with the guests
+     * the title itself typed "feat." for appended as "feat. X". The guests only ride along when the
+     * artist that won is the act side they were typed in (or names one of its credits) — a bootleg
+     * belongs to its maker, and the original act's guests do not move to the maker's page.
+     */
+    private fun withFeatured(
+        artist: String?,
+        featured: List<String>,
+        actSide: String,
+        reasons: MutableList<String>,
+    ): String {
         val base = artist.orEmpty()
-        val names = featured.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val names = featured.filter { it.isNotBlank() }.distinct()
         if (names.isEmpty()) return base
-        val already = names.filter { name -> sharesCredit(base, name) }
-        val missing = names - already.toSet()
-        if (missing.isEmpty()) return base
-        reasons += "featured ${missing.joinToString(" & ")} moved into the artist field"
-        val credit = missing.joinToString(" & ")
-        return if (base.isEmpty()) "feat. $credit" else "$base feat. $credit"
+        if (base.isNotBlank() && !sharesCredit(base, actSide)) return base
+        val baseCredits = Text.creditNames(base)
+        val missing = names.filter { name -> baseCredits.none { sharesCredit(it, name) } }
+        if (missing.isNotEmpty()) {
+            reasons += "featured ${missing.joinToString(" & ")} moved into the artist field"
+        }
+        val head = baseCredits.filterNot { credit -> names.any { name -> sharesCredit(credit, name) } }
+        val guests = names.ifEmpty { missing }
+        val joined = guests.joinToString(" & ")
+        return when {
+            head.isEmpty() && base.isBlank() -> "feat. $joined"
+            head.isEmpty() -> base.ifBlank { "feat. $joined" }
+            else -> "${head.joinToString(" & ")} feat. $joined"
+        }
     }
 
     private fun raw(input: TitleInput, reason: String): ParseResult = ParseResult(
@@ -777,6 +836,13 @@ internal class TitleParser(
 
         /** How an upload introduces the acts it presents: "By Invaderz", "Presented by Dr Donk". */
         private val PRESENTER = Regex("^(?:by|from|presented\\s+by)\\s+", RegexOption.IGNORE_CASE)
+
+        /**
+         * A feat. marker typed in the title's own text, as opposed to inside a bracket: "Noisia ft.
+         * Foreign Beggars". The marker needs a space on either side, so the padded string is what gets
+         * split. "featuring" is deliberately not here: it is how one act's name is spelled.
+         */
+        private val FEAT_IN_TEXT = Regex("\\s(?:feat\\.?|ft\\.)\\s", RegexOption.IGNORE_CASE)
 
         /** A title with no dash is read, not guessed: one side, one reading. */
         const val CONFIDENT_NO_DASH = 0.95

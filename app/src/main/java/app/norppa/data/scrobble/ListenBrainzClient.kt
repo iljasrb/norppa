@@ -93,6 +93,8 @@ class ListenBrainzClient @Inject constructor(
     }.toString()
 
     private fun metadata(track: ScrobbleTrack): JsonObject = buildJsonObject {
+        // One joined string: ListenBrainz renders artist_name verbatim unless its own mapper matched
+        // the listen, which is what artist_mbids below are for.
         put("artist_name", track.artist)
         put("track_name", track.title)
         track.album?.let { put("release_name", it) }
@@ -103,7 +105,10 @@ class ListenBrainzClient @Inject constructor(
                 track.isrc?.let { put("isrc", it) }
                 track.mbid?.takeIf { it.isNotBlank() }?.let { put("recording_mbid", it) }
                 // The credit's acts, so the listen maps to the recording's own artist credit instead
-                // of one unparsed string.
+                // of one unparsed string. Sent whenever the acts' ids are known — a recording verdict
+                // is one way to learn them, per-act lookups are another — not only after a verdict.
+                // (`artist_names` is deliberately not sent: the server validates no such field and
+                // reads nothing of it, so it would be payload nobody reads.)
                 if (track.artistMbids.isNotEmpty()) {
                     putJsonArray("artist_mbids") { track.artistMbids.forEach { add(JsonPrimitive(it)) } }
                 }

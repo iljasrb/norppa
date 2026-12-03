@@ -78,7 +78,9 @@ class AudioscrobblerClient @Inject constructor(
     ): Result<Unit> {
         val params = buildMap {
             put("sk", sessionKey)
-            put("artist", track.artist)
+            // The Audioscrobbler API has one artist field and no notion of a credit, so the first act
+            // of the credit is what goes out: "A & B" is a string no artist page owns.
+            put("artist", track.leadArtist)
             put("track", track.title)
             put("duration", track.durationSeconds.toString())
             track.album?.let { put("album", it) }
@@ -98,7 +100,9 @@ class AudioscrobblerClient @Inject constructor(
     ): Result<Unit> {
         val params = buildMap {
             put("sk", sessionKey)
-            put("artist[0]", track.artist)
+            // One artist field, no credit: the first act of the credit is what the API can file the
+            // play under.
+            put("artist[0]", track.leadArtist)
             put("track[0]", track.title)
             put("timestamp[0]", track.startedAt.toString())
             put("duration[0]", track.durationSeconds.toString())

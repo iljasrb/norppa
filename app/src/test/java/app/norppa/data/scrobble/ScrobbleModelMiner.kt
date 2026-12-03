@@ -1,6 +1,7 @@
 package app.norppa.data.scrobble
 
 import app.norppa.data.model.Track
+import app.norppa.data.scrobble.parse.ScrobbleWeights
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -71,12 +72,19 @@ class ScrobbleModelMiner {
                 word to count
             }?.toMap()
         } ?: emptyMap()
-        // Optional: the fitted orientation weights, one name<TAB>value per line.
+        // Optional: the fitted orientation weights, one name<TAB>value per line. Only the names the
+        // parser actually scores are taken, so a stale or foreign table cannot drift the model.
         val fitted = System.getenv("SCROBBLE_FITTED_WEIGHTS")?.let { path ->
+            val known = ScrobbleWeights.DEFAULT.asMap().keys
             File(path).takeIf { it.isFile }?.readLines()?.mapNotNull { line ->
                 val parts = line.split('\t')
                 val value = parts.getOrNull(1)?.toDoubleOrNull() ?: return@mapNotNull null
-                parts[0].trim() to value
+                val name = parts[0].trim()
+                if (name !in known) {
+                    println("weight $name is not a scored feature, dropped")
+                    return@mapNotNull null
+                }
+                name to value
             }?.toMap().orEmpty()
         }.orEmpty()
 

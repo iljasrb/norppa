@@ -1,3 +1,69 @@
+# Smart scrobbling, v4
+
+What changed in this pass, what it measured, and what is deliberately left undone. The numbers live
+next to this file: `eval-v4-final.txt` is the parser on the full held-out split of `mb_version.jsonl`
+(138 605 rows, no cap), `eval-v4-fitted.txt` is the same run with the refitted table,
+`weights-v4-fit.txt` is the fit on the shipped objective, and `eval-v1…v3` are the passes it is
+compared against.
+
+## Where it stands
+
+| measurement | v3 (main), 25 003 held-out rows | v4 hand-set, same 25 003 rows | v4 fitted, same rows | v3 (main), full 138 605 rows | v4 hand-set, full split | v4 fitted, full split |
+|---|---|---|---|---|---|---|
+| artist field exact | 98.9 % | 99.1 % | **99.3 %** | 98.0 % | 98.0 % | **98.4 %** |
+| artist credit as a set | — | 99.1 % | 99.3 % | — | 98.3 % | **98.7 %** |
+| title exact | 99.1 % | 99.2 % | **99.4 %** | 98.7 % | 98.8 % | **99.1 %** |
+| both exact | 98.4 % | 98.5 % | **98.8 %** | 97.2 % | 97.3 % | **97.6 %** |
+
+The v3 numbers were quoted on the first 250 000 rows of the label file (25 003 test rows); the full
+test split is 138 605 rows, and the harness now streams the whole file instead of stopping silently
+at 250 000 (`SCROBBLE_LABEL_LIMIT` caps it explicitly). On the full split, v3 itself measures
+98.0 % artist — the earlier 98.9 % was an easier subset.
+
+## What changed
+
+- **The credit is a list.** `ParseResult`, `ScrobbleIdentity` and `ScrobbleTrack` carry
+  `artistCredits: List<String>` in credit order; `artist` is the rendered display string derived
+  from it. The payload layer chooses per service: Last.fm / Libre.fm send the **first act only** as
+  `artist[0]` (a credit list is a string no artist page owns), ListenBrainz keeps `artist_name` as
+  the joined string and sends `artist_mbids` for **every** credit whose acts have ids — collected
+  per act by the dialogue's spelling step, not only after a full recording verdict. `artist_names`
+  is not sent: the server validates no such field and reads nothing of it.
+- **Featured acts move only when the title itself typed it.** A `feat.` marker in the plain text of
+  the act credit ("Noisia ft. Foreign Beggars - Song") moves the guest into the artist field as
+  "Noisia feat. Foreign Beggars". A bracket that merely names a guest — "Cardigan (feat. Lil Durk)"
+  — stays in the title, the way MusicBrainz files such a recording (1 704 label rows, all with the
+  feat. parenthetical in the gold title). `DATASET_FORMAT.md` was contradicting this; it now says so.
+- **The double-weighting is fixed.** `Hypothesis.features` now carries raw indicator values and the
+  weights are applied once, at the sum, so a fitted table is shippable coefficients rather than
+  ratios against the hand-set table. The info sheet multiplies back for display.
+- **The fit is aimed at what ships.** `ScrobbleEvalTest` labels a row with the reading whose
+  *rendered artist credit* (as a set) equals the gold credit, streaming the full 1.4 M-row file in
+  one pass. Fitted on 944 290 rows (1 179 970 labelled), held out 20 000: rank-1 99.71 % hand-set →
+  **99.96 %** fitted, and end to end on the full held-out split the fitted table gains +0.4 pp artist
+  and +0.3 pp title over the hand-set table. The table is written to `labels/weights.tsv` with all
+  20 keys; the bundled asset still ships `weights: {}` (re-mine with `SCROBBLE_FITTED_WEIGHTS` to
+  put it in the APK). See `weights-v4-fit.txt`.
+- **Harnesses read the fitted table.** `RealTitlesEvalTest` and `BundledModelTest` no longer ignore
+  a table from the artifact or `SCROBBLE_WEIGHTS_IN`, and the model miner drops weight keys the
+  parser does not score.
+
+## What the services receive
+
+`ScrobblePayloadTest` pins every field: Last.fm / Libre.fm get `artist[0]` = first act of the
+credit (plus the usual signed fields), ListenBrainz gets the joined `artist_name` and
+`additional_info.artist_mbids` whenever the credit's acts have ids — with or without a
+`recording_mbid`.
+
+## Still open
+
+- Orientation is nearly saturated (99.7 % rank-1 even hand-set). The remaining artist-field errors
+  on the full split are not orientation errors: "took the account" 1 197, "lost a credit" 582,
+  "refused the account" 485, "picked the wrong side" 340. They live in ownership and rendering.
+- **The labeller.** Unchanged and still deferred; `tools/scrobble-labeller/TRAINING.md` has its bar.
+
+---
+
 # Smart scrobbling, v3
 
 What changed in this pass, what it measured, and what is deliberately left undone. The numbers live

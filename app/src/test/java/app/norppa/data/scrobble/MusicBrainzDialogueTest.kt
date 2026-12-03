@@ -21,7 +21,7 @@ class MusicBrainzDialogueTest {
     private class Scripted(
         private val answer: (String) -> List<MbTrack> = { emptyList() },
         private val isrc: MbTrack? = null,
-        private val spelling: (String) -> String? = { null },
+        private val spelling: (String) -> MbArtistName? = { null },
     ) : MbCatalogue {
         val queries = mutableListOf<String>()
         var advanceMs = 0L
@@ -36,7 +36,7 @@ class MusicBrainzDialogueTest {
             return answer(query)
         }
 
-        override suspend fun artistNamed(name: String): String? {
+        override suspend fun artistNamed(name: String): MbArtistName? {
             queries += "artist:$name"
             return spelling(name)
         }
@@ -235,7 +235,7 @@ class MusicBrainzDialogueTest {
 
     @Test
     fun `the canonical spelling of an act is adopted when the song is already right`() {
-        val catalogue = Scripted(spelling = { "Dr. Donk" })
+        val catalogue = Scripted(spelling = { MbArtistName("Dr. Donk") })
         val verdict = resolve(dialogue(catalogue), artist = "Dr Donk", title = "NUMBA 1", baseTitle = "NUMBA 1")
         assertEquals("Dr. Donk", verdict?.artist)
         assertEquals("NUMBA 1", verdict?.title)
@@ -249,8 +249,8 @@ class MusicBrainzDialogueTest {
         val catalogue = Scripted(
             spelling = { name ->
                 when (name) {
-                    "KASAI HARCORES" -> "葛西ハーコーズ"
-                    "Electonikz" -> "Electronikz"
+                    "KASAI HARCORES" -> MbArtistName("葛西ハーコーズ")
+                    "Electonikz" -> MbArtistName("Electronikz")
                     else -> null
                 }
             },
@@ -273,7 +273,7 @@ class MusicBrainzDialogueTest {
     @Test
     fun `an act the catalogue does not know keeps what the uploader typed`() {
         val catalogue = Scripted(
-            spelling = { name -> if (name == "Electonikz") "Electronikz" else null },
+            spelling = { name -> if (name == "Electonikz") MbArtistName("Electronikz") else null },
         )
         val verdict = resolve(
             dialogue(catalogue, deadlineMs = 10_000L),
@@ -290,7 +290,7 @@ class MusicBrainzDialogueTest {
         // Four acts and five requests: the four recording questions come first, and the credit is
         // respelled with what is left of them — never with a request the conversation does not have.
         val catalogue = Scripted(
-            spelling = { name -> if (name.contains(" X ")) null else "Spelled $name" },
+            spelling = { name -> if (name.contains(" X ")) null else MbArtistName("Spelled $name") },
         )
         val verdict = resolve(
             dialogue(catalogue, requests = 5, deadlineMs = 10_000L),
@@ -308,7 +308,7 @@ class MusicBrainzDialogueTest {
     fun `an act a credit repeats is only asked about once`() {
         // The same act can appear twice in one credit, and the spelling of it is one fact: the second
         // mention costs no request, which is a request the conversation keeps.
-        val catalogue = Scripted(spelling = { name -> if (name == "Electonikz") "Electronikz" else null })
+        val catalogue = Scripted(spelling = { name -> if (name == "Electonikz") MbArtistName("Electronikz") else null })
         val verdict = resolve(
             dialogue(catalogue, deadlineMs = 10_000L),
             artist = "Electonikz X Lone Wolf X Electonikz",
@@ -317,5 +317,36 @@ class MusicBrainzDialogueTest {
         )
         assertEquals("Electronikz X Lone Wolf X Electronikz", verdict?.artist)
         assertEquals(1, catalogue.queries.count { it == "artist:Electonikz" })
+    }
+
+    @Test
+    fun `a multi-act credit gets its artist mbids even when no recording was settled`() {
+        // The credit's acts are asked about one by one after the recording questions came back empty:
+        // their MBIDs are what lets a service split the credit, and they do not need a recording
+        // verdict to exist.
+        val catalogue = Scripted(
+            spelling = { name ->
+                when (name) {
+                    "Dr Donk" -> MbArtistName("Dr Donk", "13e018c6-ec4d-44a2-95fe-911e123f9484")
+                    "Invaderz" -> MbArtistName("Invaderz", "9cbf5209-7a15-4bfa-b5b7-cd1abb02bcec")
+                    else -> null
+                }
+            },
+        )
+        val verdict = resolve(
+            dialogue(catalogue, deadlineMs = 10_000L),
+            artist = "Dr Donk & Invaderz",
+            title = "NUMBA 1",
+            baseTitle = "NUMBA 1",
+        )
+        assertEquals("Dr Donk & Invaderz", verdict?.artist)
+        assertNull("no recording was settled", verdict?.mbid)
+        assertEquals(
+            listOf(
+                "13e018c6-ec4d-44a2-95fe-911e123f9484",
+                "9cbf5209-7a15-4bfa-b5b7-cd1abb02bcec",
+            ),
+            verdict?.artistMbids,
+        )
     }
 }
