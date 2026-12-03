@@ -481,7 +481,7 @@ private fun NowPlayingBarContent(
         Row(
             Modifier
                 .fillMaxSize()
-                .padding(start = 8.dp, end = 6.dp, top = 8.dp, bottom = 9.dp),
+                .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {

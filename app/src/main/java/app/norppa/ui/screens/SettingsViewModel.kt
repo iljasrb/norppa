@@ -30,6 +30,7 @@ class SettingsViewModel @Inject constructor(
     /** Only counted here; the services themselves are set up on the scrobbling page. */
     val scrobbleAccounts: StateFlow<List<ScrobbleAccount>> = accounts.accounts
 
+    val scrobblingEnabled: StateFlow<Boolean> = settings.scrobblingEnabled
     val sendNowPlaying: StateFlow<Boolean> = settings.sendNowPlaying
     val smartScrobble: StateFlow<Boolean> = settings.smartScrobble
     val scrobblePercent: StateFlow<Int> = settings.scrobblePercent
@@ -39,6 +40,7 @@ class SettingsViewModel @Inject constructor(
     fun setContinueAfterQueue(enabled: Boolean) = settings.setContinueAfterQueue(enabled)
     fun setDeviceRecents(enabled: Boolean) = settings.setDeviceRecents(enabled)
 
+    fun setScrobblingEnabled(enabled: Boolean) = settings.setScrobblingEnabled(enabled)
     fun setSendNowPlaying(enabled: Boolean) = settings.setSendNowPlaying(enabled)
     fun setSmartScrobble(enabled: Boolean) = settings.setSmartScrobble(enabled)
     fun setScrobblePercent(percent: Int) = settings.setScrobblePercent(percent)

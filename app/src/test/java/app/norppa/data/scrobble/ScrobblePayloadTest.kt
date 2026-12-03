@@ -74,9 +74,12 @@ class ScrobblePayloadTest {
         startedAt = 1_700_000_000,
     )
 
-    /** The signature Last.fm documents: md5 of the parameters in key order, then the secret. */
+    /**
+     * The signature Last.fm documents: md5 of the parameters in key order, then the secret — with
+     * `format` and `callback` left out, as the authspec requires.
+     */
     private fun expectedSignature(fields: Map<String, String>, secret: String): String {
-        val raw = fields.filterKeys { it != "api_sig" }.toSortedMap()
+        val raw = fields.filterKeys { it != "api_sig" && it != "format" && it != "callback" }.toSortedMap()
             .entries.joinToString(separator = "") { (name, value) -> name + value } + secret
         return MessageDigest.getInstance("MD5")
             .digest(raw.toByteArray(Charsets.UTF_8))

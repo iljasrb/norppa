@@ -89,7 +89,9 @@ class PlayerViewModel @Inject constructor(
     val likedIds: StateFlow<Set<Long>> = library.likedIds
 
     /** Shown as the animated mark under the player's seek bar while the normaliser is on. */
-    val smartScrobbleOn: StateFlow<Boolean> = settings.smartScrobble
+    val smartScrobbleOn: StateFlow<Boolean> = combine(settings.smartScrobble, settings.scrobblingEnabled) { smart, on ->
+        smart && on
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), settings.smartScrobble.value && settings.scrobblingEnabled.value)
 
     /** Per-track download state, so the player's download button can show live progress. */
     val downloadStatuses: StateFlow<Map<Long, DownloadStatus>> = downloads.statuses().stateIn(
@@ -110,12 +112,13 @@ class PlayerViewModel @Inject constructor(
         playback.state.map { it.current }.distinctUntilChanged(),
         accounts.accounts.map { list -> list.any { it.enabled && it.connected } },
         settings.smartScrobble,
+        settings.scrobblingEnabled,
         // Every catalogue answer, and every correction, redraws the sheet: a verdict that arrives
         // while it is open replaces the reading it was showing.
         scrobbler.answered,
         // Smart scrobbling on is reason enough to show what it reads: the reasoning is worth seeing
         // before any account is connected, and the sheet says plainly that nothing is being sent.
-    ) { track, listening, smart, _ -> track.takeIf { listening || smart } }
+    ) { track, listening, smart, on, _ -> track.takeIf { on && (listening || smart) } }
         .mapLatest { track -> track?.let { scrobbler.preview(it) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -128,7 +131,8 @@ class PlayerViewModel @Inject constructor(
         playback.state.map { it.current },
         accounts.accounts.map { list -> list.any { it.enabled && it.connected } },
         settings.smartScrobble,
-    ) { track, listening, smart -> track != null && (listening || smart) }
+        settings.scrobblingEnabled,
+    ) { track, listening, smart, on -> on && track != null && (listening || smart) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** The listener says the artist or title is wrong; typed in the sheet, remembered for good. */

@@ -29,6 +29,7 @@ import app.norppa.ui.theme.Dimens
  */
 @Composable
 fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) {
+    val enabled by viewModel.scrobblingEnabled.collectAsStateWithLifecycle()
     val accounts by viewModel.scrobbleAccounts.collectAsStateWithLifecycle()
     val sendNowPlaying by viewModel.sendNowPlaying.collectAsStateWithLifecycle()
     val smartScrobble by viewModel.smartScrobble.collectAsStateWithLifecycle()
@@ -42,16 +43,27 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
         modifier = Modifier.padding(start = Dimens.screenPadding, top = 24.dp, bottom = 4.dp),
     )
 
+    // The master switch: off gates the whole feature, smart scrobbling included, and greys out
+    // everything below it.
+    SettingSwitch(
+        title = "Scrobbling",
+        description = "Send plays to your services; off also turns off smart scrobbling",
+        checked = enabled,
+        onCheckedChange = viewModel::setScrobblingEnabled,
+    )
+
+    val dim = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenScrobbling)
+            .clickable(enabled = enabled, onClick = onOpenScrobbling)
             .padding(horizontal = Dimens.screenPadding, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             "Connect a scrobbling service",
             style = MaterialTheme.typography.bodyLarge,
+            color = dim,
             modifier = Modifier.weight(1f),
         )
         Text(
@@ -70,6 +82,7 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
         title = "Send now playing",
         checked = sendNowPlaying,
         onCheckedChange = viewModel::setSendNowPlaying,
+        enabled = enabled,
     )
 
     StepperRow(
@@ -80,6 +93,7 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
         onIncrease = { viewModel.setScrobblePercent(percent + 5) },
         decreaseEnabled = percent > 5,
         increaseEnabled = percent < 100,
+        enabled = enabled,
     )
     StepperRow(
         title = "At most",
@@ -89,6 +103,7 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
         onIncrease = { viewModel.setScrobbleCapMinutes(cap + 1) },
         decreaseEnabled = cap > 1,
         increaseEnabled = cap < 15,
+        enabled = enabled,
     )
 
     SettingSwitch(
@@ -96,6 +111,7 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
         description = "Experimental · cleans up titles and artists, asks MusicBrainz",
         checked = smartScrobble,
         onCheckedChange = viewModel::setSmartScrobble,
+        enabled = enabled,
     )
 }
 
@@ -108,7 +124,10 @@ private fun StepperRow(
     onIncrease: () -> Unit,
     decreaseEnabled: Boolean,
     increaseEnabled: Boolean,
+    enabled: Boolean = true,
 ) {
+    val titleColor = if (enabled) MaterialTheme.colorScheme.onSurface
+    else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier
             .fillMaxWidth()
@@ -116,7 +135,7 @@ private fun StepperRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = titleColor)
             description?.let { hint ->
                 Text(
                     hint,
@@ -128,7 +147,7 @@ private fun StepperRow(
         }
         TextButton(
             onClick = onDecrease,
-            enabled = decreaseEnabled,
+            enabled = enabled && decreaseEnabled,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
         ) {
             Text("−", style = MaterialTheme.typography.titleMedium)
@@ -136,12 +155,13 @@ private fun StepperRow(
         Text(
             value,
             style = MaterialTheme.typography.bodyLarge,
+            color = titleColor,
             textAlign = TextAlign.Center,
             modifier = Modifier.width(42.dp),
         )
         TextButton(
             onClick = onIncrease,
-            enabled = increaseEnabled,
+            enabled = enabled && increaseEnabled,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
         ) {
             Text("+", style = MaterialTheme.typography.titleMedium)
