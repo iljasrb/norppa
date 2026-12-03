@@ -8,8 +8,10 @@ import app.norppa.data.model.SelectionCollection
 import app.norppa.data.model.StreamUrlResponse
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import retrofit2.Response
+import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.PUT
@@ -197,4 +199,19 @@ interface SoundCloudApi {
     @DELETE("me/followings/{id}")
     suspend fun unfollow(@Path("id") userId: Long): Response<Unit>
 
+    /**
+     * Reports one play to the server's listening history (`me/play-history`), the endpoint the web
+     * player POSTs after a track has actually been heard. OAuth required; anonymous gets 401.
+     * Verified against the web bundle 2026-12-03, see `.vibe/plays-api.md`.
+     */
+    @POST("me/play-history")
+    suspend fun reportPlay(@Body body: PlayHistoryEntry): Response<Unit>
+
 }
+
+/** Body of `POST me/play-history`: the track's urn, and the playlist/user urn when played from one. */
+@Serializable
+data class PlayHistoryEntry(
+    val track_urn: String,
+    val context_urn: String? = null,
+)

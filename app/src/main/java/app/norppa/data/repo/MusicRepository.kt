@@ -4,10 +4,12 @@ import app.norppa.data.local.HistoryEntity
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.local.SampleEntity
 import app.norppa.data.local.TrackEntity
+import app.norppa.data.SettingsStore
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Selection
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
+import app.norppa.data.remote.PlayHistoryEntry
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.scrobble.ScrobbleRules
@@ -60,6 +62,7 @@ class MusicRepository @Inject constructor(
     private val json: Json,
     private val db: NorppaDb,
     private val session: SessionStore,
+    private val settings: SettingsStore,
     private val normalizer: TrackNormalizer,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
@@ -494,6 +497,13 @@ class MusicRepository @Inject constructor(
         db.markPlayed(track.id, at)
         db.insertPlay(HistoryEntity(trackId = track.id, playedAt = at))
         db.pruneHistory(HISTORY_KEEP)
+        // Server-history mode ("Local history" off): tell SoundCloud about the play so the
+        // server-side Recently Played grows. Guests have no token and the endpoint 401s for them.
+        if (!settings.deviceRecents.value && session.accessToken != null) {
+            runCatching {
+                api.reportPlay(PlayHistoryEntry(track_urn = "soundcloud:tracks:${track.id}"))
+            }
+        }
     }
 
     fun decodeCached(entity: TrackEntity): Track? =
