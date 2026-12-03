@@ -418,7 +418,7 @@ fun PlayerScreen(
             onNext = playback::next,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 4.dp),
         )
 
         ActionRows(
@@ -632,21 +632,23 @@ private fun SeekBlock(
     // The seek bar spans the full width, so its ends sit inside the system's edge-swipe (back) zone:
     // without this, starting a drag near either edge runs the predictive-back animation and pulls the
     // panel down instead of scrubbing.
+    //
+    // The row carries equal padding above and below, so the bar sits in the middle of the space
+    // between the title and the transport instead of hugging the transport.
     Column(
         Modifier
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
             .systemGestureExclusion(),
     ) {
-        // The seek bar the app always had: the platform slider, thin track, round thumb, the two
-        // clocks underneath. It is deliberately not redrawn — a seek bar is a thing you aim at, and
-        // the plain one is the one that is easiest to hit.
         Slider(
             value = fraction,
             onValueChange = onValueChange,
             onValueChangeFinished = onValueChangeFinished,
         )
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
