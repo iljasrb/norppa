@@ -148,7 +148,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -741,7 +740,7 @@ private fun SeekBlock(
 
 /**
  * The smart-scrobbling mark between the two clocks under the seek bar, shown while the normaliser
- * is on: the triangle from the app's logo, each side pulsing in turn, with no dots at the ends.
+ * is on: the triangle from the app's logo with its three sides pulsing in turn.
  */
 @Composable
 private fun SmartScrobbleBadge() {
@@ -758,26 +757,24 @@ private fun SmartScrobbleBadge() {
     // Triangle geometry of examplelogo.svg (viewBox 1000): centre and three vertices.
     val center = Offset(0.5f, 0.5766f)
     val vertices = listOf(Offset(0.5f, 0.2646f), Offset(0.7719f, 0.7354f), Offset(0.2281f, 0.7354f))
-    val bright = MaterialTheme.colorScheme.primary
-    // Dimmed toward the surface instead of using alpha: opaque strokes that meet at the centre
-    // do not stack into a dark dot the way semi-transparent ones do.
-    val dim = lerp(bright, MaterialTheme.colorScheme.surface, 0.75f)
+    val color = MaterialTheme.colorScheme.primary
     Row(verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.size(18.dp)) {
             val s = size.width
-            val c = Offset(center.x * s, center.y * s)
-            val w = 2.2.dp.toPx()
-            // Each side pulses in turn with the original linear fade (1 - phase): it dims steadily
-            // over its third and is fully out by the time the next one peaks. Opaque colours, so
-            // the strokes meeting at the centre do not stack into a dark dot.
-            val pulses = vertices.mapIndexed { i, _ -> 1f - ((t + i / 3f) % 1f) }
             vertices.forEachIndexed { i, v ->
+                val phase = (t + i / 3f) % 1f
+                val alpha = 0.35f + 0.65f * (1f - phase)
                 drawLine(
-                    color = lerp(dim, bright, pulses[i]),
-                    start = c,
+                    color = color.copy(alpha = alpha),
+                    start = Offset(center.x * s, center.y * s),
                     end = Offset(v.x * s, v.y * s),
-                    strokeWidth = w,
+                    strokeWidth = 2.2.dp.toPx(),
                     cap = StrokeCap.Round,
+                )
+                drawCircle(
+                    color = color.copy(alpha = alpha),
+                    radius = 0.023f * s,
+                    center = Offset(v.x * s, v.y * s),
                 )
             }
         }
