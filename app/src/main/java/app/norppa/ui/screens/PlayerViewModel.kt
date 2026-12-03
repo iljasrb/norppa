@@ -88,6 +88,9 @@ class PlayerViewModel @Inject constructor(
 
     val likedIds: StateFlow<Set<Long>> = library.likedIds
 
+    /** Shown as the animated mark under the player's seek bar while the normaliser is on. */
+    val smartScrobbleOn: StateFlow<Boolean> = settings.smartScrobble
+
     /** Per-track download state, so the player's download button can show live progress. */
     val downloadStatuses: StateFlow<Map<Long, DownloadStatus>> = downloads.statuses().stateIn(
         viewModelScope,

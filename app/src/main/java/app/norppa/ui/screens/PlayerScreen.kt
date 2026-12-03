@@ -13,9 +13,14 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -30,6 +35,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
@@ -86,6 +92,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Share
@@ -119,7 +126,6 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonColors
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -141,6 +147,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -156,6 +163,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -236,6 +244,7 @@ fun PlayerScreen(
     val scrobblePreview by viewModel.scrobblePreview.collectAsStateWithLifecycle()
     val scrobbleSection by viewModel.scrobbleSection.collectAsStateWithLifecycle()
     val askForFolder by viewModel.askForFolder.collectAsStateWithLifecycle()
+    val smartScrobbleOn by viewModel.smartScrobbleOn.collectAsStateWithLifecycle()
 
     if (showDetails && track != null) {
         val detailsState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -365,6 +374,7 @@ fun PlayerScreen(
                 fraction = fraction,
                 positionLabel = formatDuration(shownPositionMs),
                 durationLabel = formatDuration(duration),
+                smartScrobble = smartScrobbleOn,
                 onValueChange = {
                     dragging = true
                     dragValue = it
@@ -510,13 +520,44 @@ private fun NowPlayingPane(
             Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            AnimatedContent(
-                targetState = track,
-                modifier = Modifier.size(side),
-                transitionSpec = { coverChange() },
-                label = "cover",
-            ) { shown ->
-                PlayerCover(shown.artwork_url)
+            // Long-pressing the cover opens the track's own little menu: who made it, and sharing
+            // the link — the two things a cover says but the screen never asked about.
+            var coverMenu by remember { mutableStateOf(false) }
+            val context = LocalContext.current
+            Box(Modifier.size(side)) {
+                AnimatedContent(
+                    targetState = track,
+                    modifier = Modifier.matchParentSize(),
+                    transitionSpec = { coverChange() },
+                    label = "cover",
+                ) { shown ->
+                    PlayerCover(shown.artwork_url)
+                }
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .combinedClickable(onClick = {}, onLongClick = { coverMenu = true }),
+                )
+                DropdownMenu(expanded = coverMenu, onDismissRequest = { coverMenu = false }) {
+                    if (track.user != null) {
+                        DropdownMenuItem(
+                            text = { Text("Go to artist") },
+                            onClick = {
+                                coverMenu = false
+                                onOpenArtist(track.user!!.id)
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Share track") },
+                        onClick = {
+                            coverMenu = false
+                            shareTrack(context, TrackLinks.permalink(track))
+                        },
+                        leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                    )
+                }
             }
             Spacer(Modifier.height(20.dp))
             Row(
@@ -653,6 +694,7 @@ private fun SeekBlock(
     fraction: Float,
     positionLabel: String,
     durationLabel: String,
+    smartScrobble: Boolean,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
 ) {
@@ -674,19 +716,74 @@ private fun SeekBlock(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 positionLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
             )
+            if (smartScrobble) {
+                SmartScrobbleBadge()
+            }
             Text(
                 durationLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f),
             )
         }
+    }
+}
+
+/**
+ * The smart-scrobbling mark between the two clocks under the seek bar, shown while the normaliser
+ * is on: the triangle from the app's logo with its three sides pulsing in turn.
+ */
+@Composable
+private fun SmartScrobbleBadge() {
+    val transition = rememberInfiniteTransition(label = "smartScrobble")
+    val t by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "smartScrobbleT",
+    )
+    // Triangle geometry of examplelogo.svg (viewBox 1000): centre and three vertices.
+    val center = Offset(0.5f, 0.5766f)
+    val vertices = listOf(Offset(0.5f, 0.2646f), Offset(0.7719f, 0.7354f), Offset(0.2281f, 0.7354f))
+    val color = MaterialTheme.colorScheme.primary
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.size(18.dp)) {
+            val s = size.width
+            vertices.forEachIndexed { i, v ->
+                val phase = (t + i / 3f) % 1f
+                val alpha = 0.35f + 0.65f * (1f - phase)
+                drawLine(
+                    color = color.copy(alpha = alpha),
+                    start = Offset(center.x * s, center.y * s),
+                    end = Offset(v.x * s, v.y * s),
+                    strokeWidth = 2.2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(
+                    color = color.copy(alpha = alpha),
+                    radius = 0.023f * s,
+                    center = Offset(v.x * s, v.y * s),
+                )
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            "Smart scrobbling",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
