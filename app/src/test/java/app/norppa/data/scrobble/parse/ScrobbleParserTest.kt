@@ -365,9 +365,118 @@ class ScrobbleParserTest {
         assertIdentity("Kontor Records Promo - Song", uploader = "Kontor Records", artist = "Kontor Records", song = "Song")
     }
 
+    // ---- a name is spelled the way it was typed ----
+
     @Test
-    fun `a credit list on the artist side is an ampersand list`() {
-        val result = parse("DJ Distortion X Mc Raw X Bass D X King Matthew - Hardcore", uploader = "dj distortion")
+    fun `a bracket inside a word stays part of it`() {
+        // "B(if)tek" is one act, and padding the bracket out scrobbles to three names that do not
+        // exist — which is what the whole name being unreadable costs.
+        assertIdentity("B(if)tek - We Think You're Dishy", artist = "B(if)tek", song = "We Think You're Dishy")
+        assertIdentity(
+            "ENV(itre) - OCTODZE (CULPRATE REMIX)",
+            artist = "ENV(itre)",
+            song = "OCTODZE (CULPRATE Remix)",
+        )
+    }
+
+    @Test
+    fun `an unspaced dot is part of the word it sits in`() {
+        // A dot or a bullet separates only when it is spaced; "Ad·ver·sary" is one act and not two.
+        assertIdentity(
+            "Ad·ver·sary - Bone Music (Antigen Shift Remix)",
+            artist = "Ad·ver·sary",
+            song = "Bone Music (Antigen Shift Remix)",
+        )
+        assertIdentity("P·A·L - Cighid (Edit) [FREE DL]", artist = "P·A·L", song = "Cighid (Edit)")
+        // …and a spaced one still separates.
+        assertIdentity("Artist · Song", artist = "Artist", song = "Song")
+    }
+
+    @Test
+    fun `a version abbreviation names nobody`() {
+        // "(ver. Radio Edit)" says which take it is; nobody is called "ver.", and the abbreviation is
+        // left the way the release spells it.
+        assertIdentity("Song (ver. Radio Edit)", artist = null, song = "Song (ver. Radio Edit)")
+        assertIdentity("Song (Inst. Mix)", artist = null, song = "Song (Inst. Mix)")
+    }
+
+    @Test
+    fun `a name that begins with a dash keeps it`() {
+        assertIdentity(
+            "Guano Apes - Open Your Eyes (-Tended Club Mix)",
+            artist = "Guano Apes",
+            song = "Open Your Eyes (-Tended Club Mix)",
+        )
+        assertIdentity(
+            "Bombs (-Press 2 Remix) - Faithless",
+            artist = "Faithless",
+            song = "Bombs (-Press 2 Remix)",
+        )
+    }
+
+    @Test
+    fun `an initial is part of the maker's name`() {
+        assertIdentity("Mac Miller - Clubhouse (Tape B Flip)", artist = "Tape B", song = "Clubhouse (Tape B Flip)")
+        assertIdentity(
+            "CRW Crew & Red Carpet - Feel Alright (Nicky G Mashup)",
+            artist = "Nicky G",
+            song = "Feel Alright (Nicky G Mashup)",
+        )
+    }
+
+    // ---- what the uploader typed is what goes out ----
+
+    @Test
+    fun `the dash typed in front of the version bracket is part of the title`() {
+        assertIdentity("310 - Mindspin - (John Anno Remix)", artist = "310", song = "Mindspin - (John Anno Remix)")
+        assertIdentity("UNDONE - (Remastered)", artist = null, song = "UNDONE - (Remastered)")
+        // …and it is not borrowed from the dash that split the act off the song.
+        assertIdentity("P·A·L - Cighid (Edit)", artist = "P·A·L", song = "Cighid (Edit)")
+        assertIdentity("Artist - Song - (Remix)", artist = "Artist", song = "Song - (Remix)")
+        assertIdentity("Song (Remix)", artist = null, song = "Song (Remix)")
+    }
+
+    @Test
+    fun `a symbol in a name is a letter of it`() {
+        // The dingbats and the arrows are typography, not emoji: acts spell themselves with them.
+        assertIdentity("愛乙女★DOLL - Song", artist = "愛乙女★DOLL", song = "Song")
+        assertIdentity("きら☆ぴか - Song", artist = "きら☆ぴか", song = "Song")
+        assertIdentity("Alexander “Skip” Spence - War in Peace (Instrumental)",
+            artist = "Alexander “Skip” Spence", song = "War in Peace (Instrumental)")
+        assertIdentity("(həd) p.e. - Girlfriend (Demo) [FREE DL]", artist = "(həd) p.e.", song = "Girlfriend (Demo)")
+        // A real emoji is still debris, in the title and in a bracket of its own.
+        assertIdentity("Song 🔥", artist = null, song = "Song")
+        assertIdentity("Song (🔥)", artist = null, song = "Song")
+    }
+
+    @Test
+    fun `a bracket of digits is only junk when it is a track number or a tag`() {
+        assertIdentity("Artist - Song [01]", artist = "Artist", song = "Song")
+        assertIdentity("Artist - Song (320)", artist = "Artist", song = "Song")
+        assertIdentity("Artist - Song [Am]", artist = "Artist", song = "Song")
+        // A year, a part number and an episode are how a release names itself.
+        assertIdentity("Why Have My Loved Ones Gone (1861) (Live)",
+            artist = null, song = "Why Have My Loved Ones Gone (1861) (Live)")
+        assertIdentity("Night Beat (Take 3) (Instrumental)", artist = null, song = "Night Beat (Take 3) (Instrumental)")
+        assertIdentity("7 Instead Of 8 [ASOT 593] (Original Mix)",
+            artist = null, song = "7 Instead Of 8 [ASOT 593] (Original Mix)")
+        // The bracket is part of the song; with no act in the title the reworker is the honest answer.
+        assertIdentity("Mutate(d) (Pinch Rework)", artist = "Pinch", song = "Mutate(d) (Pinch Rework)")
+    }
+
+    @Test
+    fun `the punctuation between two pieces is kept as typed`() {
+        assertIdentity(
+            "All Good Things (2006): All Good Things (Come To An End) (Radio Edit)",
+            artist = null,
+            song = "All Good Things (2006): All Good Things (Come To An End) (Radio Edit)",
+        )
+        assertIdentity("So Solid Crew - “Oh No” That’s the Word (Remix)",
+            artist = "So Solid Crew", song = "“Oh No” That’s the Word (Remix)")
+    }
+
+    @Test
+    fun `a credit list on the artist side is an ampersand list`() {        val result = parse("DJ Distortion X Mc Raw X Bass D X King Matthew - Hardcore", uploader = "dj distortion")
         assertEquals("DJ Distortion & Mc Raw & Bass D & King Matthew", result.artist)
         assertEquals("Hardcore", result.title)
     }

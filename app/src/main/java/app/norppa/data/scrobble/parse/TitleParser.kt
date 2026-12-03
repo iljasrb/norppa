@@ -171,6 +171,12 @@ internal class TitleParser(
         val separators: List<String> = emptyList(),
         /** The title as it was typed, cut into the pieces the reading used, in order. */
         val pieces: List<Piece> = emptyList(),
+        /**
+         * The separator the uploader typed between the song and a version bracket that closes the
+         * title — "Mindspin - (John Anno Remix)". It is part of how the title is written, so it is
+         * rendered back where it was typed instead of being thrown away with the side it followed.
+         */
+        val trailingVersionSeparator: String? = null,
     )
 
     /** One span of the typed title, already classified but not yet assigned to act or song. */
@@ -192,11 +198,29 @@ internal class TitleParser(
         // the middle of a side is a piece of its own, and the text before it has to come first or the
         // cards would be drawn out of order.
         var emitted = 0
+        // The separator in front of the version bracket, kept only while that bracket stays the last
+        // thing in the title: text written after it means the dash belonged to the side, not the version.
+        var versionSeparator: String? = null
+        // Whether the last thing read was a separator with nothing after it: "Song - (Remix)". A
+        // bracket that becomes the song ("mewithoutYou - (B) (Demo)") spends the dash on itself.
+        var afterSeparator = false
 
         fun emitText() {
             val text = bare.substring(emitted).trim()
             if (text.isNotEmpty()) pieces += Piece(text, Piece.Kind.TEXT, sides.size)
             emitted = bare.length
+        }
+
+        /**
+         * Joins a piece back the way it was written. The spans carry the spacing the uploader typed,
+         * so "B(if)tek" stays one word and "「A」~「B」" keeps its gaps.
+         */
+        fun appendText(part: String, spaceBefore: Boolean = true) {
+            if (part.isEmpty()) return
+            when {
+                bare.isEmpty() || !spaceBefore -> bare.append(part)
+                else -> bare.append(' ').append(part)
+            }
         }
 
         fun flushSide() {
@@ -216,6 +240,7 @@ internal class TitleParser(
                 span.kind == SpanKind.DASH || span.kind == SpanKind.PIPE || span.kind == SpanKind.SLASH -> {
                     flushSide()
                     pendingSeparator = span.raw
+                    afterSeparator = true
                 }
 
                 span.isGroup -> {
@@ -226,32 +251,41 @@ internal class TitleParser(
                             versions += group.credits
                             versionAfterSide += sides.size
                             pieces += Piece(inner, Piece.Kind.VERSION, sides.size)
+                            // Only a separator with nothing read after it belongs to the bracket.
+                            versionSeparator = if (afterSeparator) pendingSeparator else null
+                            afterSeparator = false
                         }
                         is Group.Junk -> {
                             junk += inner
                             pieces += Piece(inner, Piece.Kind.JUNK, sides.size)
                         }
                         is Group.Credit -> if (inner.isNotBlank()) {
+                            versionSeparator = null
+                            afterSeparator = false
                             // Bracket text that is neither junk nor a version is part of the song:
                             // "Delilah (pull me out of this)" keeps its brackets, and so does a guest
                             // a bracket merely names — "Cardigan (feat. Lil Durk)" is the song as
                             // MusicBrainz files it, not a credit the uploader typed.
-                            bare.append(if (bare.isEmpty()) span.raw else " ${span.raw}")
+                            appendText(span.raw, spaceBefore = span.spaceBefore)
                         }
                         Group.Empty -> junk += inner
                     }
                 }
 
                 else -> {
-                    val cleaned = cleanTitleText(span.raw).ifEmpty { span.raw.trim() }
+                    // Only what is junk goes: the punctuation a piece was typed with belongs to it,
+                    // and the title's own edges are tidied once, on the whole title.
+                    val cleaned = cleanPieceText(span.raw).ifEmpty { span.raw.trim() }
+                    appendText(cleaned, spaceBefore = span.spaceBefore)
                     if (cleaned.isNotEmpty()) {
-                        if (bare.isEmpty()) bare.append(cleaned) else bare.append(' ').append(cleaned)
+                        versionSeparator = null
+                        afterSeparator = false
                     }
                 }
             }
         }
         flushSide()
-        return Reading(sides, versions, junk, versionAfterSide, separators, pieces)
+        return Reading(sides, versions, junk, versionAfterSide, separators, pieces, versionSeparator)
     }
 
     private sealed interface Group {
@@ -640,7 +674,12 @@ internal class TitleParser(
 
     private fun renderTitle(baseTitle: String, chain: List<VersionCredit>, reading: Reading): String {
         val credits = chain.joinToString(" ") { "(${it.canonical()})" }
-        val joined = if (credits.isEmpty()) baseTitle else "$baseTitle $credits"
+        if (credits.isEmpty()) return Text.collapse(baseTitle)
+        // The song and its version bracket are joined the way they were typed: cleaning the title
+        // took the trailing dash off the song, and putting it back keeps "Mindspin - (John Anno Remix)"
+        // the title the release gives it.
+        val separator = reading.trailingVersionSeparator.orEmpty()
+        val joined = if (separator.isBlank()) "$baseTitle $credits" else "$baseTitle $separator $credits"
         return Text.collapse(joined)
     }
 
@@ -772,6 +811,14 @@ internal class TitleParser(
         val parts = VersionLexicon.joiners.split(artist).map { it.trim() }.filter { it.isNotEmpty() }
         val kept = parts.filterNot { Text.fold(it) in remove || remove.any { name -> sharesCredit(it, name) } }
         return kept.joinToString(" & ")
+    }
+
+    /** What a piece of the title loses on its own: junk and empty brackets, never its punctuation. */
+    private fun cleanPieceText(text: String): String {
+        var out = VersionLexicon.emoji.replace(text, "")
+        out = Text.collapse(out)
+        out = out.replace(Regex("\\s*\\[\\s*\\]|\\(\\s*\\)"), "")
+        return out.trim()
     }
 
     private fun cleanTitleText(text: String): String {

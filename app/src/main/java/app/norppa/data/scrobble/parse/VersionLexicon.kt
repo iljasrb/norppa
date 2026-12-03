@@ -136,6 +136,10 @@ internal object VersionLexicon {
         // trailing take word is never read as part of the maker's name. Only take words go here: a
         // version head ("Bootleg", "Flip") decides ownership, and must never be read as nobody.
         "kick", "kickedit",
+        // Abbreviations of the words above. They are how a bracket says which take it is, never a
+        // person: "(Inst. Mix)", "(Ext. Mix)", "(ver. Radio Edit)" name nobody, and reading one as a
+        // maker put an act called "Inst." on the artist page.
+        "inst", "ext", "orig", "ver", "vers", "edt", "mixdown",
     )
 
     /**
@@ -143,6 +147,10 @@ internal object VersionLexicon {
      * than replacing the whole bracket with one type, keeps the words that make the version distinct:
      * "Maker club Edit" is a Club Edit and not a Club Mix, and "Special Radio Edit" keeps the
      * "Special" that tells it apart from the radio edit.
+     *
+     * The abbreviations ("Inst.", "Ext.", "Orig.", "ver.", "v.i.p.") are deliberately absent: they are
+     * still version words (see [heads]), but expanding one rewrites a title the release spells its own
+     * way — and left the abbreviation's full stop behind as "Instrumental. Mix".
      */
     val canonicalWord: Map<String, String> = buildMap {
         // Named `alias`, not `put`: a local `put(String, String)` would shadow the map's own and call
@@ -157,12 +165,12 @@ internal object VersionLexicon {
         alias("Rework", "rework", "re-work", "reworked")
         alias("Refix", "refix", "re-fix")
         alias("Dub", "dub", "dubmix")
-        alias("VIP", "vip", "v.i.p")
-        alias("Extended", "extended", "ext")
+        alias("VIP", "vip")
+        alias("Extended", "extended")
         alias("Radio", "radio")
         alias("Club", "club")
-        alias("Original", "original", "orig")
-        alias("Instrumental", "instrumental", "inst")
+        alias("Original", "original")
+        alias("Instrumental", "instrumental")
         alias("Acoustic", "acoustic", "unplugged")
         alias("Live", "live")
         alias("Acapella", "acapella", "acappella", "cappella")
@@ -171,7 +179,7 @@ internal object VersionLexicon {
         alias("Remastered", "remaster", "remastered")
         alias("Reprise", "reprise")
         alias("Cover", "cover")
-        alias("Version", "version", "ver")
+        alias("Version", "version")
         alias("Bootleg", "bootleg")
         alias("Mashup", "mashup", "mash-up", "mash up", "mashed up")
         alias("Blend", "blend", "blended")
@@ -251,10 +259,39 @@ internal object VersionLexicon {
         RegexOption.IGNORE_CASE,
     )
 
-    /** Emojis and pictographs read as junk of their own. */
+    /**
+     * Emojis and pictographs read as junk of their own.
+     *
+     * The pictograph planes are unambiguous. The Basic Multilingual Plane is not: the dingbats and the
+     * arrows are how acts write their own names — "愛乙女★DOLL", "きら☆ぴか", "♡", "♪", "✷" — and
+     * `\p{So}`, which is every "symbol, other", ate all of them. Only the few marks that are always
+     * emoji are listed for the BMP; everything else is a letter of somebody's name.
+     */
     val emoji: Regex = Regex(
-        "[\\u2190-\\u21FF\\u2600-\\u27BF\\u2B00-\\u2BFF\\uFE0F\\u202A\\u3030\\u303D\\uFF5F\\u2122\\u00AE\\u00A9" +
-            "\\uE000-\\uF8FF]|\\p{So}",
+        // U+1F000-U+1FAFF, where emoji actually live. Written as code points: Java's regex reads a
+        // valid surrogate pair as one character, so a class of lone surrogates never matches one.
+        "[\\x{1F000}-\\x{1FAFF}]|" +
+            // The BMP marks that are emoji and not typography, plus the invisible ones that carry no
+            // meaning at all: variation selectors, the directional overrides, and the private use area
+            // a missing glyph shows up as.
+            "[\\u2764\\u2705\\u2714\\u2728\\u274C\\u2753\\u2757\\u26A1\\u2B50\\u2B55" +
+            "\\uFE0F\\u202A\\u3030\\u303D\\uFF5F\\uE000-\\uF8FF]",
+    )
+
+    /**
+     * A bracket that is only a track number, a quality tag or a chord: "01", "(320)", "[Am]".
+     *
+     * Two digits at least, and a key only when it is written as one: a single letter is part of a
+     * title ("Mutate(d)", "Sky High McKay(e)"), and one digits-long bracket is how a release numbers
+     * a part ("Laivoja kaksi (3)").
+     *
+     * [bareNumber] is broader on purpose — a side that is a bare number is evidence the dash is
+     * inside the song — but a bracket the gold keeps is a bracket the gold keeps: "(1861)",
+     * "(2006)", "(Take 3)" and "[ASOT 593]" are how releases name themselves, and calling them
+     * numbers deleted them from the title.
+     */
+    val numberTag: Regex = Regex(
+        "^\\s*(?:\\d{2,3}|\\d{2,3}\\s*kbps|[A-G][#b]?m(?:\\s+(?:minor|major))?|[A-G][#b]?\\s+(?:minor|major))\\s*$",
     )
 
     fun typeOf(phrase: String): VersionType? = heads[phrase.lowercase().trim()]
@@ -262,7 +299,7 @@ internal object VersionLexicon {
     /** The junk reason a bracket carries, or null when it may be part of the identity. */
     fun junkReason(segment: String): String? {
         if (emoji.containsMatchIn(segment)) return "emoji"
-        if (bareNumber.matches(segment)) return "number"
+        if (numberTag.matches(segment)) return "number"
         if (sourceCredit.containsMatchIn(segment)) return "source"
         return if (junk.containsMatchIn(segment)) "promo" else null
     }
