@@ -73,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
@@ -162,7 +163,7 @@ val LocalAppActions = staticCompositionLocalOf<AppActions> { error("no AppAction
  * sheet takes when it is docked rather than floating. It is drawn by the sheet, not beside it, so the
  * radius, the colour and the elevation are the same object before and after the panel opens.
  */
-private val BarCorner = 22.dp
+private val BarCorner = Dimens.nowPlayingCorner
 private val BarElevation = 8.dp
 
 private data class Tab(val route: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
@@ -261,9 +262,14 @@ fun AppRoot(
         deepLinks.consumeMessage()
     }
 
-    // What every list must leave clear: the tabs, and the bar on top of them.
+    // What every list must leave clear: the tabs, and the bar above them. The tabs' real height is
+    // measured, not assumed — a NavigationBar also takes the system gesture inset, and if the bar
+    // is placed from the assumed 80dp it ends up overlapping the top of the real one.
+    val density = LocalDensity.current
+    var tabsHeight by remember { mutableStateOf(Dimens.navBarHeight) }
+    // The bar's own footprint. It sits directly on the measured tab bar — no gap, no overlap.
     val barSpace = if (showingPlayer) Dimens.nowPlayingBarHeight else 0.dp
-    val tabsSpace = if (showTabs) Dimens.navBarHeight else 0.dp
+    val tabsSpace = if (showTabs) tabsHeight else 0.dp
     val bottomInset: Dp = tabsSpace + barSpace
 
     CompositionLocalProvider(LocalAppActions provides actions, LocalBottomInset provides bottomInset) {
@@ -275,7 +281,7 @@ fun AppRoot(
             val state = if (showingPlayer) {
                 rememberBottomSheetState(
                     dismissedBound = 0.dp,
-                    collapsedBound = tabsSpace + Dimens.nowPlayingBarHeight,
+                    collapsedBound = tabsSpace + barSpace,
                     expandedBound = maxHeight,
                     initialAnchor = COLLAPSED_ANCHOR,
                     isDismissible = false,
@@ -346,7 +352,8 @@ fun AppRoot(
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .onGloballyPositioned { tabsHeight = with(density) { it.size.height.toDp() } },
             ) {
                 if (showTabs) {
                     BottomTabs(current = route) { target ->
@@ -381,8 +388,8 @@ fun AppRoot(
                     isCollapsedContentClickable = false,
                     predictiveBack = true,
                     collapsedContent = {
-                        // The bar is top-aligned inside the header, so the tabs underneath stay
-                        // visible below it and the header is exactly as tall as both.
+                        // The old docked bar: full width, only the top corners rounded, its bottom
+                        // edge exactly on the measured top edge of the tab bar.
                         Box(
                             Modifier
                                 .align(Alignment.TopCenter)
@@ -390,7 +397,10 @@ fun AppRoot(
                                 .height(Dimens.nowPlayingBarHeight),
                         ) {
                             PlayerSheetSurface(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(Dimens.nowPlayingBarHeight),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 cornerRadius = BarCorner,
                                 bottomCornerRadius = 0.dp,
