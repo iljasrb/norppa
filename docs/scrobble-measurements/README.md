@@ -3,22 +3,62 @@
 What changed in this pass, what it measured, and what is deliberately left undone. The numbers live
 next to this file: `eval-v4-final.txt` is the parser on the full held-out split of `mb_version.jsonl`
 (138 605 rows, no cap), `eval-v4-fitted.txt` is the same run with the refitted table,
-`weights-v4-fit.txt` is the fit on the shipped objective, and `eval-v1…v3` are the passes it is
-compared against.
+`weights-v4-fit.txt` is the fit on the shipped objective, `eval-v4-fixes.txt` is the same run after
+the parsing fixes below, and `eval-v1…v3` are the passes it is compared against.
 
 ## Where it stands
 
-| measurement | v3 (main), 25 003 held-out rows | v4 hand-set, same 25 003 rows | v4 fitted, same rows | v3 (main), full 138 605 rows | v4 hand-set, full split | v4 fitted, full split |
-|---|---|---|---|---|---|---|
-| artist field exact | 98.9 % | 99.1 % | **99.3 %** | 98.0 % | 98.0 % | **98.4 %** |
-| artist credit as a set | — | 99.1 % | 99.3 % | — | 98.3 % | **98.7 %** |
-| title exact | 99.1 % | 99.2 % | **99.4 %** | 98.7 % | 98.8 % | **99.1 %** |
-| both exact | 98.4 % | 98.5 % | **98.8 %** | 97.2 % | 97.3 % | **97.6 %** |
+| measurement | v3 (main), 25 003 held-out rows | v4 hand-set, same 25 003 rows | v4 fitted, same rows | v3 (main), full 138 605 rows | v4 hand-set, full split | v4 fitted, full split | v4 + the parsing fixes below, full split |
+|---|---|---|---|---|---|---|---|
+| artist field exact | 98.9 % | 99.1 % | **99.3 %** | 98.0 % | 98.0 % | **98.4 %** | 98.4 % |
+| artist credit as a set | — | 99.1 % | 99.3 % | — | 98.3 % | **98.7 %** | 98.4 % |
+| title exact | 99.1 % | 99.2 % | **99.4 %** | 98.7 % | 98.8 % | **99.1 %** | 99.2 % |
+| both exact | 98.4 % | 98.5 % | **98.8 %** | 97.2 % | 97.3 % | **97.6 %** | 98.0 % |
 
 The v3 numbers were quoted on the first 250 000 rows of the label file (25 003 test rows); the full
 test split is 138 605 rows, and the harness now streams the whole file instead of stopping silently
 at 250 000 (`SCROBBLE_LABEL_LIMIT` caps it explicitly). On the full split, v3 itself measures
 98.0 % artist — the earlier 98.9 % was an easier subset.
+
+## The parsing fixes of v4.1
+
+Nine ways a title was being read or rewritten against what the uploader typed, each one found in the
+failure dump rather than by guessing. `eval-v4-fixes.txt` is the measured run: against `eval-v4-final.txt`
+on the same held-out rows it fixes **971 rows and regresses one**.
+
+Notes, spellings and symbols:
+
+- **A bracket inside a word stays inside it.** "B(if)tek" was read as "B (if) tek", "ENV(itre)" as
+  "ENV (itre)", "浅木飛鳥(CV 今井麻美)" as three words.
+- **A piece is joined back with the spacing it was typed with.** The scan carries the spaces the
+  uploader wrote instead of a heuristic that guessed them, which is also what stopped
+  "All Good Things (2006): All Good Things" from losing its colon and "「A」~「B」" from gaining gaps.
+- **"·" and "•" separate only when spaced.** They split always, so "Ad·ver·sary" became the act "Ad"
+  with "ver · sary" left in the song, and "P·A·L" became "A".
+- **A symbol in a name is a letter of it.** The emoji class was `\p{So}` — every "symbol, other" — so
+  "愛乙女★DOLL", "きら☆ぴか", "♪" and "✷" were stripped out of acts' own names. Emoji are the
+  pictograph planes plus the few BMP marks that are never typography.
+- **A version abbreviation names nobody.** "(ver. Radio Edit)" credited an act called "ver.",
+  "(Inst. Mix)" an act called "Inst."; the abbreviations are take words now, and they are no longer
+  expanded, which also stops "Inst." from coming out as "Instrumental. Mix".
+- **A name that begins with a dash keeps it**, and **an initial is part of the name**: "(-Press 2
+  Remix)" lost its dash on both sides of the bracket trim, and the maker trim dropped the "B" of
+  "Tape B" and the "K" of "Stephane K".
+
+Titles:
+
+- **The dash typed in front of a version bracket is part of the title** — "Mindspin - (John Anno
+  Remix)" — and is not borrowed from the dash that split the act off the song.
+- **A bracket of digits is only junk when it is a track number, a quality tag or a chord.** Calling
+  every number a tag deleted "(1861)", "(Take 3)", "[ASOT 593]" and "(1992 Demo)" from titles; a
+  single letter is not a chord either ("Mutate(d)", "Sky High McKay(e)").
+
+Deliberately *not* changed: "311 Music" stays "311 Music" for an artist whose own account is
+"311 Music". Cutting a two-word name down to one word looked like a +142-row win on the failure dump,
+but the same rule takes "Alternative TV" to "Alternative", "TM NETWORK" to "TM", "Alstroemeria
+Records" to "Alstroemeria" and "Julia Channel" to "Julia" — accounts and acts are spelled the same way,
+so the class is a coin flip and `kept.size > 2` is the honest guard. Those names stay correct through
+the release credit and the dash instead.
 
 ## What changed
 

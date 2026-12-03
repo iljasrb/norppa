@@ -63,9 +63,31 @@ internal object VersionReader {
     private val TRAILING_POSSESSIVE = Regex("(?i)['\u2019]s$")
     private val TRAILING_YEAR = Regex("\\s*\\(?(?:19|20)\\d{2}\\)?\\s*$")
 
+    /** Marks that wrap a bracket's text, and are never part of a name. */
+    private val EDGE = charArrayOf(' ', ',', ';', ':', '(', ')')
+    private val DASHES = charArrayOf('-', '\u2013', '\u2014')
+
+    /**
+     * A bracket's own packaging punctuation, trimmed off both ends.
+     *
+     * A *leading* dash is trimmed only when nothing is glued to it. "( - Maker Remix )" is packaging,
+     * but "(-Press 2 Remix)", "(-Tended Club Mix)" and "(-Men Remix)" name acts whose names begin with
+     * a dash, and cutting it scrobbles a credit that no artist page has.
+     */
+    private fun trimEdges(text: String): String {
+        var out = text.trim(*EDGE)
+        while (out.isNotEmpty() && out.first() in DASHES) {
+            val next = out.getOrNull(1)
+            if (next != null && !next.isWhitespace()) break
+            out = out.substring(1).trim(*EDGE)
+        }
+        while (out.isNotEmpty() && out.last() in DASHES) out = out.dropLast(1).trim(*EDGE)
+        return out
+    }
+
     /** Null when the text is not a version credit at all. */
     fun read(text: String): List<VersionCredit> {
-        val cleaned = Text.collapse(Text.stripInvisible(text)).trim(' ', ',', ';', '-', '–', '—')
+        val cleaned = trimEdges(Text.collapse(Text.stripInvisible(text)))
         if (cleaned.isEmpty()) return emptyList()
         // "X Remix / Y Edit" is two stages of the same chain.
         val parts = if (CHAIN_SPLIT.containsMatchIn(cleaned)) CHAIN_SPLIT.split(cleaned) else listOf(cleaned)
@@ -90,7 +112,7 @@ internal object VersionReader {
         // The quoted text is kept: a catalogue names the recording "(Maker's “Title” Remix)" and a
         // nickname like "Eric “Dunks” Duncan" is the person's own spelling. Cutting it made a version
         // that exists into one that does not.
-        val part = rawPart.trim(' ', ',', ';', '-', '–', '—')
+        val part = trimEdges(rawPart)
         if (part.isEmpty()) return null
 
         // The version word is the last one that names a version: "Extended 16:9 Ratio Club Mix" is a
@@ -155,12 +177,12 @@ internal object VersionReader {
      */
     fun splitMakers(raw: String): List<String> {
         val withoutYear = TRAILING_YEAR.replace(raw, "")
-        val cleaned = withoutYear.trim(' ', ',', ';', ':', '-', '–', '—', '(', ')')
+        val cleaned = trimEdges(withoutYear)
         if (cleaned.isEmpty()) return emptyList()
         val parts = VersionLexicon.featMarkers.split(cleaned).flatMap { segment ->
             VersionLexicon.joiners.split(segment)
         }
-        return parts.map { it.trim(' ', ',', ';', ':', '-', '–', '—') }
+        return parts.map { trimEdges(it) }
             .filter { it.isNotEmpty() }
             .filterNot { it.equals("and", true) }
             // A year is not an act: "(2014 Mashup)" names a take, and the digits are the year it was
@@ -172,13 +194,23 @@ internal object VersionReader {
      * "Maker Kick" is Maker's kick edit, not an act called Maker Kick: a trailing take word is dropped
      * as long as a name is left. Only the end of the name is touched, because take words are written
      * after the person ("Special Radio Edit"), never before.
+     *
+     * Only a word that *is* a take word goes: a single letter is an initial, and "Nicky G", "Tape B"
+     * and "Stephane K" are names, not edits.
      */
     private fun trimTakeWords(name: String): String {
         // "Maker's edit" credits Maker: the possessive belongs to the words that follow it, and the
         // title keeps it as written, because a catalogue keeps it too.
         val words = TRAILING_POSSESSIVE.replace(name, "").split(' ').toMutableList()
-        while (words.size > 1 && isOnlyModifierWords(words.last())) words.removeAt(words.lastIndex)
+        while (words.size > 1 && isTakeWord(words.last())) words.removeAt(words.lastIndex)
         return words.joinToString(" ")
+    }
+
+    /** A word that describes a take rather than naming anyone: "Kick", "Radio", "Extended". */
+    private fun isTakeWord(word: String): Boolean {
+        val bare = word.lowercase().trim(',', '.', ')', '(')
+        if (bare.length <= 1) return false
+        return bare in VersionLexicon.modifierWords || VersionModifier.of(bare) != null
     }
 
     /** A name made only of take/modifier words names no one: "(Extended Mix)", "(Radio Edit)". */

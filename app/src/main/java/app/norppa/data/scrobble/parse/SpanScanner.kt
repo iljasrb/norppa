@@ -9,6 +9,8 @@ internal data class Span(
     val start: Int,
     val end: Int,
     val kind: SpanKind,
+    /** The span was written after a space, or opens the title: how it is joined back. */
+    val spaceBefore: Boolean = true,
 ) {
     /** The text inside the delimiters; the raw text for a bare span. */
     val inner: String
@@ -44,8 +46,15 @@ internal object SpanScanner {
     )
     private const val STAR = '*'
 
-    /** Dashes and pipes that separate an artist side from a title side. */
-    private val SEPARATORS = setOf('–', '—', '|', '·', '•')
+    /** Dashes and pipes that separate an artist side from a title side, spaced or not. */
+    private val SEPARATORS = setOf('–', '—', '|')
+
+    /**
+     * Marks that separate only when they are spaced. An unspaced one is part of the word it sits in —
+     * "Ad·ver·sary", "P·A·L", "アンデュレイション·バレット" — and splitting there invents acts that do
+     * not exist and mangles the song.
+     */
+    private val SPACED_SEPARATORS = setOf('·', '•')
 
     fun scan(title: String): List<Span> {
         val text = Text.stripInvisible(title)
@@ -53,10 +62,27 @@ internal object SpanScanner {
         var bareStart = -1
         var index = 0
 
+        /**
+         * The spacing the uploader typed. A title is joined back together from its spans, and inventing
+         * a space where none was written is how "B(if)tek" became three words and "「A」~「B」" gained
+         * gaps: the spacing is evidence, so it is kept.
+         */
+        fun spaceBefore(start: Int) = start == 0 || text[start - 1].isWhitespace()
+
         fun flushBare(until: Int) {
             if (bareStart < 0) return
             val raw = text.substring(bareStart, until)
-            if (raw.isNotBlank()) spans += Span(raw, bareStart, until, SpanKind.BARE)
+            if (raw.isNotBlank()) {
+                spans += Span(
+                    raw = raw,
+                    start = bareStart,
+                    end = until,
+                    kind = SpanKind.BARE,
+                    // A bare span keeps its own leading space in the raw text, which is the space that
+                    // was typed after the bracket in front of it: "(həd) p.e." is one act.
+                    spaceBefore = spaceBefore(bareStart) || raw.first().isWhitespace(),
+                )
+            }
             bareStart = -1
         }
 
@@ -68,7 +94,13 @@ internal object SpanScanner {
                 val close = matchingClose(text, index, char, opener)
                 // An unclosed group is not a group: it stays part of the bare text.
                 if (close > index) {
-                    spans += Span(text.substring(index, close + 1), index, close + 1, opener)
+                    spans += Span(
+                        raw = text.substring(index, close + 1),
+                        start = index,
+                        end = close + 1,
+                        kind = opener,
+                        spaceBefore = spaceBefore(index),
+                    )
                     index = close + 1
                     continue
                 }
@@ -77,7 +109,13 @@ internal object SpanScanner {
                 flushBare(index)
                 val close = text.indexOf(STAR, index + 1)
                 if (close > index && close - index in 3..80) {
-                    spans += Span(text.substring(index, close + 1), index, close + 1, SpanKind.STAR)
+                    spans += Span(
+                        raw = text.substring(index, close + 1),
+                        start = index,
+                        end = close + 1,
+                        kind = SpanKind.STAR,
+                        spaceBefore = spaceBefore(index),
+                    )
                     index = close + 1
                     continue
                 }
@@ -94,7 +132,7 @@ internal object SpanScanner {
                     continue
                 }
             }
-            if (char in SEPARATORS) {
+            if (char in SEPARATORS || (char in SPACED_SEPARATORS && char.separatesHere(text, index))) {
                 flushBare(index)
                 val kind = if (char == '|') SpanKind.PIPE else SpanKind.DASH
                 spans += Span(char.toString(), index, index + 1, kind)
@@ -118,6 +156,10 @@ internal object SpanScanner {
         flushBare(text.length)
         return spans
     }
+
+    /** A spaced-only separator separates only when both of its neighbours are spaces. */
+    private fun Char.separatesHere(text: String, at: Int): Boolean =
+        text.getOrNull(at - 1) == ' ' && text.getOrNull(at + 1) == ' '
 
     /**
      * Where the group opened at [open] ends. Nesting one level deep is common ("(feat. X [Live])"),
