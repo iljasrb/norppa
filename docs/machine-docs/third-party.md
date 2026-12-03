@@ -1,8 +1,8 @@
-# Third-party work smart scrobbling is built on
+# Third-party licences and data provenance
 
-Norppa's own code is MIT (see `LICENSE`). Smart scrobbling reads its version taxonomy from someone
-else's specification and its artist vocabulary from a public catalogue dump, so both are credited
-here, and in the source where the work is used.
+Norppa's own code is MIT (see `LICENSE`). Smart scrobbling takes its version taxonomy from another
+specification and its artist vocabulary from a public catalogue dump; both are credited here and in the
+source where the work is used.
 
 ## trackparse specification — version taxonomy
 
@@ -43,25 +43,23 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 ## MusicBrainz — artist vocabulary, song words and the accuracy measurement
 
 The shipped model's artist names are mined from the MusicBrainz canonical data dump, and the
-held-out numbers quoted in `tools/scrobble-dataset/mb_versions.py` are measured on recordings taken
-from the same dump.
+labels `tools/scrobble-dataset/mb_versions.py` writes are recordings taken from the same dump.
 
 - Data: MusicBrainz canonical data dumps, `data.metabrainz.org/pub/musicbrainz/data/fullexport/`
 - Licence: CC0 1.0 Universal (public domain dedication) — <https://creativecommons.org/publicdomain/zero/1.0/>
 - Project: MusicBrainz, a MetaBrainz project — <https://musicbrainz.org>
 
-CC0 asks for no attribution. It is given anyway because the vocabulary in
-`app/src/main/assets/scrobble_model.json` is derived from that data, and because the numbers this
-work is judged by were measured on it. Runtime lookups go to the public MusicBrainz web service
-under its own terms; norppa identifies itself with a user agent and asks no more than six questions
-per track.
+CC0 asks for no attribution; it is given because the vocabulary in
+`app/src/main/assets/scrobble_model.json` is derived from that data. Runtime lookups go to the public
+MusicBrainz web service under its own terms: norppa identifies itself with a user agent and asks no more
+than six questions per track.
 
 ## SoundCloud — the corpus the model is mined from
 
-`tools/scrobble-corpus/fetch.py` collects public charts, public search results and public artist
-pages anonymously: six fields per track, nothing about any account or listener. That corpus is not
-redistributed — it is fetched on the machine doing the mining, and only its reduced form (artist
-names, account habits, promo phrases) reaches `scrobble_model.json`.
+`tools/scrobble-corpus/fetch.py` collects public charts, public search results and public artist pages
+anonymously: six fields per track, nothing about any account or listener. The corpus is not
+redistributed: it is fetched on the machine doing the mining, and only its reduced form (artist names,
+account habits, promo phrases) reaches `scrobble_model.json`.
 
 ## Anything else
 

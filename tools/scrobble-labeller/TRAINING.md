@@ -93,5 +93,5 @@ quantised artifact is under 35 MB.
 ## Also still open, unrelated to the labeller
 
 `tools/scrobble-dataset/README.md` and `tools/scrobble-labeller/README.md` are not written. The code
-carries its attribution and `docs/THIRD-PARTY.md` has the notices; the two tool READMEs are the
+carries its attribution and `docs/machine-docs/third-party.md` has the notices; the two tool READMEs are the
 remaining gap.

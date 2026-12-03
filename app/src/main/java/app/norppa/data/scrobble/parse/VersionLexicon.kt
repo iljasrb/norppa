@@ -9,7 +9,7 @@ package app.norppa.data.scrobble.parse
  * The vocabulary lives in code rather than in an asset so that a missing or corrupt model file can
  * never change how a title is read.
  *
- * The full licence notice and the rest of what smart scrobbling owes is in `docs/THIRD-PARTY.md`.
+ * The full licence notice and the rest of what smart scrobbling owes is in `docs/machine-docs/third-party.md`.
  */
 enum class VersionType(
     /** Capitalisation MusicBrainz and Last.fm both use for this version. */
