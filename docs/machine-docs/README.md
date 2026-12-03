@@ -1,0 +1,25 @@
+# Machine docs
+
+Documentation for whoever works on this code next — human or agent. Every file here states **context**
+(what a subsystem is, where it lives, how it is measured) and **logic** (the rules the code enforces and
+why). Nothing here records how the code got to its current state: git history is that record, and a
+narrative of past passes is noise to a reader who needs to change the code today.
+
+| file | what it covers |
+|---|---|
+| `scrobbling.md` | how an upload title becomes a scrobble: the reading pipeline, the separator/group/version/ownership rules, scoring, the catalogue dialogue, service payloads, counting, measurement |
+| `third-party.md` | licences and data provenance: the trackparse taxonomy, the MusicBrainz dump, the SoundCloud corpus |
+| `measurements/` | the raw accuracy runs and weight fits, kept as data, not prose |
+
+## Writing in here
+
+- Present tense, and about the code that exists. If a rule is not in the code, it does not belong here.
+- Name the file that holds a rule (`parse/TitleParser.kt`) so the doc stays checkable.
+- Numbers are measurements: say what was measured, on which corpus, and how to reproduce it. Keep the
+  dump in `measurements/` and point at it instead of copying its tables.
+- No dates, no local absolute paths, no per-session provenance, no "what changed in this pass".
+- When behaviour changes, edit the rule here in the same commit that changes it. A stale doc is worse
+  than a short one.
+
+Assets that belong to the product rather than to the docs stay where they are (`docs/logo-badge.png` is
+the README badge).

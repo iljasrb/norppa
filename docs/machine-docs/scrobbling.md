@@ -1,0 +1,212 @@
+# Smart scrobbling
+
+How an upload title becomes a scrobble, which rules the code enforces, and how the result is measured.
+This describes the code as it stands; git history holds how it got here.
+
+## The pipeline
+
+An upload is read in four stages. The first three are pure Kotlin with no Android types and no clock, so
+the same code runs on the phone, in a unit test and in the corpus miner; the fourth is the only one that
+touches the network.
+
+1. `parse/SpanScanner.kt` cuts the title into spans — bare text, groups (parens, brackets, CJK, quotes,
+   stars) and separators (dash, pipe, slash) — without interpreting any of them.
+2. `parse/VersionReader.kt` + `parse/VersionLexicon.kt` decide which groups are version credits, what
+   type they are, who they name, and which are junk.
+3. `parse/TitleParser.kt` forms every plausible reading of the title (each side as the act, the dash
+   flipped, no act at all), scores them, picks the winner, decides ownership, and renders the artist
+   and title.
+4. `MusicBrainzDialogue.kt` may correct the reading against the public catalogue, inside a fixed
+   request and time budget.
+
+`Scrobbler.kt` turns playback into scrobbles; `AudioscrobblerClient.kt`, `ListenBrainzClient.kt` and
+`MusicBrainzClient.kt` are the wire; `TrackNormalizer.kt` holds the lookup cache and the per-account
+model the parser reads.
+
+## Reading rules
+
+Separators:
+
+- only a spaced `" - "` is an artist/title dash; `"Maker- Song"` and `"Maker(DJ)"` stay whole;
+- `–`, `—` and `|` separate whether spaced or not;
+- `·` and `•` separate only when spaced — unspaced they are part of the word (`Ad·ver·sary`, `P·A·L`);
+- `" / "` separates only when spaced, and doubles as a credit-list joiner, so a medley keeps the
+  separator it was typed with (`Dissident / Why Go / Deep`);
+- `and` is never a credit separator: it is how acts spell themselves (`Florence and the Machine`).
+
+Spacing and punctuation:
+
+- a piece is joined back with the spacing that was typed; the scanner carries it per span, and no
+  heuristic invents spaces, so `B(if)tek`, `(həd) p.e.` and `「A」~「B」` survive;
+- a piece mid-title keeps its punctuation; only the finished title is tidied at its own edges.
+
+Groups:
+
+- a group that names a version is a version before anything calls it junk, whatever promo word it
+  also carries (`(Exclusive Remix)`, `(Promo Only clean Edit)`);
+- a group that merely names a guest stays in the title (`Cardigan (feat. Lil Durk)`), while a `feat.`
+  marker typed in the act side's own plain text moves the guest into the artist field
+  (`Noisia ft. Foreign Beggars - Song` → `Noisia feat. Foreign Beggars`);
+- a group of two or three digits, a quality tag or a chord is junk track metadata (`[01]`, `(320)`,
+  `[Am]`); a year, a part number, an episode id or a single letter is part of the title
+  (`(1861)`, `(Take 3)`, `[ASOT 593]`, `Mutate(d)`);
+- emoji are the pictograph planes plus the BMP marks that are never typography; `★ ☆ ♡ ♪ ✷` and the
+  arrows are letters of somebody's name and are kept.
+
+Version credits:
+
+- the type is the rightmost version word in the group, longest phrase first (`vip mix` before `vip`);
+- the text in front of the head is the maker; when the head starts the group, the maker is what follows
+  it (`Remix by Maker`);
+- take words (`kick`, `radio`, `extended`, `special`, the abbreviations `inst`, `ext`, `orig`, `ver`,
+  `edt`) describe the take and never name anyone;
+- abbreviations are not expanded: `(Inst. Mix)` is not rewritten to `(Instrumental. Mix)`;
+- a maker keeps its initial (`Tape B`, `Nicky G`, `Stephane K`) and a leading dash (`-Press 2`);
+- a chain inside one group (`A Remix / B Edit`) is two stages, and a part with no head of its own is
+  the maker of the part that follows.
+
+Ownership — whose artist page the scrobble lands on:
+
+- a chain of two or more stages belongs to whoever made the last one;
+- one stage belongs to the original act when the version is cleared (remix, edit, rework, VIP, …) and
+  to the version maker when nobody could have cleared it (bootleg, mashup, flip, blend);
+- an act's own upload keeps the act even when the title carries a mix of it: corroboration by the
+  account or the release credit is what makes it theirs;
+- the release credit wins when it lists several acts and names the dash side, since a scrobble to one
+  of them loses an act the label states;
+- with no act anywhere in the title, the order of last resort is the release credit minus the version
+  maker, then the account, then the maker;
+- decorations are cut only from names of more than two words, and a mined decoration only when nothing
+  corroborates the name as typed — `The Velvet Underground` and `Alternative TV` stay whole.
+
+## Scoring
+
+Every reading is scored from a feature map of raw indicator values; weights are applied once, at the
+sum, so the same map can be read by the UI and dotted by the trainer. `parse/ScrobbleWeights.kt` holds
+the hand-set table that ships. The bundled `scrobble_model.json` carries the artist vocabulary and
+decorations but `weights: {}`: the fitted table in `measurements/weights-v4-fit.txt` is measured and
+better, and enters the APK only when the asset is re-mined with `SCROBBLE_FITTED_WEIGHTS`.
+
+The vocabulary is bundled, never learned per phone: one phone's observation swings orientation
+decisions without resolving anything. Per-phone learning is restricted to decorations, and a word
+qualifies only when two different accounts use it and no release credit or album in the corpus ever
+does (`ScrobbleRules.decorations`).
+
+Confidence is a heuristic, not a probability: the score margin between the best and runner-up reading,
+plus a bonus for the amount of evidence, times a penalty when ownership is unsure. A reading with one
+side and no dash is confident by construction — there is no orientation to guess — and that also saves
+the catalogue a request.
+
+## The catalogue dialogue
+
+`MusicBrainzDialogue` asks at most six questions inside three seconds at the client's own rate limit,
+and stops as soon as the answer is settled. Under the shipped deadline about three questions fit, so
+the order carries more weight than the count:
+
+1. an ISRC, which names the recording exactly;
+2. the act and the song;
+3. the reading the parser rejected, when it lost by a whisker;
+4. the song alone, re-ranked against every reading;
+5. the act alone, which says whether a dash prefix is a real act;
+6. the upload as typed, for when the cleaning was wrong;
+7. the title with its version attached, which is how an edit finds its parent;
+8. the first credit of a credit list;
+9. the spelling of each act, which only moves letters.
+
+A hit is accepted only when the local re-rank prefers it by a margin over every alternative; the
+catalogue's own score is relative and not used raw. A hit is cached for 90 days and a miss for 7, keyed
+by ISRC or folded artist and title, so a wrong verdict sticks and a recording added later waits a week.
+Now-playing never looks anything up: it goes out with the local reading so it appears with the track.
+
+## What each service receives
+
+- Last.fm and Libre.fm: one artist field, so the **first act** of the credit
+  (`artist[0]`), with `track[0]`, `timestamp[0]`, `duration[0]`, `album[0]`, `mbid[0]` and a signed
+  `api_sig`.
+- ListenBrainz: the joined credit as `artist_name`, `track_name`, `release_name`, and
+  `additional_info` with `duration_ms`, `isrc`, `recording_mbid` and `artist_mbids` — one id per act,
+  in credit order — plus `listen_type` `single`, `playing_now`, or `import` for a listen handed over
+  late.
+- MusicBrainz: a Lucene query with `fmt=json` and `inc=artist-credits`, under a client string with a
+  contact.
+
+An MBID is a UUID (36 characters, 8-4-4-4-12, lower-case hex) and is checked against that shape before
+it is sent; a malformed one is dropped.
+
+## Counting and thresholds
+
+`Scrobbler` sums played time from the playback ticker, counting a position step only when it is between
+1 ms and 2 s: a pause stops the samples and a seek is a step too big to count, so neither can inflate a
+play. A scrobble is submitted once the configured share of the track has played (default half, capped
+at four minutes, both user-configurable), and tracks under 30 s never count.
+
+## The player's info sheet
+
+The trace is shown in the details sheet: `Scrobbling`, `Smart scrobbling`, `Title`, `Artists (n)`,
+`Version`, and a `Manual edit` row that opens the correction dialog. Below it, a timeline from `norppa`
+through one step per piece of the title the parser used to `MusicBrainz` (the recording, a live wave
+while it is being asked, or `no verdict`), taken from `ParseResult.chunks` so the player and the log
+tell the same story; and a weight graph of every term the winning reading was scored with, as diverging
+bars from a centre axis.
+
+## Measurement
+
+The harness is `app/src/test/.../parse/ScrobbleEvalTest.kt`, and both halves are skipped unless the
+corpora are on disk, so CI stays offline:
+
+```
+SCROBBLE_LABELS=/path/labels/mb_version.jsonl \
+SCROBBLE_REPORT=/tmp/scrobble-eval.txt \
+SCROBBLE_FAILURES=/tmp/failures.jsonl \
+    ./gradlew :app:testDebugUnitTest --tests '*ScrobbleEvalTest'
+```
+
+The label format is one JSON object per row: `input` (the upload as SoundCloud shows it — title,
+uploader, publisher artist, album, genre), `gold` (the scrobble it should produce) and `split` (`train`
+or `test`). `tools/scrobble-dataset/mb_versions.py` writes the MusicBrainz-derived rows and the
+SoundCloud corpus the rest. The gold rules are the contract the parser is measured against:
+
+- several acts joined with `" & "`; a featured act sits in the artist field as `Artist feat. X` only
+  when the upload title typed `feat.` in the credit's plain text — a bracket that merely names a guest
+  stays in the title;
+- a version credit stays in the title as `(A & B Remix)`, one canonical type word;
+- a remix, edit or rework of a released track belongs to the original act; a bootleg, mashup, flip or
+  unofficial edit belongs to the version maker; a chain of versions belongs to the maker of the last
+  stage;
+- promo noise, platform decorations, track numbers and quality tags are not part of the title.
+
+Harness knobs:
+
+- `SCROBBLE_LABEL_LIMIT` caps the rows explicitly; without it the whole file is streamed.
+- `SCROBBLE_REPORT` is the accuracy report, `SCROBBLE_FAILURES` every wrong row with the evidence that
+  produced it, which is where every parser fix is aimed from.
+- `SCROBBLE_WEIGHTS_IN` scores a fitted table on the same held-out rows as the shipped one.
+
+On the full held-out split of `mb_version.jsonl` (138 605 rows) the current parser measures artist field
+exact 98.4 %, credit as a set 98.4 %, title exact 99.2 %, both exact 98.0 %; the same rows with smart
+scrobbling off give 50.4 % artist and 3.1 % both, which is what the feature is worth. The runs are in
+`measurements/`: `eval-v4-fixes.txt` is the current parser, `eval-v4-final.txt` the parser before the
+read-it-as-typed fixes, `eval-v4-fitted.txt` with the fitted weight table, and `eval-v1…v3` older
+passes.
+
+Accuracy is measured on MusicBrainz recordings, which is a friendlier distribution than a random
+SoundCloud upload; the one real-SoundCloud check is the 479 verified uploads of `silver_sc.jsonl`.
+
+## What is still wrong
+
+The remaining artist-field errors are not orientation errors — orientation is near saturation — they
+are ownership and rendering, in these buckets and sizes on the full split: "took the account" 1 200,
+"lost a credit" 518, "version spelled differently" 513, "picked the wrong side" 292, "refused the
+account" 177, "took the publisher" 37.
+
+The cases that cannot be fixed locally are the ones where the act is not in the title at all: a cleared
+remix of somebody else's record uploads as `Troy (John Creamer & Stephane K Remix)` and only the
+catalogue can say whose record it is. The known heuristic edges are the vocabulary (`Vienna` and
+`Respect` exist as acts, so a title side that happens to be one looks like a known name), the version
+canonicalisation that rewrites some spellings the release keeps, and the tick window above, which drops
+listening time when the player delivers position updates late.
+
+Not shipped: the ML labeller in `tools/scrobble-labeller/` (its bar is in its `TRAINING.md`), per-account
+training on user data, and the music state in the timeline rail, which does not yet show where the audio
+disagreed with the parse. The retry queue lives in memory, so a scrobble that cannot be sent survives
+only for the life of the process.
