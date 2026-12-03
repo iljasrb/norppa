@@ -61,7 +61,9 @@ class HomeViewModel @Inject constructor(
 
     fun refresh() {
         viewModelScope.launch {
-            _state.update { it.copy(loading = it.shelves.isEmpty()) }
+            // Always flag loading so the pull-to-refresh indicator spins; the full-screen
+            // spinner stays gated on the shelf list being empty, so content never flashes away.
+            _state.update { it.copy(loading = true) }
             val selections = runCatching { music.homeSelections() }.getOrDefault(emptyList())
             serverShelves = selections
                 .filter { selection -> keep(selection.urn) }
@@ -106,6 +108,7 @@ class HomeViewModel @Inject constructor(
         val useDevice = settings.deviceRecents.value
         val shelves = serverShelves
             .filterNot { useDevice && it.key.startsWith(URN_RECENTS) }
+            .sortedBy { shelf -> SHELF_ORDER.indexOfFirst { shelf.key.startsWith(it) }.let { if (it < 0) SHELF_ORDER.size else it } }
             .toMutableList()
         if (useDevice && localRecents.isNotEmpty()) {
             shelves.add(
@@ -136,6 +139,21 @@ private val KEPT = listOf(
     URN_RECENTS,                                   // "Recently Played"
     "soundcloud:selections:made-for-you",          // "Made for you": Daily Drops, Weekly Wave
     "soundcloud:selections:your-moods",            // "Mixed for <you>": Your Mix 1…10
+    "soundcloud:selections:personalized-albums",   // "Albums for you"
+    "soundcloud:selections:friends-of-friends",    // "New crew, suggested for you"
+    "soundcloud:selections:liked-by-",             // "Liked By": <user>'s Picks
+    "soundcloud:selections:artist-stations",       // "Discover with Stations"
+)
+
+/**
+ * Display order of the home shelves: recents first, then the mixes ("Mixed for you", "Made for
+ * you"), then everything else in the order the server sends it.
+ */
+private val SHELF_ORDER = listOf(
+    URN_RECENTS,                                   // "Recently Played"
+    "soundcloud:selections:your-moods",            // "Mixed for <you>": Your Mix 1…10
+    "soundcloud:selections:made-for-you",          // "Made for you": Daily Drops, Weekly Wave
+    "soundcloud:selections:personalized-tracks",   // "More of what you like"
     "soundcloud:selections:personalized-albums",   // "Albums for you"
     "soundcloud:selections:friends-of-friends",    // "New crew, suggested for you"
     "soundcloud:selections:liked-by-",             // "Liked By": <user>'s Picks

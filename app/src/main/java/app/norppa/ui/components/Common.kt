@@ -272,7 +272,7 @@ fun TrackShelf(
                     .width(Dimens.shelfCardWidth)
                     .clickable { onPlay(tracks.indexOf(track)) }
             ) {
-                Artwork(track.artwork_url, Dimens.shelfArtwork, radius = 10.dp)
+                Artwork(track.artwork_url, Dimens.shelfArtwork, radius = Dimens.shelfCorner)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     track.title,
@@ -353,14 +353,15 @@ private fun ShelfCard(
     Column(
         Modifier
             .width(Dimens.shelfCardWidth)
-            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(bottom = 2.dp),
     ) {
+        // The clip belongs to the artwork only: clipping the whole column rounded the text's
+        // bottom corners and cut the second title line.
         Artwork(
             artwork,
             Dimens.shelfArtwork,
-            radius = if (round) 50.dp else 10.dp,
+            radius = if (round) 50.dp else Dimens.shelfCorner,
             icon = icon,
         )
         Spacer(Modifier.height(6.dp))
