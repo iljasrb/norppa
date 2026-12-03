@@ -342,10 +342,9 @@ fun PlayerScreen(
 
     val playing = if (state.queue.isEmpty()) 0 else state.index.coerceIn(0, state.queue.lastIndex)
 
-    // Top bar, then the artwork and the words taking whatever height is left, then the four fixed
-    // rows that may never be pushed off the screen: seek, transport, actions. Sizes are worked out
-    // from the window rather than assumed, so a short phone shrinks the cover instead of scrolling
-    // the transport away.
+    // Top bar, then the middle area, then the two fixed rows that may never be pushed off the
+    // screen: transport and actions. Inside the middle, the cover block and the seek row are
+    // spaced evenly, which is what puts the seek bar exactly between the words and the transport.
     Column(
         Modifier
             .fillMaxSize()
@@ -360,68 +359,38 @@ fun PlayerScreen(
             onClose = onBack,
         )
 
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            AnimatedContent(
-                targetState = showQueue,
-                transitionSpec = { paneChange() },
-                modifier = Modifier.fillMaxSize(),
-                label = "pane",
-            ) { queue ->
-                if (queue) {
-                    QueuePane(
-                        queue = state.queue,
-                        playing = playing,
-                        isPlaying = state.isPlaying,
-                        listState = queueState,
-                        scroll = scroll,
-                        onPlayAt = { position -> playback.playAt(position) },
-                    )
-                } else {
-                    NowPlayingPane(
-                        track = track,
-                        liked = track.id in likedIds,
-                        onToggleLike = { viewModel.toggleLike(track) },
-                        onOpenArtist = { artistId ->
-                            actions.openArtist(artistId)
-                            onBack()
-                        },
-                    )
-                }
-            }
+        // The three lower blocks, so both panes can lay them out without repeating themselves.
+        val seekRow: @Composable () -> Unit = {
+            SeekBlock(
+                fraction = fraction,
+                positionLabel = formatDuration(shownPositionMs),
+                durationLabel = formatDuration(duration),
+                onValueChange = {
+                    dragging = true
+                    dragValue = it
+                },
+                onValueChangeFinished = {
+                    val target = (dragValue * duration).toLong()
+                    dragging = false
+                    pendingSeekMs = target
+                    playback.seekTo(target)
+                },
+            )
         }
-
-        SeekBlock(
-            fraction = fraction,
-            positionLabel = formatDuration(shownPositionMs),
-            durationLabel = formatDuration(duration),
-            onValueChange = {
-                dragging = true
-                dragValue = it
-            },
-            onValueChangeFinished = {
-                val target = (dragValue * duration).toLong()
-                dragging = false
-                pendingSeekMs = target
-                playback.seekTo(target)
-            },
-        )
-
-        TransportGroup(
-            isPlaying = state.isPlaying,
-            buffering = state.buffering,
-            onPrevious = playback::previous,
-            onToggle = playback::togglePlayPause,
-            onNext = playback::next,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-        )
-
-        ActionRows(
+        val transportRow: @Composable () -> Unit = {
+            TransportGroup(
+                isPlaying = state.isPlaying,
+                buffering = state.buffering,
+                onPrevious = playback::previous,
+                onToggle = playback::togglePlayPause,
+                onNext = playback::next,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+            )
+        }
+        val actionRow: @Composable () -> Unit = {
+            ActionRows(
             track = track,
             shuffle = state.shuffle,
             repeatAll = state.repeatAll,
@@ -446,6 +415,62 @@ fun PlayerScreen(
             onExportOriginal = { viewModel.exportOriginal(track) },
             onDetails = { showDetails = true },
         )
+        }
+
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            AnimatedContent(
+                targetState = showQueue,
+                transitionSpec = { paneChange() },
+                modifier = Modifier.fillMaxSize(),
+                label = "pane",
+            ) { queue ->
+                if (queue) {
+                    // The queue takes the whole area; the controls stay pinned underneath it.
+                    Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f)) {
+                            QueuePane(
+                                queue = state.queue,
+                                playing = playing,
+                                isPlaying = state.isPlaying,
+                                listState = queueState,
+                                scroll = scroll,
+                                onPlayAt = { position -> playback.playAt(position) },
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            seekRow()
+                            transportRow()
+                            actionRow()
+                        }
+                    }
+                } else {
+                    // Words, seek bar, play controls, action row: spaced evenly, so every gap
+                    // between them is the same by construction.
+                    Column(
+                        Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.SpaceEvenly,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        NowPlayingPane(
+                            track = track,
+                            liked = track.id in likedIds,
+                            onToggleLike = { viewModel.toggleLike(track) },
+                            onOpenArtist = { artistId ->
+                                actions.openArtist(artistId)
+                                onBack()
+                            },
+                        )
+                        seekRow()
+                        transportRow()
+                        actionRow()
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -474,13 +499,15 @@ private fun NowPlayingPane(
 ) {
     BoxWithConstraints(
         Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
             .padding(horizontal = 24.dp),
     ) {
-        val side = minOf(maxWidth, maxHeight - TitleBlockReserve).coerceIn(CoverSizeMin, CoverSizeMax)
+        // The cover is capped by width and by a share of the screen, since this block no longer
+        // knows how tall the area around it is — the column it sits in spaces its children evenly.
+        val heightCap = LocalConfiguration.current.screenHeightDp.dp * 0.42f
+        val side = minOf(maxWidth, heightCap).coerceIn(CoverSizeMin, CoverSizeMax)
         Column(
-            Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
+            Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             AnimatedContent(
@@ -633,11 +660,9 @@ private fun SeekBlock(
     // without this, starting a drag near either edge runs the predictive-back animation and pulls the
     // panel down instead of scrubbing.
     //
-    // The row carries equal padding above and below, so the bar sits in the middle of the space
-    // between the title and the transport instead of hugging the transport.
     Column(
         Modifier
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp)
             .systemGestureExclusion(),
     ) {
         Slider(
