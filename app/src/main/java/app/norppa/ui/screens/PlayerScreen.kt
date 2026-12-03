@@ -637,47 +637,13 @@ private fun SeekBlock(
             .padding(horizontal = 20.dp)
             .systemGestureExclusion(),
     ) {
-        // A thin round-capped line with a vertical pill handle, which is what the reference player
-        // draws. The gestures, the keyboard and TalkBack are still the Slider's: only the drawing of
-        // the track and the handle is ours.
-        val sliderState = rememberSliderState(value = fraction)
-        sliderState.value = fraction
-        val playedColor = MaterialTheme.colorScheme.primary
-        val restColor = MaterialTheme.colorScheme.surfaceContainerHighest
+        // The seek bar the app always had: the platform slider, thin track, round thumb, the two
+        // clocks underneath. It is deliberately not redrawn — a seek bar is a thing you aim at, and
+        // the plain one is the one that is easiest to hit.
         Slider(
-            state = sliderState,
+            value = fraction,
             onValueChange = onValueChange,
             onValueChangeFinished = onValueChangeFinished,
-            thumb = {
-                Box(
-                    Modifier
-                        .size(width = 6.dp, height = 26.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(playedColor),
-                )
-            },
-            track = { state ->
-                val played = state.value.coerceIn(0f, 1f)
-                Canvas(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(6.dp),
-                ) {
-                    val radius = CornerRadius(size.height / 2f, size.height / 2f)
-                    drawRoundRect(restColor, cornerRadius = radius, size = Size(size.width, size.height))
-                    drawRoundRect(
-                        playedColor,
-                        cornerRadius = radius,
-                        size = Size(size.width * played, size.height),
-                    )
-                    // The stop mark at the far end, which is where the reference player's eye goes.
-                    drawCircle(
-                        playedColor,
-                        radius = size.height / 2f,
-                        center = Offset(size.width - size.height / 2f, size.height / 2f),
-                    )
-                }
-            },
         )
         Row(
             Modifier.fillMaxWidth(),
@@ -1166,8 +1132,8 @@ private val TransportHeight = 68.dp
 
 /**
  * Previous, play/pause and next in a single shape, drawn by material3's own [ButtonGroup] rather
- * than by hand: the outer two are one continuous tonal shape that the pressed button widens into,
- * and the middle one is the wide primary pill the word sits in. This is the expressive transport.
+ * than by hand. Pressing one changes its *width* — it swells into its neighbours, which compress —
+ * on the group's own spring, so the transport bounces the expressive way instead of scaling.
  */
 @Composable
 private fun TransportGroup(
@@ -1195,7 +1161,7 @@ private fun TransportGroup(
                     modifier = Modifier
                         .weight(1f)
                         .height(TransportHeight)
-                        .pressBounce(previous),
+                        .animateWidth(previous),
                     shape = ButtonGroupDefaults.connectedLeadingButtonShape,
                 ) {
                     Icon(
@@ -1224,7 +1190,7 @@ private fun TransportGroup(
                     modifier = Modifier
                         .weight(1.9f)
                         .height(TransportHeight)
-                        .pressBounce(play),
+                        .animateWidth(play),
                     shape = ButtonGroupDefaults.connectedMiddleButtonShapes().shape,
                     contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                 ) {
@@ -1291,7 +1257,7 @@ private fun TransportGroup(
                     modifier = Modifier
                         .weight(1f)
                         .height(TransportHeight)
-                        .pressBounce(next),
+                        .animateWidth(next),
                     shape = ButtonGroupDefaults.connectedTrailingButtonShape,
                 ) {
                     Icon(

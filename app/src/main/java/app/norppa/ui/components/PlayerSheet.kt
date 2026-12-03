@@ -201,15 +201,17 @@ fun PlayerSheetSurface(
 internal fun playerSheetBounds(
     size: Size,
     cardHeightPx: Float,
+    cardMarginPx: Float,
     progress: Float,
 ): Rect = lerp(
-    Rect(0f, 0f, size.width, cardHeightPx.coerceIn(0f, size.height)),
+    Rect(cardMarginPx, 0f, size.width - cardMarginPx, cardHeightPx.coerceIn(0f, size.height)),
     Rect(Offset.Zero, size),
     progress.coerceIn(0f, 1f),
 )
 
 internal class PlayerSheetClipShape(
     private val cardHeightPx: Float,
+    private val cardMarginPx: Float,
     private val style: PlayerSheetContainerStyle,
     private val progress: Float,
 ) : Shape {
@@ -218,7 +220,7 @@ internal class PlayerSheetClipShape(
         layoutDirection: LayoutDirection,
         density: Density,
     ): Outline {
-        val rect = playerSheetBounds(size, cardHeightPx, progress)
+        val rect = playerSheetBounds(size, cardHeightPx, cardMarginPx, progress)
         return when (val outline = style.shape(progress).createOutline(rect.size, layoutDirection, density)) {
             is Outline.Rectangle -> Outline.Rectangle(outline.rect.translate(rect.topLeft))
             is Outline.Rounded ->
@@ -297,23 +299,28 @@ private class BottomSheetClipShape(
 /** Keeps one clip shape per sheet progress value, and one outline per size, per frame. */
 private class PlayerSheetOutlineCache {
     private var cardHeightPx = Float.NaN
+    private var cardMarginPx = Float.NaN
     private var style: PlayerSheetContainerStyle? = null
     private var progress = Float.NaN
     private var shape: Shape? = null
 
     fun shape(
         cardHeightPx: Float,
+        cardMarginPx: Float,
         style: PlayerSheetContainerStyle,
         progress: Float,
     ): Shape {
         val cached = shape
-        if (cached != null && this.cardHeightPx == cardHeightPx && this.style == style && this.progress == progress) {
+        if (cached != null && this.cardHeightPx == cardHeightPx && this.cardMarginPx == cardMarginPx &&
+            this.style == style && this.progress == progress
+        ) {
             return cached
         }
         this.cardHeightPx = cardHeightPx
+        this.cardMarginPx = cardMarginPx
         this.style = style
         this.progress = progress
-        return MemoizedOutlineShape(PlayerSheetClipShape(cardHeightPx, style, progress)).also { shape = it }
+        return MemoizedOutlineShape(PlayerSheetClipShape(cardHeightPx, cardMarginPx, style, progress)).also { shape = it }
     }
 }
 
@@ -354,6 +361,8 @@ fun BottomSheet(
     collapsedHeaderHeight: Dp = state.collapsedBound,
     /** Height of the card the sheet is clipped to while collapsed; sits at the top of the header. */
     collapsedCardHeight: Dp = collapsedHeaderHeight,
+    /** Side margin of that card, so a floating bar grows from its own rectangle, not the full width. */
+    collapsedCardMargin: Dp = 0.dp,
     background: @Composable (BoxScope.() -> Unit) = { },
     collapsedContentAlpha: (Float) -> Float = { progress -> 1f - (progress * 4).coerceAtMost(1f) },
     contentAlpha: (Float) -> Float = { progress -> ((progress - 0.15f) * 4).coerceIn(0f, 1f) },
@@ -481,9 +490,10 @@ fun BottomSheet(
                     translationY = y
                     val style = container?.style
                     val cardHeightPx = collapsedCardHeight.toPx()
+                    val cardMarginPx = collapsedCardMargin.toPx()
                     shape =
                         if (style != null) {
-                            outlineCache.shape(cardHeightPx, style, state.progress.coerceIn(0f, 1f))
+                            outlineCache.shape(cardHeightPx, cardMarginPx, style, state.progress.coerceIn(0f, 1f))
                         } else {
                             BottomSheetClipShape(
                                 progress = state.progress,
@@ -498,10 +508,11 @@ fun BottomSheet(
                 .drawWithContent {
                     val style = container?.style
                     val cardHeightPx = collapsedCardHeight.toPx()
+                    val cardMarginPx = collapsedCardMargin.toPx()
                     val progress = state.progress.coerceIn(0f, 1f)
                     val outline =
                         if (style != null) {
-                            outlineCache.shape(cardHeightPx, style, progress).createOutline(size, layoutDirection, this)
+                            outlineCache.shape(cardHeightPx, cardMarginPx, style, progress).createOutline(size, layoutDirection, this)
                         } else {
                             BottomSheetClipShape(
                                 progress,
