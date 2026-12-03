@@ -6,8 +6,11 @@ import app.norppa.data.scrobble.AudioscrobblerClient
 import app.norppa.data.scrobble.ListenBrainzClient
 import app.norppa.data.scrobble.ScrobbleAccount
 import app.norppa.data.scrobble.ScrobbleAccountStore
+import app.norppa.data.scrobble.ScrobbleException
 import app.norppa.data.scrobble.ScrobbleService
+import app.norppa.data.scrobble.ScrobbleSession
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,10 +60,14 @@ class ScrobblingViewModel @Inject constructor(
      * Store the key and secret the user registered, ask for a request token and hand back the page that
      * asks them to approve it. Last.fm redirects the approval to the callback with the token on it;
      * Libre.fm keeps the token and shows a confirmation page instead.
+     *
+     * Libre.fm's API does not register keys — GNU FM only checks that one is 32 characters — so for
+     * it norppa generates its own (`norppa` + random hex) and the only real step is the login page.
      */
     fun beginAuth(service: ScrobbleService, apiKey: String, secret: String) {
-        val key = apiKey.trim()
-        val shared = secret.trim()
+        val generated = service == ScrobbleService.LIBREFM && apiKey.isBlank()
+        val key = if (generated) generatedApiKey() else apiKey.trim()
+        val shared = if (service == ScrobbleService.LIBREFM && secret.isBlank()) key else secret.trim()
         store.setCredentials(service, key, shared)
         authToken = null
         _auth.value = ScrobbleAuthState(service, busy = true)
@@ -103,15 +110,31 @@ class ScrobblingViewModel @Inject constructor(
         val page = _auth.value?.url
         _auth.value = ScrobbleAuthState(service, url = page, busy = true)
         viewModelScope.launch {
-            val session = audioscrobbler.session(service, key, secret, token).getOrElse { error ->
+            var session: ScrobbleSession? = null
+            var lastError: Throwable? = null
+            // Error 14 is "This token has not yet been authorised": the approval page can lag a
+            // beat behind the tap, so poll for a while instead of failing the login on one answer.
+            for (attempt in 0 until SESSION_ATTEMPTS) {
+                val result = audioscrobbler.session(service, key, secret, token)
+                result.fold(
+                    onSuccess = { session = it },
+                    onFailure = { error -> lastError = error },
+                )
+                val unresolved = lastError is ScrobbleException &&
+                    (lastError as ScrobbleException).apiError == TOKEN_NOT_AUTHORIZED
+                if (session != null || !unresolved || attempt + 1 >= SESSION_ATTEMPTS) break
+                delay(SESSION_RETRY_DELAY_MS)
+            }
+            val done = session
+            if (done == null) {
                 _auth.value = ScrobbleAuthState(
                     service,
                     url = page,
-                    error = error.message ?: "Could not get a session key",
+                    error = lastError?.message ?: "Could not get a session key",
                 )
                 return@launch
             }
-            store.setSession(service, session.key, session.username)
+            store.setSession(service, done.key, done.username)
             store.setError(service, null)
             authToken = null
             _auth.value = null
@@ -139,5 +162,19 @@ class ScrobblingViewModel @Inject constructor(
     fun cancelAuth() {
         authToken = null
         _auth.value = null
+    }
+
+    private companion object {
+        /** Audioscrobbler error 14: the request token is not authorized yet. */
+        const val TOKEN_NOT_AUTHORIZED = 14
+        const val SESSION_ATTEMPTS = 12
+        const val SESSION_RETRY_DELAY_MS = 5_000L
+
+        /** `norppa` + 26 hex chars = the 32-character key GNU FM expects; it validates nothing else. */
+        fun generatedApiKey(): String {
+            val bytes = ByteArray(13)
+            java.security.SecureRandom().nextBytes(bytes)
+            return "norppa" + bytes.toHexString()
+        }
     }
 }

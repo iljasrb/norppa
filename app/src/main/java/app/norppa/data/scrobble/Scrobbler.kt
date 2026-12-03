@@ -97,6 +97,8 @@ class Scrobbler @Inject constructor(
         val delta = positionMs - lastPositionMs
         lastPositionMs = positionMs
         if (delta in 1..TICK_MS) playedMs += delta
+        // The master switch gates the whole feature: off means nothing is sent at all.
+        if (!settings.scrobblingEnabled.value) return
         if (settings.sendNowPlaying.value && !nowPlayingSent) {
             nowPlayingSent = true
             sendNowPlaying(track)
@@ -110,6 +112,7 @@ class Scrobbler @Inject constructor(
 
     private fun finishCurrent() {
         val track = current ?: return
+        if (!settings.scrobblingEnabled.value) return
         if (submitted || startedAt == 0L) return
         val duration = durationOf(track)
         if (duration >= MIN_TRACK_MS && playedMs >= thresholdMs(duration)) {
@@ -179,14 +182,15 @@ class Scrobbler @Inject constructor(
     suspend fun preview(track: Track): ScrobblePreview? {
         val audio = payloadFor(track, startedAt = 0, allowNetwork = false) ?: return null
         val published = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() }
-        val trace = if (settings.smartScrobble.value) smartScrobble.trace(track) else null
+        val smart = settings.smartScrobble.value && settings.scrobblingEnabled.value
+        val trace = if (smart) smartScrobble.trace(track) else null
         val asking = trace != null && askQuietly(track, trace)
         return ScrobblePreview(
             artist = audio.artist,
             title = audio.title,
-            smart = settings.smartScrobble.value,
+            smart = smart,
             // The sheet has no time for a lookup, but the scrobble will make one for a credit list.
-            pending = settings.smartScrobble.value && published != null &&
+            pending = smart && published != null &&
                 ScrobbleRules.isXSeparated(published),
             trace = trace?.copy(asking = asking),
             connected = accounts.accounts.value.any { it.enabled && it.connected },
@@ -242,8 +246,9 @@ class Scrobbler @Inject constructor(
         allowNetwork: Boolean,
     ): ScrobbleTrack? {
         val uploadedArtist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
-        // The experimental switch: off means the upload metadata goes out exactly as before.
-        val identity = if (settings.smartScrobble.value) {
+        // The experimental switch, gated by the master switch: off means the upload metadata goes
+        // out exactly as before.
+        val identity = if (settings.smartScrobble.value && settings.scrobblingEnabled.value) {
             smartScrobble.normalize(track, allowNetwork)
         } else {
             null

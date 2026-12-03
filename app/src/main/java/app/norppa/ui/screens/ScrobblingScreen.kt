@@ -222,9 +222,10 @@ private fun statusColor(account: ScrobbleAccount): Color = when {
 }
 
 /**
- * Where a service is set up. Last.fm and Libre.fm want the API key and shared secret the user
- * registered; ListenBrainz wants a token. Both fields are entries in `norppa_scrobbling`, prefilled
- * here so a reconnect does not mean retyping a secret.
+ * Where a service is set up. Last.fm wants the API key and shared secret the user registered;
+ * ListenBrainz wants a token; Libre.fm wants nothing — its API does not register keys, so norppa
+ * generates its own and the only step is approving on the login page. Fields are entries in
+ * `norppa_scrobbling`, prefilled here so a reconnect does not mean retyping a secret.
  */
 @Composable
 private fun CredentialsDialog(
@@ -238,9 +239,11 @@ private fun CredentialsDialog(
     onDismiss: () -> Unit,
 ) {
     val service = account.service
+    // Libre.fm never asks for credentials: the key is generated, the login page does the rest.
+    val wantsInput = service != ScrobbleService.LIBREFM
     var key by remember(service) { mutableStateOf(savedKey.orEmpty()) }
     var secret by remember(service) { mutableStateOf(savedSecret.orEmpty()) }
-    val ready = key.isNotBlank() && (!service.isAudioscrobbler || secret.isNotBlank())
+    val ready = !wantsInput || (key.isNotBlank() && (!service.isAudioscrobbler || secret.isNotBlank()))
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -248,35 +251,40 @@ private fun CredentialsDialog(
         text = {
             Column {
                 Text(
-                    if (service.isAudioscrobbler) {
-                        "Your own ${service.label} API key and secret."
-                    } else {
-                        "A user token from your ListenBrainz settings page."
+                    when {
+                        service == ScrobbleService.LIBREFM ->
+                            "norppa generates its own API key for Libre.fm — you only log in and approve on the next page."
+                        service.isAudioscrobbler ->
+                            "Your own ${service.label} API key and secret."
+                        else ->
+                            "A user token from your ListenBrainz settings page."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedTextField(
-                    value = key,
-                    onValueChange = { key = it },
-                    label = { Text(if (service.isAudioscrobbler) "API key" else "Token") },
-                    singleLine = true,
-                    enabled = !busy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                )
-                if (service.isAudioscrobbler) {
+                if (wantsInput) {
                     OutlinedTextField(
-                        value = secret,
-                        onValueChange = { secret = it },
-                        label = { Text("Shared secret") },
+                        value = key,
+                        onValueChange = { key = it },
+                        label = { Text(if (service.isAudioscrobbler) "API key" else "Token") },
                         singleLine = true,
                         enabled = !busy,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp),
+                            .padding(top = 12.dp),
                     )
+                    if (service.isAudioscrobbler) {
+                        OutlinedTextField(
+                            value = secret,
+                            onValueChange = { secret = it },
+                            label = { Text("Shared secret") },
+                            singleLine = true,
+                            enabled = !busy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                        )
+                    }
                 }
                 if (busy) {
                     Row(

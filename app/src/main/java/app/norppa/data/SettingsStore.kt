@@ -35,6 +35,13 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
      */
     val deviceRecents: StateFlow<Boolean> = _deviceRecents.asStateFlow()
 
+    /**
+     * On (default): the master switch for scrobbling. Off: nothing is sent — no now-playing, no
+     * scrobble — and smart scrobbling is off with it, so titles go out exactly as uploaded.
+     */
+    private val _scrobblingEnabled = MutableStateFlow(prefs.getBoolean(KEY_SCROBBLING, true))
+    val scrobblingEnabled: StateFlow<Boolean> = _scrobblingEnabled.asStateFlow()
+
     /** On (default): a scrobbling service is told what started playing, before it counts. */
     private val _sendNowPlaying = MutableStateFlow(prefs.getBoolean(KEY_NOW_PLAYING, true))
     val sendNowPlaying: StateFlow<Boolean> = _sendNowPlaying.asStateFlow()
@@ -58,6 +65,11 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
     fun setSmartScrobble(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SMART_SCROBBLE, enabled).apply()
         _smartScrobble.value = enabled
+    }
+
+    fun setScrobblingEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SCROBBLING, enabled).apply()
+        _scrobblingEnabled.value = enabled
     }
 
     fun setSendNowPlaying(enabled: Boolean) {
@@ -96,6 +108,7 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         const val KEY_STATION = "station_mode"
         const val KEY_CONTINUE = "continue_after_queue"
         const val KEY_DEVICE_RECENTS = "device_recents"
+        const val KEY_SCROBBLING = "scrobbling_enabled"
         const val KEY_NOW_PLAYING = "scrobble_now_playing"
         const val KEY_SCROBBLE_PERCENT = "scrobble_percent"
         const val KEY_SCROBBLE_CAP = "scrobble_cap_minutes"

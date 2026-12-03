@@ -1355,7 +1355,7 @@ private fun TransportGroup(
                 ) {
                     if (buffering) {
                         CircularProgressIndicator(
-                            Modifier.size(ButtonDefaults.IconSize),
+                            Modifier.size(30.dp),
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
@@ -1380,7 +1380,8 @@ private fun TransportGroup(
                             Icon(
                                 if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                 contentDescription = null,
-                                modifier = Modifier.size(ButtonDefaults.IconSize),
+                                // Same 30dp as the previous/next glyphs in this group.
+                                modifier = Modifier.size(30.dp),
                             )
                         }
                     }
@@ -1388,6 +1389,9 @@ private fun TransportGroup(
                     Text(
                         if (isPlaying) "Pause" else "Play",
                         style = MaterialTheme.typography.titleMedium,
+                        // Beside the 30dp glyphs, but not louder than them.
+                        fontSize = 20.sp,
+                        lineHeight = 22.sp,
                         maxLines = 1,
                     )
                 }

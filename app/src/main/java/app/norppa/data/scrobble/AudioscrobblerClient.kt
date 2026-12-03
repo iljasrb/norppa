@@ -82,7 +82,7 @@ class AudioscrobblerClient @Inject constructor(
             // of the credit is what goes out: "A & B" is a string no artist page owns.
             put("artist", track.leadArtist)
             put("track", track.title)
-            put("duration", track.durationSeconds.toString())
+            if (track.durationSeconds > 0) put("duration", track.durationSeconds.toString())
             track.album?.let { put("album", it) }
             // The recording id, when smart scrobbling found one: Last.fm files the play against that
             // recording rather than guessing from the text, and Libre.fm accepts the same field.
@@ -105,7 +105,7 @@ class AudioscrobblerClient @Inject constructor(
             put("artist[0]", track.leadArtist)
             put("track[0]", track.title)
             put("timestamp[0]", track.startedAt.toString())
-            put("duration[0]", track.durationSeconds.toString())
+            if (track.durationSeconds > 0) put("duration[0]", track.durationSeconds.toString())
             track.album?.let { put("album[0]", it) }
             track.mbid?.takeIf { it.isNotBlank() }?.let { put("mbid[0]", it) }
         }
@@ -127,7 +127,9 @@ class AudioscrobblerClient @Inject constructor(
             ).apply { putAll(params) }
             val form = FormBody.Builder().apply {
                 fields.forEach { (name, value) -> add(name, value) }
-                add("api_sig", sign(fields, secret))
+                // The authspec excludes `format` and `callback` from the signature; signing them
+                // makes every call fail with error 13 "Invalid method signature".
+                add("api_sig", sign(fields.filterKeys { it != "format" && it != "callback" }, secret))
             }.build()
             val request = Request.Builder()
                 .url(host)
@@ -154,7 +156,10 @@ class AudioscrobblerClient @Inject constructor(
         }
     }
 
-    /** `md5` of the parameters in key order with the shared secret appended, per the API docs. */
+    /**
+     * `md5` of the parameters in key order with the shared secret appended, per the API docs. The
+     * caller passes the fields already stripped of `format`/`callback`, which the spec leaves out.
+     */
     private fun sign(fields: Map<String, String>, secret: String): String {
         val raw = fields.toSortedMap()
             .entries
