@@ -16,3 +16,6 @@ local.properties
 
 # local agent notes, written from the code and kept out of the tree
 /.vibe/
+
+# Kotlin IDE session state
+/.kotlin/
