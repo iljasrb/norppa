@@ -18,6 +18,21 @@
 Unofficial, not affiliated with SoundCloud. Using it may not comply with SoundCloud's Terms of Use —
 your risk.
 
+## Smart scrobbling
+
+When on, norppa uses a parsing algorithm to extract and style the track and artist info
+properly. Tracks on SoundCloud usually have bad to none track name formatting — this was
+made to help with that.
+
+The algorithm uses parsing and weights to determine the correct title and artist(s) format,
+and sends advanced data fields to supported services like ListenBrainz.
+
+Benchmarked offline on 138k real upload titles, the hit rate is about 98% — no user data is
+used to train the model, though an opt-in for that may come in the future.
+
+The feature is experimental and talks to the MusicBrainz API, but I still strongly recommend
+enabling it.
+
 ## Credits
 
 resona, **soundcloud/api** and yt-dlp — how login, api-v2 and streams behave. InnerTune and Metrolist
