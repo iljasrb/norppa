@@ -83,9 +83,27 @@ Ownership — whose artist page the scrobble lands on:
 
 Every reading is scored from a feature map of raw indicator values; weights are applied once, at the
 sum, so the same map can be read by the UI and dotted by the trainer. `parse/ScrobbleWeights.kt` holds
-the hand-set table that ships. The bundled `scrobble_model.json` carries the artist vocabulary and
-decorations but `weights: {}`: the fitted table in `measurements/weights-v4-fit.txt` is measured and
-better, and enters the APK only when the asset is re-mined with `SCROBBLE_FITTED_WEIGHTS`.
+the hand-set table that ships, and the bundled `scrobble_model.json` carries `weights: {}` on purpose.
+
+A fitted table does exist (`measurements/weights-v4-fit.txt`, written by the fitting half of
+`ScrobbleEvalTest` to `SCROBBLE_WEIGHTS_OUT`, and it can be put in the APK by re-mining the asset with
+`SCROBBLE_FITTED_WEIGHTS`). It is not shipped, because it is fitted on MusicBrainz gold and does not
+carry to the distribution the app actually sees:
+
+| table | full split, artist / title / both | 479 real SoundCloud uploads, artist / title / both |
+|---|---|---|
+| hand-set (ships) | 98.4 % / 99.2 % / 98.0 % | **59.3 % / 31.1 % / 21.3 %** |
+| fitted | **98.7 % / 99.5 % / 98.3 %** | 57.2 % / 30.1 % / 20.9 % |
+
+`measurements/eval-v4-fixes.txt`, `eval-v4-fixes-fitted.txt`, `eval-silver-hand-set.txt` and
+`eval-silver-fitted.txt` are those four runs. The fit wins on the catalogue rows and loses where the
+parser meets uploads, and it inverts a designed prior while doing it: `titleIsKnownArtist` goes from
+-1.6 to +0.17, so "the side we would keep as a song is itself a known act" stops arguing that the dash
+is flipped — which is the defence against a song title that happens to be an act name ("Vienna",
+"Respect"). `BundledModelTest.aKnownActBeatsAnUnknownOne` pins that guarantee and fails under the
+fitted table. The 479 rows are few (one standard deviation is ~11 rows), so the honest reading is that
+the fit is unproven outside its own benchmark, not that it is proven worse: shipping it needs a fit
+weighted towards real uploads, and a larger verified SoundCloud set than this.
 
 The vocabulary is bundled, never learned per phone: one phone's observation swings orientation
 decisions without resolving anything. Per-phone learning is restricted to decorations, and a word
@@ -182,15 +200,17 @@ Harness knobs:
   produced it, which is where every parser fix is aimed from.
 - `SCROBBLE_WEIGHTS_IN` scores a fitted table on the same held-out rows as the shipped one.
 
-On the full held-out split of `mb_version.jsonl` (138 605 rows) the current parser measures artist field
+On the full held-out split of `mb_version.jsonl` (138 605 rows) the shipped parser measures artist field
 exact 98.4 %, credit as a set 98.4 %, title exact 99.2 %, both exact 98.0 %; the same rows with smart
 scrobbling off give 50.4 % artist and 3.1 % both, which is what the feature is worth. The runs are in
 `measurements/`: `eval-v4-fixes.txt` is the current parser, `eval-v4-final.txt` the parser before the
-read-it-as-typed fixes, `eval-v4-fitted.txt` with the fitted weight table, and `eval-v1…v3` older
-passes.
+read-it-as-typed fixes, `eval-v4-fitted.txt` with the fitted weight table on the older parser, and
+`eval-v1…v3` older passes.
 
-Accuracy is measured on MusicBrainz recordings, which is a friendlier distribution than a random
-SoundCloud upload; the one real-SoundCloud check is the 479 verified uploads of `silver_sc.jsonl`.
+Accuracy on MusicBrainz recordings is a friendlier distribution than a random SoundCloud upload, and the
+gap is large: the same parser scores 59.3 % artist and 21.3 % both on the 479 verified uploads of
+`silver_sc.jsonl`, which is the only real-upload check there is. Read the catalogue numbers as "how well
+it reads clean titles", and the SoundCloud numbers as "how much of the mess it survives".
 
 ## What is still wrong
 
@@ -203,8 +223,10 @@ The cases that cannot be fixed locally are the ones where the act is not in the 
 remix of somebody else's record uploads as `Troy (John Creamer & Stephane K Remix)` and only the
 catalogue can say whose record it is. The known heuristic edges are the vocabulary (`Vienna` and
 `Respect` exist as acts, so a title side that happens to be one looks like a known name), the version
-canonicalisation that rewrites some spellings the release keeps, and the tick window above, which drops
-listening time when the player delivers position updates late.
+canonicalisation that rewrites some spellings the release keeps, the tick window above, which drops
+listening time when the player delivers position updates late, and the weights themselves, which were
+hand-set against the buckets above and are the one part of the parser no real-upload corpus has ever
+been fitted on.
 
 Not shipped: the ML labeller in `tools/scrobble-labeller/` (its bar is in its `TRAINING.md`), per-account
 training on user data, and the music state in the timeline rail, which does not yet show where the audio
