@@ -470,6 +470,7 @@ private fun NowPlayingPane(
     onToggleLike: () -> Unit,
     onOpenArtist: (Long) -> Unit,
 ) {
+    val context = LocalContext.current
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -541,7 +542,12 @@ private fun NowPlayingPane(
                     }
                 }
                 Spacer(Modifier.width(12.dp))
-                LikeButton(liked = liked, onToggle = onToggleLike)
+                ShareLikePair(
+                    shareEnabled = TrackLinks.permalink(track) != null,
+                    onShare = { shareTrack(context, TrackLinks.permalink(track)) },
+                    liked = liked,
+                    onToggleLike = onToggleLike,
+                )
             }
         }
     }
@@ -635,9 +641,13 @@ private fun SeekBlock(
             .padding(horizontal = 16.dp)
             .systemGestureExclusion(),
     ) {
-        // The controls are ours; the gestures, the keyboard and TalkBack are still the Slider's.
+        // A thin round-capped line with a vertical pill handle, which is what the reference player
+        // draws. The gestures, the keyboard and TalkBack are still the Slider's: only the drawing of
+        // the track and the handle is ours.
         val sliderState = rememberSliderState(value = fraction)
         sliderState.value = fraction
+        val playedColor = MaterialTheme.colorScheme.primary
+        val restColor = MaterialTheme.colorScheme.surfaceContainerHighest
         Slider(
             state = sliderState,
             onValueChange = onValueChange,
@@ -645,29 +655,24 @@ private fun SeekBlock(
             thumb = {
                 Box(
                     Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
+                        .size(width = 5.dp, height = 22.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(playedColor),
                 )
             },
-            track = { sliderState ->
-                val played = sliderState.value.coerceIn(0f, 1f)
-                val color = MaterialTheme.colorScheme.primary
-                val rest = MaterialTheme.colorScheme.surfaceContainerHighest
+            track = { state ->
+                val played = state.value.coerceIn(0f, 1f)
                 Canvas(
                     Modifier
                         .fillMaxWidth()
-                        .height(6.dp),
+                        .height(4.dp),
                 ) {
-                    val height = size.height
-                    val top = (size.height - height) / 2f
-                    val radius = CornerRadius(height / 2f, height / 2f)
-                    drawRoundRect(rest, topLeft = Offset(0f, top), size = Size(size.width, height), cornerRadius = radius)
+                    val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                    drawRoundRect(restColor, cornerRadius = radius, size = Size(size.width, size.height))
                     drawRoundRect(
-                        color,
-                        topLeft = Offset(0f, top),
-                        size = Size(size.width * played, height),
+                        playedColor,
                         cornerRadius = radius,
+                        size = Size(size.width * played, size.height),
                     )
                 }
             },
@@ -717,12 +722,8 @@ private fun ActionRows(
     onExportOriginal: () -> Unit,
     onDetails: () -> Unit,
 ) {
-    val context = LocalContext.current
     val active = download != null && download.isActive
     val cached = download?.isComplete == true
-    // Only a track that still knows its page can be shared: one recovered from a download with no
-    // stored JSON has no permalink.
-    val shareLink = TrackLinks.permalink(track)
     var downloadMenu by remember { mutableStateOf(false) }
 
     Column(
@@ -820,18 +821,6 @@ private fun ActionRows(
                         )
                     }
                 }
-            }
-            // A dead-looking pill in a fixed slot says the track has no page without moving the row
-            // around, which is why it is disabled rather than hidden.
-            ActionPill(
-                onClick = { shareTrack(context, shareLink) },
-                enabled = shareLink != null,
-            ) {
-                Icon(
-                    Icons.Filled.Share,
-                    contentDescription = "Share track",
-                    modifier = Modifier.size(20.dp),
-                )
             }
             ActionPill(onClick = onAddToPlaylist) {
                 Icon(
@@ -1023,7 +1012,7 @@ private fun PaneSegments(
     ButtonGroup(
         overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
         modifier = modifier.height(44.dp),
-        horizontalArrangement = Arrangement.spacedBy(0.dp),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // No weights: the group is only as wide as its two words, so it can sit in the middle of the
@@ -1066,7 +1055,7 @@ private fun ShuffleRepeatGroup(
     ButtonGroup(
         overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
         modifier = modifier.height(52.dp),
-        horizontalArrangement = Arrangement.spacedBy(0.dp),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         customItem(
@@ -1156,7 +1145,7 @@ private fun TransportGroup(
     ButtonGroup(
         overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
         modifier = modifier.height(TransportHeight),
-        horizontalArrangement = Arrangement.spacedBy(0.dp),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         customItem(
@@ -1281,6 +1270,53 @@ private fun TransportGroup(
     }
 }
 
+/**
+ * Share and like as the pair of squares the reference player puts beside the title: two rounded
+ * squares side by side, so the two things you do with a track you are holding are one glance away.
+ */
+@Composable
+private fun ShareLikePair(
+    shareEnabled: Boolean,
+    onShare: () -> Unit,
+    liked: Boolean,
+    onToggleLike: () -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        SquareAction(
+            onClick = onShare,
+            enabled = shareEnabled,
+            contentDescription = "Share track",
+        ) {
+            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(22.dp))
+        }
+        LikeButton(liked = liked, onToggle = onToggleLike)
+    }
+}
+
+/** One 46dp rounded square, for the buttons that sit in a pair beside the title. */
+@Composable
+private fun SquareAction(
+    onClick: () -> Unit,
+    contentDescription: String,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.size(46.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (enabled) {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+        },
+        enabled = enabled,
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
+    }
+}
+
 /** The favourite button beside the title: a rounded square, and a bounce when it takes. */
 @Composable
 private fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
@@ -1315,7 +1351,7 @@ private fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
     )
     Surface(
         onClick = onToggle,
-        modifier = Modifier.size(52.dp),
+        modifier = Modifier.size(46.dp),
         shape = RoundedCornerShape(16.dp),
         color = container,
         contentColor = tint,
