@@ -19,3 +19,6 @@ local.properties
 
 # Kotlin IDE session state
 /.kotlin/
+
+# Python bytecode from the local labeller tool
+__pycache__/
