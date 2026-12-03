@@ -59,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -71,8 +72,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -99,6 +106,11 @@ import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.LinkTarget
 import app.norppa.playback.PlaybackConnection
 import app.norppa.ui.components.Artwork
+import app.norppa.ui.components.BottomSheet
+import app.norppa.ui.components.BottomSheetState
+import app.norppa.ui.components.COLLAPSED_ANCHOR
+import app.norppa.ui.components.PlayerSheetSurface
+import app.norppa.ui.components.rememberBottomSheetState
 import app.norppa.ui.screens.ArtistScreen
 import app.norppa.ui.screens.DownloadsScreen
 import app.norppa.ui.screens.FeedScreen
@@ -143,42 +155,12 @@ class AppActions(
 val LocalAppActions = staticCompositionLocalOf<AppActions> { error("no AppActions") }
 
 /**
- * The single value that describes the now-playing surface: 0f is the bar sitting above the tabs, 1f
- * is the player filling the screen. Every position, size, radius and alpha below is a function of it,
- * so the bar and the player are not two surfaces that have to be kept in step — they are one surface
- * at two ends of the same number, composed once and never rebuilt.
+ * The bar sits on the navigation bar, edge to edge, with only its top corners rounded — the shape a
+ * sheet takes when it is docked rather than floating. It is drawn by the sheet, not beside it, so the
+ * radius, the colour and the elevation are the same object before and after the panel opens.
  */
-class NowPlayingDrag(
-    val progress: () -> Float,
-    /** Positive is downward. The surface follows the finger; nothing is animated while it moves. */
-    val dragBy: (deltaPx: Float) -> Unit,
-    /** The finger left: decide on distance or velocity and settle. */
-    val release: (velocityPxPerSecond: Float) -> Unit,
-    val open: () -> Unit,
-    val close: () -> Unit,
-)
-
-val LocalNowPlayingDrag = staticCompositionLocalOf<NowPlayingDrag?> { null }
-
-/**
- * The one spec for opening and for closing, so they cannot drift apart. Damped rather than critical:
- * the panel is allowed to overshoot by a couple of dp and settle, which is what makes it feel like it
- * was thrown rather than scheduled.
- */
-internal val NowPlayingSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 380f)
-
-/** Share of the travel that counts as a drag rather than a tap: half a screen up, or back down. */
-private const val NowPlayingTravelFraction = 0.5f
-
-/** Past this the release commits even without distance; below it, the distance decides. */
-private const val NowPlayingFlingVelocity = 900f
-
-/** A release past this share of the way open stays open. */
-internal const val NowPlayingCommitProgress = 0.45f
-
-/** Where one part of the panel starts and stops appearing, as a share of the opening. */
-internal fun ramp(progress: Float, from: Float, to: Float): Float =
-    ((progress - from) / (to - from)).coerceIn(0f, 1f)
+private val BarCorner = 22.dp
+private val BarElevation = 8.dp
 
 private data class Tab(val route: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
@@ -213,58 +195,16 @@ fun AppRoot(
     val showingPlayer = playbackState.current != null
     // The player is an overlay rather than a nav destination: Home (or whichever screen you came
     // from) stays composed underneath, so pulling the player down reveals it instead of black.
-    // Opening and closing are this one value, and so is every pixel of the surface below. A drag
-    // writes into [dragging] so the panel follows the finger exactly; a release hands the value back
-    // to the spring.
-    val progress = remember { Animatable(0f) }
-    var dragging by remember { mutableFloatStateOf(-1f) }
-    val scope = rememberCoroutineScope()
-    val expanded by remember { derivedStateOf { progress.targetValue > 0.5f } }
-    val surfaceProgress = if (dragging >= 0f) dragging else progress.value
-    val travelPx = with(LocalDensity.current) {
-        (LocalConfiguration.current.screenHeightDp.dp * NowPlayingTravelFraction).toPx()
-    }
-
-    fun openPlayer() {
-        dragging = -1f
-        scope.launch { progress.animateTo(1f, NowPlayingSpring) }
-    }
-
-    fun closePlayer() {
-        dragging = -1f
-        scope.launch { progress.animateTo(0f, NowPlayingSpring) }
-    }
-
-    val nowPlayingDrag = remember(progress, travelPx) {
-        NowPlayingDrag(
-            progress = { if (dragging >= 0f) dragging else progress.value },
-            dragBy = { deltaPx ->
-                val from = if (dragging >= 0f) dragging else progress.value
-                dragging = (from - deltaPx / travelPx).coerceIn(0f, 1f)
-            },
-            release = { velocity ->
-                val settled = dragging >= 0f
-                val at = if (dragging >= 0f) dragging else progress.value
-                dragging = -1f
-                val open = when {
-                    velocity <= -NowPlayingFlingVelocity -> true
-                    velocity >= NowPlayingFlingVelocity -> false
-                    else -> at >= NowPlayingCommitProgress
-                }
-                scope.launch {
-                    if (settled) progress.snapTo(at)
-                    progress.animateTo(if (open) 1f else 0f, NowPlayingSpring)
-                }
-            },
-            open = ::openPlayer,
-            close = ::closePlayer,
-        )
-    }
+    //
+    // Opening and closing are one Animatable inside a [BottomSheetState], and every pixel of the
+    // surface is a function of it. The state itself is created further down, where the height of the
+    // window is known; this holder lets the actions above open the player before that.
+    var sheetState by remember { mutableStateOf<BottomSheetState?>(null) }
 
     val actions = remember(nav) {
         AppActions(
             play = { tracks, index, station -> playback.play(tracks, index, station) },
-            openPlayer = { openPlayer() },
+            openPlayer = { sheetState?.expandSoft() },
             openPlaylist = { key -> nav.navigate("playlist/$key") },
             openArtist = { id -> nav.navigate("artist/$id") },
             openLiked = { nav.navigate("liked") },
@@ -304,7 +244,7 @@ fun AppRoot(
                 // The player is the app's track screen; it is an overlay, so the link opens it over
                 // whatever is underneath, and back closes it the way it always does.
                 playback.play(listOf(target.track), 0)
-                openPlayer()
+                sheetState?.expandSoft()
             }
             is LinkTarget.Artist -> nav.openAsRoot("artist/${target.id}")
             is LinkTarget.Playlist -> nav.openAsRoot("playlist/${target.key}")
@@ -318,12 +258,29 @@ fun AppRoot(
         deepLinks.consumeMessage()
     }
 
-    val bottomInset: Dp = (if (showTabs) Dimens.navBarHeight else 0.dp) +
-        if (showingPlayer && !expanded) Dimens.nowPlayingBarHeight else 0.dp
+    // What every list must leave clear: the tabs, and the bar on top of them.
+    val barSpace = if (showingPlayer) Dimens.nowPlayingBarHeight else 0.dp
+    val tabsSpace = if (showTabs) Dimens.navBarHeight else 0.dp
+    val bottomInset: Dp = tabsSpace + barSpace
 
     CompositionLocalProvider(LocalAppActions provides actions, LocalBottomInset provides bottomInset) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // One state for the whole surface: collapsedBound is the bar's footprint (its own height
+            // plus the tabs it sits on), expandedBound is the window. It is not dismissible, because
+            // closing the player means going back to the bar, never throwing the track away.
+            val state = if (showingPlayer) {
+                rememberBottomSheetState(
+                    dismissedBound = 0.dp,
+                    collapsedBound = tabsSpace + Dimens.nowPlayingBarHeight,
+                    expandedBound = maxHeight,
+                    initialAnchor = COLLAPSED_ANCHOR,
+                    isDismissible = false,
+                )
+            } else {
+                null
+            }
+            SideEffect { sheetState = state }
             NavHost(
                 navController = nav,
                 startDestination = start,
@@ -409,21 +366,50 @@ fun AppRoot(
                 }
             }
 
-            if (showingPlayer) {
-                CompositionLocalProvider(LocalNowPlayingDrag provides nowPlayingDrag) {
-                    NowPlayingSurface(
-                        progress = surfaceProgress,
-                        expanded = expanded,
-                        state = playbackState,
-                        showTabs = showTabs,
-                        onToggle = playback::togglePlayPause,
-                        onNext = playback::next,
-                        onClose = ::closePlayer,
-                        onOpen = ::openPlayer,
-                        onDragBy = { nowPlayingDrag.dragBy(it) },
-                        onRelease = { nowPlayingDrag.release(it) },
-                    )
-                }
+            // The surface itself: the bar when collapsed, the player when open, one tree either way.
+            if (state != null) {
+                BottomSheet(
+                    state = state,
+                    modifier = Modifier.fillMaxSize(),
+                    collapsedHeaderHeight = state.collapsedBound,
+                    collapsedCardHeight = Dimens.nowPlayingBarHeight,
+                    preserveContentWhenCollapsed = true,
+                    morphCollapsedContainer = true,
+                    isCollapsedContentClickable = false,
+                    predictiveBack = true,
+                    collapsedContent = {
+                        // The bar is top-aligned inside the header, so the tabs underneath stay
+                        // visible below it and the header is exactly as tall as both.
+                        Box(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .height(Dimens.nowPlayingBarHeight),
+                        ) {
+                            PlayerSheetSurface(
+                                modifier = Modifier.fillMaxSize(),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                cornerRadius = BarCorner,
+                                bottomCornerRadius = 0.dp,
+                                expressive = true,
+                                elevation = BarElevation,
+                                onClick = { state.expandSoft() },
+                            ) {
+                                NowPlayingBarContent(
+                                    state = playbackState,
+                                    onToggle = playback::togglePlayPause,
+                                    onNext = playback::next,
+                                )
+                            }
+                        }
+                    },
+                    content = {
+                        PlayerScreen(
+                            onBack = { state.collapseSoft() },
+                            scroll = state.preUpPostDownNestedScrollConnection,
+                        )
+                    },
+                )
             }
         }
         }
@@ -456,131 +442,8 @@ private fun BottomTabs(current: String?, onSelect: (String) -> Unit) {
 }
 
 /**
- * The now-playing surface: one tree, one value.
- *
- * At 0f it is the bar; at 1f it is the player. The player is composed from the first track rather
- * than from the first tap, so opening it — the first time and every time after — has nothing left to
- * build: its view models, its flows and its artwork are already warm. Nothing is re-created as the
- * surface moves, which is why nothing can blink on the way back down.
- */
-@Composable
-private fun NowPlayingSurface(
-    progress: Float,
-    expanded: Boolean,
-    state: app.norppa.playback.PlaybackUiState,
-    showTabs: Boolean,
-    onToggle: () -> Unit,
-    onNext: () -> Unit,
-    onClose: () -> Unit,
-    onOpen: () -> Unit,
-    onDragBy: (Float) -> Unit,
-    onRelease: (Float) -> Unit,
-) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val screenW = maxWidth
-        val screenH = maxHeight
-        val barH = Dimens.nowPlayingBarHeight - 8.dp
-        val barTop = screenH - (if (showTabs) Dimens.navBarHeight else 0.dp) - 4.dp - barH
-        val cardX = lerp(10.dp, 0.dp, progress)
-        val cardY = lerp(barTop, 0.dp, progress)
-        val cardW = lerp(screenW - 20.dp, screenW, progress)
-        val cardH = lerp(barH, screenH, progress)
-        // The spring overshoots on purpose — that is the bounce — and the card's position is
-        // allowed to follow it. A corner radius and an elevation are not: past the end of the
-        // travel they interpolate to negative, and a negative corner makes RoundedCornerShape
-        // throw the moment the layer is measured.
-        val settled = progress.coerceIn(0f, 1f)
-        val shape = RoundedCornerShape(lerp(Dimens.nowPlayingCorner, 0.dp, settled))
-        val elevation = lerp(12.dp, 0.dp, settled)
-        val barAlpha = 1f - ramp(progress, 0.02f, 0.26f)
-
-        // The page behind dims as the panel takes the screen. It owns no gestures, so a tap outside
-        // the card still belongs to the list underneath.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.32f * progress)),
-        )
-
-        Box(
-            Modifier
-                .offset { IntOffset(cardX.roundToPx(), cardY.roundToPx()) }
-                .size(cardW, cardH)
-                .shadow(elevation, shape)
-                .clip(shape)
-                .background(MaterialTheme.colorScheme.background)
-                .then(if (expanded) Modifier else Modifier.pullToOpen(onOpen, onDragBy, onRelease)),
-        ) {
-            // The bar, alive from the start and faded out early. Its artwork is the one the player
-            // will show, so the image is already in memory before the panel grows.
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(barH)
-                    .graphicsLayer { alpha = barAlpha },
-            ) {
-                NowPlayingBarContent(state = state, onToggle = onToggle, onNext = onNext)
-            }
-            // The player, laid out at full size and pinned to the card's bottom-left: as the card
-            // grows upward the player is revealed rather than re-measured. Its own parts fade in on
-            // their own schedule, so the eye reads the cover first, then the words, then the buttons.
-            Box(
-                Modifier
-                    .requiredSize(screenW, screenH)
-                    .align(Alignment.BottomStart),
-            ) {
-                PlayerScreen(onBack = onClose, active = expanded, reveal = progress)
-            }
-        }
-    }
-}
-
-/**
- * Claiming the surface while it is the bar: a tap opens, a pull up follows the finger. The events are
- * taken on the *initial* pass, so the player sitting inside the card — which is already composed and
- * only 70dp tall down here — never sees them. Once the panel is open this modifier is not installed
- * at all and everything inside works normally.
- */
-private fun Modifier.pullToOpen(
-    onOpen: () -> Unit,
-    onDragBy: (Float) -> Unit,
-    onRelease: (Float) -> Unit,
-): Modifier = pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        down.consume()
-        var travel = 0f
-        var lastY = down.position.y
-        var lastAt = down.uptimeMillis
-        var velocity = 0f
-        var dragging = false
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            val dy = change.position.y - lastY
-            lastY = change.position.y
-            if (abs(dy) >= 1f) {
-                val dt = (change.uptimeMillis - lastAt).coerceAtLeast(1L)
-                velocity = dy / dt * 1000f
-                lastAt = change.uptimeMillis
-            }
-            travel += dy
-            if (!dragging && abs(travel) > viewConfiguration.touchSlop) dragging = true
-            if (!change.pressed) {
-                if (dragging) onRelease(velocity) else onOpen()
-                break
-            }
-            if (dragging) {
-                change.consume()
-                onDragBy(dy)
-            }
-        }
-    }
-}
-
-/**
  * The bar as it looks on its own: cover, words, play and next, and the one progress line. The card
- * it sits in is provided by [NowPlayingSurface] — the same card that becomes the player.
+ * it sits in is provided by the sheet — the same card that becomes the player.
  */
 @Composable
 private fun NowPlayingBarContent(
@@ -602,13 +465,14 @@ private fun NowPlayingBarContent(
         label = "nowPlayingPlayed",
     )
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.fillMaxSize()) {
+        Row(
+            Modifier
+                .fillMaxSize()
+                .padding(start = 8.dp, end = 6.dp, top = 8.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             AnimatedContent(
                 targetState = track.id,
                 modifier = Modifier.size(Dimens.nowPlayingCover),
@@ -670,8 +534,13 @@ private fun NowPlayingBarContent(
                 )
             }
         }
-        Spacer(Modifier.height(5.dp))
-        PlayedLine(played)
+        // The one progress line, on the card's bottom edge, where a bar's progress belongs.
+        PlayedLine(
+            played,
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        )
     }
 }
 
@@ -691,12 +560,11 @@ private fun BarButton(onClick: () -> Unit, content: @Composable () -> Unit) {
 
 /** The one progress indicator, sitting on the card's bottom edge: 3dp tall, both ends rounded. */
 @Composable
-private fun PlayedLine(fraction: Float) {
+private fun PlayedLine(fraction: Float, modifier: Modifier = Modifier) {
     val played = MaterialTheme.colorScheme.primary
     val unplayed = MaterialTheme.colorScheme.surfaceContainerHighest
     Canvas(
-        Modifier
-            .fillMaxWidth()
+        modifier
             .height(3.dp)
             .padding(horizontal = 2.dp),
     ) {
