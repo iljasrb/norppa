@@ -5,6 +5,12 @@
 <h1 align="center">norppa</h1>
 
 <p align="center">
+  <img src="home/screenshots/home.png" alt="Home feed" width="30%">
+  <img src="home/screenshots/player.png" alt="Player" width="30%">
+  <img src="home/screenshots/details.png" alt="Track details" width="30%">
+</p>
+
+<p align="center">
   A small Material 3 SoundCloud client for Android. Feed, search, likes, playlists and offline
   downloads. This is seriously a fucking beta, you can get your precious account banned!
 </p>
