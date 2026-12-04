@@ -2,19 +2,27 @@ package app.norppa.data.scrobble
 
 import app.norppa.BuildConfig
 import app.norppa.di.PlainClient
-import kotlinx.coroutines.Dispatchers
+import app.norppa.data.scrobble.parse.Text
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import javax.inject.Inject
-import javax.inject.Singleton
+import okhttp3.Response
 
 /**
  * The questions smart scrobbling can ask a catalogue.
@@ -31,10 +39,22 @@ interface MbCatalogue {
 /**
  * An act the catalogue knows, as it spells it and with its MBID when it has one: the spelling is what
  * the scrobble carries, the MBID is what lets a service split a credit list.
+ *
+ * [exact] is the difference between "the catalogue has an act of exactly this name (or files an alias
+ * of it under exactly this name)" and "the catalogue returned its closest guess". Only the first is
+ * evidence: MusicBrainz answers `artist:"We Will Rock You"` with a cast recording that scores 100 and
+ * is not an act called that at all.
  */
-data class MbArtistName(val name: String, val mbid: String = "")
+data class MbArtistName(
+    val name: String,
+    val mbid: String = "",
+    /** Whether the name — or one of the act's aliases — is exactly the name that was asked about. */
+    val exact: Boolean = false,
+)
 
-/** A recording MusicBrainz is prepared to name. [score] is relative to that result set, not absolute. */
+/**
+ * A recording MusicBrainz is prepared to name. [score] is relative to that result set, not absolute.
+ */
 data class MbTrack(
     val artist: String,
     val title: String,
@@ -49,23 +69,51 @@ data class MbTrack(
     val mbid: String = "",
     /** The MBIDs of the acts on the recording's credit, in credit order: what a service needs to split it. */
     val artistMbids: List<String> = emptyList(),
+    /** The first release the recording appeared on, as "1980", "1980-01" or "1980-01-22". */
+    val firstReleaseDate: String = "",
 )
 
 /**
  * MusicBrainz, for the uploads the local rules cannot place.
  *
- * It is a public service with a one-request-per-second budget and no key: requests are spaced, a 503
- * is retried twice and then given up on, and every answer is cached by the caller so a track is
- * looked up once in its life rather than once per play.
+ * It is a public service with a one-request-per-second budget and no key, so every rule the service
+ * asks for is enforced here rather than trusted to the caller:
+ *
+ *  - **pace** — one request at a time, never two less than [MIN_GAP_MS] apart, measured from the start
+ *    of the previous one. The documented allowance is one per second per IP and exceeding it is
+ *    answered with 503 for *every* request until the rate drops, not with a few dropped ones.
+ *  - **identify** — a real User-Agent with a contact URL. A missing one is answered with 403, which no
+ *    amount of retrying fixes.
+ *  - **wait** — a [THROTTLED] answer carries `Retry-After`; the client honours it instead of guessing,
+ *    and retries at most [RETRIES] times with a growing delay.
+ *  - **give up** — a malformed query (400, 500), a bad User-Agent (403) and a missing entity (404) are
+ *    final. Retrying an identical query that the search server could not parse fails identically.
+ *  - **stop when cancelled** — the call is enqueued, not executed, so a dialogue that runs out of time
+ *    or is thrown away cancels the socket instead of leaving it to finish.
+ *
+ * Every answer is cached by the caller so a track is looked up once in its life rather than once per
+ * play.
  */
 @Singleton
 class MusicBrainzClient @Inject constructor(
-    @PlainClient private val client: OkHttpClient,
+    @PlainClient client: OkHttpClient,
     private val json: Json,
 ) : MbCatalogue {
 
+    /**
+     * This client's own copy of the app's client: same pool and dispatcher, but with a whole-call
+     * timeout. The search server gives a query three seconds before it gives up on it, so a call still
+     * open after [CALL_TIMEOUT_MS] is not going to answer.
+     */
+    private val http: OkHttpClient = client.newBuilder()
+        .callTimeout(CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .build()
+
+    /** One request at a time, so the rate limit is a property of the process and not of a caller. */
     private val gate = Mutex()
-    private var lastCall = 0L
+
+    /** When the next request may start. Set from the *start* of the previous one. */
+    private var nextAllowedAt = 0L
 
     /** Look a recording up by ISRC: no fuzzy matching, so the answer is exact when it exists. */
     override suspend fun byIsrc(isrc: String): MbTrack? {
@@ -74,15 +122,17 @@ class MusicBrainzClient @Inject constructor(
             .addQueryParameter("fmt", "json")
             .addQueryParameter("inc", "artist-credits")
             .build()
-        return fetch(url.toString())?.recordings?.firstOrNull()?.toMbTrack()
+        // An ISRC legitimately maps to several recordings (the same recording re-released); the first
+        // is the one the service lists first, and any of them is exact.
+        return fetch(url.toString())?.recordings?.firstNotNullOfOrNull { it.toMbTrack() }
     }
 
     /**
      * One question, answered as a ranked list.
      *
-     * The score MusicBrainz returns is relative to that result set — the top hit is always 100 — so a
-     * caller has to re-rank locally instead of trusting it. [comment] and [lengthMs] are what make
-     * that possible.
+     * The score MusicBrainz returns is relative to that result set — the top hit is always 100, and a
+     * 100 can come from an alias, a typo or a literal name match — so a caller has to re-rank locally
+     * instead of trusting it. [comment], [lengthMs] and [firstReleaseDate] are what make that possible.
      */
     override suspend fun searchRecordings(query: String, limit: Int): List<MbTrack> {
         val url = HOST.toHttpUrl().newBuilder()
@@ -102,56 +152,127 @@ class MusicBrainzClient @Inject constructor(
      * This is the question that settles a credit list: "Maker" existing as an artist is evidence the
      * dash prefix is a name and not part of the song, the canonical spelling is what the scrobble
      * should carry, and the MBID is what a scrobbling service needs to file the play under that act
-     * instead of a parsed string.
+     * instead of a parsed string. It is also how an inverted reading is caught — the side the parser
+     * kept as the song is put through the same question.
+     *
+     * Both `artist:` and `alias:` are asked: an uploader's name for an act is often one of the act's
+     * other names, and the catalogue files the act under its own spelling of it.
      */
     override suspend fun artistNamed(name: String): MbArtistName? {
+        val written = name.trim()
+        if (written.isEmpty()) return null
+        val escaped = written.escapeQuery()
         val url = HOST.toHttpUrl().newBuilder()
             .addPathSegments("ws/2/artist")
-            .addQueryParameter("query", "artist:\"${name.escapeQuery()}\"")
+            .addQueryParameter("query", "artist:\"$escaped\" OR alias:\"$escaped\"")
             .addQueryParameter("fmt", "json")
-            .addQueryParameter("limit", "1")
+            .addQueryParameter("limit", ARTIST_CANDIDATES.toString())
             .build()
-        return fetch(url.toString())?.artists?.firstOrNull()
-            ?.takeIf { it.score >= ARTIST_SCORE }
-            ?.let { MbArtistName(name = it.name, mbid = mbidOf(it.id)) }
-            ?.takeIf { it.name.isNotBlank() }
+        val found = fetch(url.toString())?.artists.orEmpty()
+            .filter { it.score >= ARTIST_SCORE }
+            .mapNotNull { it.toMbArtistName(written) }
+        // An answer that is exactly the name asked about is the answer — including when it arrived as
+        // one of the act's aliases. Anything else is a near miss that still has to look like the name,
+        // or it is the catalogue's nearest popular act sitting in for one it does not hold.
+        return found.firstOrNull { it.exact }
+            ?: found.firstOrNull { Text.similarity(it.name, written) >= ARTIST_LOOKS_ALIKE }
     }
 
-    private suspend fun fetch(url: String): MbResponse? = gate.withLock {
-        // One request per second, and the gap measured from the end of the last one.
-        val wait = RATE_LIMIT_MS - (System.currentTimeMillis() - lastCall)
-        if (wait > 0) delay(wait)
+    // ---------------------------------------------------------------------------------------------
+    // The wire
+    // ---------------------------------------------------------------------------------------------
+
+    /** What one HTTP attempt came back with: an answer, or a reason to try again. */
+    private class Attempt(
+        val body: MbResponse? = null,
+        val retryable: Boolean = false,
+        /** The service's own `Retry-After`, when it sent one. */
+        val retryAfterMs: Long = 0L,
+    )
+
+    /**
+     * One question, paced, retried while the service says the failure was its own, and cancelled with
+     * the coroutine that asked.
+     */
+    private suspend fun fetch(url: String): MbResponse? {
         var attempt = 0
-        var answer: MbResponse? = null
-        while (attempt <= RETRIES && answer == null) {
-            answer = withContext(Dispatchers.IO) { request(url) }
-            lastCall = System.currentTimeMillis()
-            if (answer == null && attempt < RETRIES) {
-                attempt++
-                delay(1_500L * attempt)
-            } else {
-                break
-            }
+        while (true) {
+            val answer = call(url)
+            answer.body?.let { return it }
+            if (!answer.retryable || attempt >= RETRIES) return null
+            attempt++
+            // The service's own number when it gave one, and a growing guess when it did not.
+            val backoff = maxOf(answer.retryAfterMs, BACKOFF_MS shl (attempt - 1))
+            delay(backoff.coerceAtMost(MAX_BACKOFF_MS))
         }
-        answer
     }
 
-    private fun request(url: String): MbResponse? = runCatching {
+    /** One HTTP attempt, spaced from the one before it. */
+    private suspend fun call(url: String): Attempt = gate.withLock {
+        val wait = nextAllowedAt - System.currentTimeMillis()
+        if (wait > 0) delay(wait)
+        nextAllowedAt = System.currentTimeMillis() + MIN_GAP_MS
+        attempt(url)
+    }
+
+    private suspend fun attempt(url: String): Attempt {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
             .header("Accept", "application/json")
             .get()
             .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@use null
-            val text = response.body?.string().orEmpty()
-            json.decodeFromString(MbResponse.serializer(), text)
+        val call = http.newCall(request)
+        val response = try {
+            // Enqueued rather than executed, so the coroutine that asked is the one that decides when
+            // the request is over: a dialogue that ran out of budget hangs up instead of waiting.
+            suspendCancellableCoroutine<Response> { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, error: IOException) {
+                        if (continuation.isActive) continuation.resumeWithException(error)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (continuation.isActive) continuation.resume(response) else response.close()
+                    }
+                })
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: IOException) {
+            // A dropped connection is worth one more try; a cancelled call is not an answer at all.
+            return Attempt(retryable = true)
         }
-    }.getOrNull()
+        return response.use { answer ->
+            val code = answer.code
+            if (!answer.isSuccessful) {
+                return@use Attempt(
+                    retryable = code in RETRYABLE,
+                    retryAfterMs = answer.header("Retry-After")?.retryAfterMs() ?: 0L,
+                )
+            }
+            val text = answer.body?.string().orEmpty()
+            // A body the client cannot read will not read better on a second attempt.
+            Attempt(body = runCatching { json.decodeFromString(MbResponse.serializer(), text) }.getOrNull())
+        }
+    }
+
+    /** `Retry-After` is either a number of seconds or an HTTP date; only the number is common here. */
+    private fun String.retryAfterMs(): Long =
+        trim().toLongOrNull()?.takeIf { it >= 0 }?.times(1_000L) ?: 0L
+
+    // ---------------------------------------------------------------------------------------------
+    // The payload
+    // ---------------------------------------------------------------------------------------------
 
     /** Quotes and backslashes would break the Lucene query MusicBrainz parses. */
-    private fun String.escapeQuery(): String = replace("\\", "\\\\").replace("\"", "\\\"")
+    private fun String.escapeQuery(): String = buildString(length) {
+        this@escapeQuery.forEach { character ->
+            if (character in LUCENE_SPECIAL) append('\\')
+            append(character)
+        }
+    }
 
     private fun MbRecording.toMbTrack(): MbTrack? {
         val artist = artistCredit.joinToString(separator = "") { it.name + it.joinphrase }.trim()
@@ -164,7 +285,15 @@ class MusicBrainzClient @Inject constructor(
             comment = disambiguation,
             mbid = mbidOf(id),
             artistMbids = artistCredit.map { mbidOf(it.artist.id) }.filter { it.isNotEmpty() }.distinct(),
+            firstReleaseDate = firstReleaseDate.orEmpty(),
         )
+    }
+
+    private fun MbArtist.toMbArtistName(written: String): MbArtistName? {
+        if (name.isBlank()) return null
+        val key = Text.fold(written)
+        val exact = Text.fold(name) == key || aliases.any { Text.fold(it.name) == key }
+        return MbArtistName(name = name.trim(), mbid = mbidOf(id), exact = exact)
     }
 
     /**
@@ -186,7 +315,15 @@ class MusicBrainzClient @Inject constructor(
     )
 
     @Serializable
-    private data class MbArtist(val id: String = "", val name: String = "", val score: Int = 0)
+    private data class MbArtist(
+        val id: String = "",
+        val name: String = "",
+        val score: Int = 0,
+        val aliases: List<MbAlias> = emptyList(),
+    )
+
+    @Serializable
+    private data class MbAlias(val name: String = "", val locale: String = "")
 
     @Serializable
     private data class MbRecording(
@@ -195,6 +332,7 @@ class MusicBrainzClient @Inject constructor(
         val title: String = "",
         val length: Long? = null,
         val disambiguation: String = "",
+        @SerialName("first-release-date") val firstReleaseDate: String? = null,
         @SerialName("artist-credit") val artistCredit: List<MbCredit> = emptyList(),
     )
 
@@ -211,15 +349,46 @@ class MusicBrainzClient @Inject constructor(
 
     private companion object {
         const val HOST = "https://musicbrainz.org"
-        const val RATE_LIMIT_MS = 1_100L
+
+        /**
+         * The documented allowance is one request per second per IP; a little over a second leaves room
+         * for the round trip that the service measures separately.
+         */
+        const val MIN_GAP_MS = 1_150L
+
+        /** How long one call may stay open before it is abandoned. */
+        const val CALL_TIMEOUT_MS = 8_000L
+
+        /** Attempts after the first, for answers that say "not now" rather than "not ever". */
         const val RETRIES = 2
+
+        const val BACKOFF_MS = 1_000L
+        const val MAX_BACKOFF_MS = 8_000L
+
+        /**
+         * 503 is the documented throttle; 429 is its HTTP-standard spelling; 502/504 mean the proxy in
+         * front of the service lost the answer, not that the question was wrong.
+         */
+        val RETRYABLE = setOf(429, 502, 503, 504)
 
         /** A name is taken as an artist only when the search is this sure of it. */
         const val ARTIST_SCORE = 85
 
+        /** How many artists one name question may return, for the aliases to be considered at all. */
+        const val ARTIST_CANDIDATES = 5
+
+        /** A near miss still has to be spelled like the name it is standing in for. */
+        const val ARTIST_LOOKS_ALIKE = 0.6
+
         val MBID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
-        /** MusicBrainz asks for a real client string with somewhere to complain. */
+        /** Lucene's own special characters: they are syntax unless they are escaped. */
+        val LUCENE_SPECIAL = "+-&|!(){}[]^\"~*?:\\/".toSet()
+
+        /**
+         * MusicBrainz asks for a real client string with somewhere to complain. A request without one
+         * is answered with 403, which is a bug in the client and not something to retry.
+         */
         val USER_AGENT = "norppa/${BuildConfig.VERSION_NAME} ( https://github.com/iljasrb/norppa )"
     }
 }
