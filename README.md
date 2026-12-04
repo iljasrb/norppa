@@ -36,8 +36,13 @@ and sends advanced data fields to supported services like ListenBrainz.
 Benchmarked offline on 138k real upload titles, the hit rate is about 98% — no user data is
 used to train the model, though an opt-in for that may come in the future.
 
-The feature is experimental and talks to the MusicBrainz API, but I still strongly recommend
-enabling it.
+Anything the parser is unsure about is checked against MusicBrainz: whether the artist is a real
+one, whether the two halves of a dash title were swapped by accident, and — when the catalogue holds
+the exact recording — how it spells both of them. A confirmed recording and its artists travel to
+ListenBrainz as MBIDs, so the play lands on the right thing instead of a parsed string. Requests are
+spaced to the API's one-per-second limit and answers are cached, so a track is looked up once.
+
+The feature is experimental, but I still strongly recommend enabling it.
 
 ## Credits
 

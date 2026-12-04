@@ -85,9 +85,12 @@ class TrackNormalizer @Inject constructor(
         // Now-playing has no time to wait for a lookup, and a reading with nothing to gain from one
         // keeps its own answer.
         if (!allowNetwork) return local
-        if (!ScrobbleRules.worthAskingCatalogue(isrc, local.confidence, local.artist)) return local
+        val swap = looksSwapped(parsed)
+        if (!ScrobbleRules.worthAskingCatalogue(isrc, local.confidence, local.artist, swap)) return local
 
-        val found = dialogue(input, parsed, local, isrc, (track.full_duration ?: track.duration).coerceAtLeast(0L))
+        val found = dialogue(
+            input, parsed, local, isrc, (track.full_duration ?: track.duration).coerceAtLeast(0L), swap,
+        )
         remember(key, found)
         found?.let { log(track, it) }
         return found ?: local
@@ -165,6 +168,7 @@ class TrackNormalizer @Inject constructor(
                 isrc = isrc,
                 confidence = parsed.confidence,
                 artist = local.artist,
+                swapSuspected = looksSwapped(parsed),
             ),
         )
     }
@@ -249,6 +253,7 @@ class TrackNormalizer @Inject constructor(
         local: ScrobbleIdentity,
         isrc: String?,
         durationMs: Long,
+        swapSuspected: Boolean,
     ): ScrobbleIdentity? {
         val talk = MusicBrainzDialogue(musicBrainz)
         val baseTitle = local.title.substringBefore(" (").trim()
@@ -270,10 +275,12 @@ class TrackNormalizer @Inject constructor(
             version = local.version?.canonical,
             alternatives = alternatives,
             durationMs = durationMs,
+            swapSuspected = swapSuspected,
         ) ?: return null
-        // MusicBrainz wins on who the act is. The version credit the uploader typed stays in the title:
-        // a catalogue usually holds no edit at all, and dropping it would lose what the audio is.
-        val title = if (local.version != null) local.title else verdict.title
+        // MusicBrainz wins on who the act is, and on how the song is written when it holds this very
+        // recording. What it does not get to do is drop a version credit the uploader typed: a catalogue
+        // usually holds no edit at all, and losing the bracket would lose what the audio is.
+        val title = titleFrom(local, verdict)
         return ScrobbleIdentity(
             artist = verdict.artist,
             artistCredits = Text.creditNames(verdict.artist),
@@ -286,6 +293,46 @@ class TrackNormalizer @Inject constructor(
             confidence = verdict.confidence,
             reasons = local.reasons + verdict.reasons,
         )
+    }
+
+    /**
+     * The title the scrobble will carry.
+     *
+     * The catalogue writes the song the way the world files it, and that spelling is half of what it
+     * was asked for. A version credit the uploader typed is the other half: a catalogue usually holds
+     * no edit at all, so its title may have no bracket to keep. The bracket stays unless the catalogue
+     * named this very recording — in which case its writing of it, bracket included, is the canonical
+     * one.
+     */
+    private fun titleFrom(local: ScrobbleIdentity, verdict: MbVerdict): String {
+        if (local.version == null || verdict.exact) return verdict.title
+        if (Text.fold(verdict.title) == Text.fold(local.title)) return verdict.title
+        return local.title
+    }
+
+    /**
+     * Whether the parser's own reading may be the two halves the wrong way round.
+     *
+     * Two things say so, and both are read off the parser's own work rather than off the network:
+     *
+     *  - its "the side I kept as the song is an act I know" prior fired, which is a reading that
+     *    contradicts itself;
+     *  - the mirrored reading — the very same dash read the other way, with the two roles exchanged —
+     *    scored within a whisker of the winner. That is a coin toss nothing local can settle.
+     *
+     * The flag buys the catalogue's orientation question, which costs two requests, so it is only ever
+     * set when one of those holds. It is deliberately *not* set for every dash title: a convention that
+     * is usually right does not need a catalogue to confirm it.
+     */
+    private fun looksSwapped(parsed: ParseResult): Boolean {
+        val best = parsed.hypotheses.firstOrNull() ?: return false
+        val winner = best.artistSide
+        val mirrored = parsed.hypotheses.drop(1).firstOrNull { other ->
+            winner != null && other.artistSide != null &&
+                other.artistSide in best.titleSides && winner in other.titleSides
+        }
+        if (mirrored != null && best.score - mirrored.score < SWAP_MARGIN) return true
+        return (best.features[SWAP_FEATURE] ?: 0.0) > 0.0
     }
 
     private suspend fun parser(): TitleParser = parsers.parser()
@@ -379,5 +426,14 @@ class TrackNormalizer @Inject constructor(
 
         /** The shipped model: mined from public tracks only, no user data in it. */
         private const val BUNDLED_MODEL = "scrobble_model.json"
+
+        /** The parser's own feature for "the side I kept as the song is an act I know". */
+        private const val SWAP_FEATURE = "titleIsKnownArtist"
+
+        /**
+         * How close the mirrored reading has to come before the orientation is a coin toss worth a
+         * catalogue's opinion. Below this the two readings are within noise of each other.
+         */
+        private const val SWAP_MARGIN = 0.6
     }
 }

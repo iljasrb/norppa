@@ -63,6 +63,7 @@ class MusicBrainzDialogueTest {
         versionArtists: List<String> = emptyList(),
         version: String? = null,
         alternatives: List<MbReading> = emptyList(),
+        swapSuspected: Boolean = false,
     ): MbVerdict? = runBlocking {
         talk.resolve(
             isrc = isrc,
@@ -74,6 +75,7 @@ class MusicBrainzDialogueTest {
             versionArtists = versionArtists,
             version = version,
             alternatives = alternatives,
+            swapSuspected = swapSuspected,
         )
     }
 
@@ -317,6 +319,136 @@ class MusicBrainzDialogueTest {
         )
         assertEquals("Electronikz X Lone Wolf X Electronikz", verdict?.artist)
         assertEquals(1, catalogue.queries.count { it == "artist:Electonikz" })
+    }
+
+    @Test
+    fun `an exact hit takes the catalogue's spelling and says that it is exact`() {
+        // The uploader typed a plain apostrophe and no accent; the catalogue files the act with both,
+        // and files the song with a "2" the uploader also typed. It is the same recording, so the
+        // scrobble carries the catalogue's writing of it — and says that is what happened.
+        val catalogue = Scripted(answer = { query ->
+            if (query.contains("artist:\"Sinead O'Connor\"")) {
+                listOf(MbTrack("Sinéad O’Connor", "Nothing Compares 2 U", 100))
+            } else {
+                emptyList()
+            }
+        })
+        val verdict = resolve(
+            dialogue(catalogue),
+            artist = "Sinead O'Connor",
+            title = "Nothing Compares 2 U",
+            baseTitle = "Nothing Compares 2 U",
+        )
+        assertEquals("Sinéad O’Connor", verdict?.artist)
+        assertEquals("Nothing Compares 2 U", verdict?.title)
+        assertTrue("the catalogue holds this very recording", verdict!!.exact)
+        assertTrue("an exact hit outranks a guess", verdict.confidence >= 0.9)
+        assertTrue(verdict.reasons.any { it.contains("exactly this spelling") })
+    }
+
+    @Test
+    fun `an inverted reading is turned around when the catalogue knows the song side as an act`() {
+        // "Shameless - Bryan Ferry" read as act "Shameless": no act is called that, and Bryan Ferry is
+        // an act with a song called Shameless. Only the orientation question can say so.
+        val catalogue = Scripted(
+            answer = { query ->
+                if (query.contains("artist:\"Bryan Ferry\"")) {
+                    listOf(MbTrack("Bryan Ferry", "Shameless", 100))
+                } else {
+                    emptyList()
+                }
+            },
+            spelling = { name -> if (name == "Bryan Ferry") MbArtistName("Bryan Ferry", exact = true) else null },
+        )
+        val verdict = resolve(
+            dialogue(catalogue, requests = 10, deadlineMs = 10_000L),
+            artist = "Shameless",
+            title = "Bryan Ferry",
+            baseTitle = "Bryan Ferry",
+            swapSuspected = true,
+        )
+        assertEquals("Bryan Ferry", verdict?.artist)
+        assertEquals("Shameless", verdict?.title)
+        assertTrue(verdict!!.reasons.any { it.contains("wrong way round") })
+    }
+
+    @Test
+    fun `a song whose name is also an act is left alone`() {
+        // Both sides are names the catalogue knows: the song is self-titled, which is a real thing and
+        // not a reading to turn around. Nothing may move.
+        val catalogue = Scripted(
+            spelling = { name ->
+                when (name) {
+                    "Shameless" -> MbArtistName("Shameless", exact = true)
+                    "Bryan Ferry" -> MbArtistName("Bryan Ferry", exact = true)
+                    else -> null
+                }
+            },
+        )
+        val verdict = resolve(
+            dialogue(catalogue, requests = 10, deadlineMs = 10_000L),
+            artist = "Shameless",
+            title = "Bryan Ferry",
+            baseTitle = "Bryan Ferry",
+            swapSuspected = true,
+        )
+        assertNull("the orientation was never in doubt", verdict)
+    }
+
+    @Test
+    fun `the orientation question is only asked when the parser doubts it`() {
+        // Two requests is the price of the question, so a reading the parser is sure of never pays it:
+        // the song side is not put through the artist question at all.
+        val catalogue = Scripted(
+            answer = { query ->
+                if (query.contains("artist:\"Bryan Ferry\"")) {
+                    listOf(MbTrack("Bryan Ferry", "Shameless", 100))
+                } else {
+                    emptyList()
+                }
+            },
+            spelling = { name -> if (name == "Bryan Ferry") MbArtistName("Bryan Ferry", exact = true) else null },
+        )
+        resolve(
+            dialogue(catalogue, requests = 10, deadlineMs = 10_000L),
+            artist = "Shameless",
+            title = "Bryan Ferry",
+            baseTitle = "Bryan Ferry",
+        )
+        assertTrue(
+            "the flipped reading was never asked about: ${catalogue.queries}",
+            catalogue.queries.none { it.contains("artist:\"Bryan Ferry\"") },
+        )
+    }
+
+    @Test
+    fun `a karaoke recording of the song is not the answer`() {
+        // The catalogue files a karaoke version under the artist asked about. It is the same song by
+        // somebody else: filing the play against it would credit an act that never recorded it.
+        val catalogue = Scripted(answer = { query ->
+            if (query.contains("artist:\"ABBA\"")) {
+                listOf(MbTrack("Karaoke Kings", "Lovers (Karaoke Version)", 100))
+            } else {
+                emptyList()
+            }
+        })
+        val verdict = resolve(dialogue(catalogue), artist = "ABBA", title = "Lovers", baseTitle = "Lovers")
+        assertNull(verdict)
+    }
+
+    @Test
+    fun `a special purpose artist is never the answer`() {
+        // "Various Artists" is a filing convention, not an act: a scrobble filed against it belongs to
+        // nobody, which is worse than the uploader's own words.
+        val catalogue = Scripted(answer = { query ->
+            if (query.contains("artist:\"ABBA\"")) {
+                listOf(MbTrack("Various Artists", "Lovers", 100))
+            } else {
+                emptyList()
+            }
+        })
+        val verdict = resolve(dialogue(catalogue), artist = "ABBA", title = "Lovers", baseTitle = "Lovers")
+        assertNull(verdict)
     }
 
     @Test

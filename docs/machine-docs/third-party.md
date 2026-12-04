@@ -51,8 +51,9 @@ labels `tools/scrobble-dataset/mb_versions.py` writes are recordings taken from 
 
 CC0 asks for no attribution; it is given because the vocabulary in
 `app/src/main/assets/scrobble_model.json` is derived from that data. Runtime lookups go to the public
-MusicBrainz web service under its own terms: norppa identifies itself with a user agent and asks no more
-than six questions per track.
+MusicBrainz web service under its own terms: norppa identifies itself with a versioned user agent and a
+contact URL, spaces its requests to at most one per second, honours `Retry-After`, and asks at most ten
+questions for a track it has never seen — once, since the answer is cached.
 
 ## SoundCloud — the corpus the model is mined from
 

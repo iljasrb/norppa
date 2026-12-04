@@ -235,17 +235,29 @@ object ScrobbleRules {
     /**
      * Whether the catalogue is worth a request for this upload, given the answer we would send.
      *
-     * Three things make it worth one: an ISRC, which names the recording exactly and is what lets a
-     * service file the play against it; a reading too thin to stand on its own; and a credit that lists
+     * Four things make it worth one: an ISRC, which names the recording exactly and is what lets a
+     * service file the play against it; a reading too thin to stand on its own; a credit that lists
      * several acts at once — "A & B", "A X B" is a string no artist page answers to, so only a
-     * catalogue can split it. A confident reading of a single act is taken as final: a lookup per play
-     * is not what a public one-request-per-second service is for.
+     * catalogue can split it; and an orientation the parser itself is unsure of, because only a
+     * catalogue can say whether the two halves are the wrong way round.
+     *
+     * A confident reading of a single act that nobody doubts is still taken as final: the answer is
+     * cached for months once it is bought, but a lookup for every track a listener plays is not what a
+     * public one-request-per-second service is for.
      */
-    fun worthAskingCatalogue(isrc: String?, confidence: Double, artist: String): Boolean =
-        isrc != null || confidence < THIN_ENOUGH || listsSeveralActs(artist)
+    fun worthAskingCatalogue(
+        isrc: String?,
+        confidence: Double,
+        artist: String,
+        swapSuspected: Boolean = false,
+    ): Boolean = isrc != null || confidence < THIN_ENOUGH || listsSeveralActs(artist) || swapSuspected
 
-    /** Below this the parser's own reading is thin enough that the catalogue should be asked. */
-    const val THIN_ENOUGH = 0.82
+    /**
+     * Below this the parser's own reading is thin enough that the catalogue should be asked. The
+     * parser's confidence is a margin heuristic and not a calibrated probability, so this is set where
+     * it stops distinguishing: everything a listener would call a guess is already under it.
+     */
+    const val THIN_ENOUGH = 0.88
 
     /** Whether the credit names more than one act, in any of the ways uploaders write several. */
     fun listsSeveralActs(artist: String): Boolean = credits(artist).size > 1

@@ -117,9 +117,10 @@ the catalogue a request.
 
 ## The catalogue dialogue
 
-`MusicBrainzDialogue` asks at most six questions inside three seconds at the client's own rate limit,
-and stops as soon as the answer is settled. Under the shipped deadline about three questions fit, so
-the order carries more weight than the count:
+`MusicBrainzDialogue` asks at most ten questions inside twelve seconds, and stops as soon as the answer
+is settled. The two numbers agree on purpose: the service allows one request per second, so a shorter
+deadline does not make the conversation faster, it only ends it before the question that would have
+answered it.
 
 1. an ISRC, which names the recording exactly;
 2. the act and the song;
@@ -129,12 +130,52 @@ the order carries more weight than the count:
 6. the upload as typed, for when the cleaning was wrong;
 7. the title with its version attached, which is how an edit finds its parent;
 8. the first credit of a credit list;
-9. the spelling of each act, which only moves letters.
+9. **the other way round** — only when the parser's own reading looks inverted (its
+   `titleIsKnownArtist` prior fired, or the mirrored reading scored within 0.6 of the winner). The
+   song side is put through the artist question; if the catalogue knows it *exactly* while it has never
+   heard of the side we credited, the flipped reading is asked about as a recording. Both have to hold,
+   because a self-titled song is a real thing and turning one around is worse than leaving it;
+10. the spelling of each act, which only moves letters.
 
-A hit is accepted only when the local re-rank prefers it by a margin over every alternative; the
-catalogue's own score is relative and not used raw. A hit is cached for 90 days and a miss for 7, keyed
-by ISRC or folded artist and title, so a wrong verdict sticks and a recording added later waits a week.
-Now-playing never looks anything up: it goes out with the local reading so it appears with the track.
+A hit is accepted only when the local re-rank prefers it by a margin over every alternative. The one
+exception is an **exact** hit — the catalogue returned this very act and song, folded comparison — which
+is marked `MbVerdict.exact`, carries the catalogue's spelling as the canonical one (a bracket the
+uploader typed included), and is worth 0.93 rather than the scored confidence. The catalogue's own
+`score` is relative to its result set, is not absolute, and is never used raw.
+
+Candidates are filtered before they are ranked: a special-purpose artist (`Various Artists`,
+`[unknown]`, `[anonymous]`, …) is a filing convention and not an act, and a karaoke, tribute, "in the
+style of" or lullaby recording is the same song by somebody else. Either is dropped unless the upload
+itself said what it was.
+
+A hit is cached for 90 days and a miss for 7, keyed by ISRC or folded artist and title, so a wrong
+verdict sticks and a recording added later waits a week. Now-playing never looks anything up: it goes
+out with the local reading so it appears with the track.
+
+Whether the catalogue is asked at all is `ScrobbleRules.worthAskingCatalogue`: an ISRC, a reading under
+0.88 confidence, a credit naming several acts, or an orientation the parser doubts. A confident reading
+of one act that nobody doubts is final — the answer is cached once bought, but a lookup per play is not
+what a one-request-per-second public service is for.
+
+## The MusicBrainz wire
+
+`MusicBrainzClient` enforces the service's rules rather than trusting its callers:
+
+- **pace** — one request at a time behind a mutex, never two less than 1.15 s apart, measured from the
+  *start* of the previous one. The documented allowance is one per second per IP, and exceeding it is
+  answered with 503 for every request until the rate drops, not with a few dropped ones;
+- **identify** — `norppa/<version> ( https://github.com/iljasrb/norppa )`. A missing User-Agent is
+  answered with 403, which retrying cannot fix;
+- **wait** — 429, 502, 503 and 504 are retried at most twice, honouring the `Retry-After` header the
+  service sends with a 503 and falling back to 1 s and then 2 s, capped at 8 s. 400, 403, 404, 406, 414
+  and 500 are final: an unparseable query fails identically however many times it is asked;
+- **time out** — the client's own `callTimeout` is 8 s, on top of the app's connect and read timeouts;
+- **stop** — the call is enqueued, not executed, so a dialogue that ran out of budget, or a track that
+  stopped playing, cancels the socket instead of waiting for it;
+- **ask both spellings** — the artist question is `artist:"X" OR alias:"X"`. An answer counts as
+  **exact** only when a returned name or alias equals the name asked about; anything else is a near miss
+  that still has to be spelled at least 0.6 similar, because `artist:"We Will Rock You"` returns a cast
+  recording with `score` 100 and is not an act of that name.
 
 ## What each service receives
 
@@ -146,7 +187,7 @@ Now-playing never looks anything up: it goes out with the local reading so it ap
   in credit order — plus `listen_type` `single`, `playing_now`, or `import` for a listen handed over
   late.
 - MusicBrainz: a Lucene query with `fmt=json` and `inc=artist-credits`, under a client string with a
-  contact.
+  contact, spaced to one request per second (see *The MusicBrainz wire* above).
 
 An MBID is a UUID (36 characters, 8-4-4-4-12, lower-case hex) and is checked against that shape before
 it is sent; a malformed one is dropped.
