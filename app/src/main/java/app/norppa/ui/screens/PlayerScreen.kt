@@ -14,13 +14,10 @@ import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -32,7 +29,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -41,6 +37,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.PressInteraction
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +49,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -143,11 +141,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -244,7 +240,6 @@ fun PlayerScreen(
     val scrobblePreview by viewModel.scrobblePreview.collectAsStateWithLifecycle()
     val scrobbleSection by viewModel.scrobbleSection.collectAsStateWithLifecycle()
     val askForFolder by viewModel.askForFolder.collectAsStateWithLifecycle()
-    val smartScrobbleOn by viewModel.smartScrobbleOn.collectAsStateWithLifecycle()
 
     if (showDetails && track != null) {
         val detailsState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -341,9 +336,32 @@ fun PlayerScreen(
         pendingSeek != null -> pendingSeek
         else -> state.positionMs
     }
-    val fraction = if (duration > 0) {
+    val targetFraction = if (duration > 0) {
         (shownPositionMs.toFloat() / duration).coerceIn(0f, 1f)
     } else 0f
+
+    // The player reports a position twice a second, so a fraction read straight off the state would
+    // step the thumb twice a second too. It is animated across one report instead — the same
+    // treatment the mini bar in the app already gets — and *snapped*, never slid, when the change is
+    // not a tick: a seek, a new track, a resume from the start. Only ticks are worth animating.
+    val smoothFraction = remember { Animatable(targetFraction) }
+    LaunchedEffect(targetFraction, dragging) {
+        if (dragging) {
+            // Under the finger the thumb is the finger: no easing at all.
+            smoothFraction.snapTo(targetFraction)
+            return@LaunchedEffect
+        }
+        val jumpedMs = abs(targetFraction - smoothFraction.value) * duration
+        if (jumpedMs > SmoothingSnapMs) {
+            smoothFraction.snapTo(targetFraction)
+        } else {
+            smoothFraction.animateTo(
+                targetValue = targetFraction,
+                animationSpec = tween(durationMillis = PositionTickMs, easing = LinearEasing),
+            )
+        }
+    }
+    val fraction = if (dragging) targetFraction else smoothFraction.value
 
     val queueState = rememberLazyListState()
     // Which pane the pill in the top bar is on.
@@ -374,7 +392,6 @@ fun PlayerScreen(
                 fraction = fraction,
                 positionLabel = formatDuration(shownPositionMs),
                 durationLabel = formatDuration(duration),
-                smartScrobble = smartScrobbleOn,
                 onValueChange = {
                     dragging = true
                     dragValue = it
@@ -487,6 +504,18 @@ fun PlayerScreen(
 // ---------------------------------------------------------------------------------------------
 // Panes
 // ---------------------------------------------------------------------------------------------
+
+/**
+ * How often the player reports its position. The thumb is animated across exactly this long, so one
+ * report flows into the next instead of the slider stepping twice a second.
+ */
+private const val PositionTickMs = 500
+
+/**
+ * A change in the fraction larger than this many milliseconds of the track is not the position
+ * moving on, it is the listener (or a new track) putting the thumb somewhere else. Snapped, not slid.
+ */
+private const val SmoothingSnapMs = 3_000f
 
 /** How much of the middle pane the title block keeps for itself, cover sizing works from this. */
 private val TitleBlockReserve = 120.dp
@@ -694,7 +723,6 @@ private fun SeekBlock(
     fraction: Float,
     positionLabel: String,
     durationLabel: String,
-    smartScrobble: Boolean,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
 ) {
@@ -724,9 +752,6 @@ private fun SeekBlock(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            if (smartScrobble) {
-                SmartScrobbleBadge()
-            }
             Text(
                 durationLabel,
                 style = MaterialTheme.typography.labelSmall,
@@ -735,55 +760,6 @@ private fun SeekBlock(
                 modifier = Modifier.weight(1f),
             )
         }
-    }
-}
-
-/**
- * The smart-scrobbling mark between the two clocks under the seek bar, shown while the normaliser
- * is on: the triangle from the app's logo with its three sides pulsing in turn.
- */
-@Composable
-private fun SmartScrobbleBadge() {
-    val transition = rememberInfiniteTransition(label = "smartScrobble")
-    val t by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "smartScrobbleT",
-    )
-    // Triangle geometry of examplelogo.svg (viewBox 1000): centre and three vertices.
-    val center = Offset(0.5f, 0.5766f)
-    val vertices = listOf(Offset(0.5f, 0.2646f), Offset(0.7719f, 0.7354f), Offset(0.2281f, 0.7354f))
-    val color = MaterialTheme.colorScheme.primary
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Canvas(Modifier.size(18.dp)) {
-            val s = size.width
-            vertices.forEachIndexed { i, v ->
-                val phase = (t + i / 3f) % 1f
-                val alpha = 0.35f + 0.65f * (1f - phase)
-                drawLine(
-                    color = color.copy(alpha = alpha),
-                    start = Offset(center.x * s, center.y * s),
-                    end = Offset(v.x * s, v.y * s),
-                    strokeWidth = 2.2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                drawCircle(
-                    color = color.copy(alpha = alpha),
-                    radius = 0.023f * s,
-                    center = Offset(v.x * s, v.y * s),
-                )
-            }
-        }
-        Spacer(Modifier.width(6.dp))
-        Text(
-            "Smart scrobbling",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -1286,13 +1262,32 @@ private fun Modifier.pressBounce(interactionSource: MutableInteractionSource): M
     }
 }
 
-/** The three transport buttons as one thing: the expressive connected button group. */
+/** How tall the transport row is, and how far apart its three buttons sit. */
 private val TransportHeight = 68.dp
 
 /**
- * Previous, play/pause and next in a single shape, drawn by material3's own [ButtonGroup] rather
- * than by hand. Pressing one changes its *width* — it swells into its neighbours, which compress —
- * on the group's own spring, so the transport bounces the expressive way instead of scaling.
+ * The gap between play/pause and the two skip buttons: far enough that they are three buttons rather
+ * than one long pill, close enough that they are still one row. At 10dp the two skips keep a 48dp
+ * touch target on a 360dp phone, which is the floor a thumb wants.
+ */
+private val TransportGap = 10.dp
+
+/**
+ * Previous, play/pause and next in one row, each its own button.
+ *
+ * The shapes are the ones the transport had as a connected button group, button by button: the skips
+ * round their outer end and square their inner one, the play/pause button is a rounded slab. Only the
+ * 10dp gap between them and the spring below are new.
+ *
+ * A press makes the button under the finger *take room* and its neighbours give way — the play button
+ * widens, the skips squeeze — and the row springs back through its resting share before it settles.
+ * The spring is the one Metrolist's player uses for its transport (damping 0.6, stiffness 500): a
+ * visible overshoot of about a tenth of the step, which is what makes a tap feel like it moved a
+ * physical button instead of repainting one.
+ *
+ * What is animated is each button's *weight*, not its size, so the three always fill the row exactly
+ * and the row can never be pushed wider than the screen. Press state is read from each button's own
+ * [interactionSource], so ripples, clicks and haptics are untouched.
  */
 @Composable
 private fun TransportGroup(
@@ -1306,143 +1301,134 @@ private fun TransportGroup(
     val previous = remember { MutableInteractionSource() }
     val play = remember { MutableInteractionSource() }
     val next = remember { MutableInteractionSource() }
-    ButtonGroup(
-        overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+    val previousPressed by previous.collectIsPressedAsState()
+    val playPressed by play.collectIsPressedAsState()
+    val nextPressed by next.collectIsPressedAsState()
+
+    // Resting shares: the middle button is worth about three skips, as it was when the three were
+    // welded together. What changes on a press is the ratio, never the total.
+    val previousWeight by animateFloatAsState(
+        targetValue = when {
+            previousPressed -> 1f
+            playPressed -> 0.4f
+            nextPressed -> 0.5f
+            else -> 0.62f
+        },
+        animationSpec = TransportSpring,
+        label = "previousWeight",
+    )
+    val playWeight by animateFloatAsState(
+        targetValue = when {
+            playPressed -> 2.2f
+            previousPressed || nextPressed -> 1.3f
+            else -> 1.9f
+        },
+        animationSpec = TransportSpring,
+        label = "playWeight",
+    )
+    val nextWeight by animateFloatAsState(
+        targetValue = when {
+            nextPressed -> 1f
+            playPressed -> 0.4f
+            previousPressed -> 0.5f
+            else -> 0.62f
+        },
+        animationSpec = TransportSpring,
+        label = "nextWeight",
+    )
+
+    Row(
         modifier = modifier.height(TransportHeight),
-        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+        horizontalArrangement = Arrangement.spacedBy(TransportGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        customItem(
-            buttonGroupContent = {
-                FilledTonalIconButton(
-                    onClick = onPrevious,
-                    interactionSource = previous,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(TransportHeight)
-                        .animateWidth(previous),
-                    shape = ButtonGroupDefaults.connectedLeadingButtonShape,
-                ) {
+        FilledTonalIconButton(
+            onClick = onPrevious,
+            interactionSource = previous,
+            modifier = Modifier
+                .weight(previousWeight)
+                .fillMaxHeight(),
+            shape = ButtonGroupDefaults.connectedLeadingButtonShape,
+        ) {
+            Icon(
+                Icons.Filled.SkipPrevious,
+                contentDescription = "Previous",
+                modifier = Modifier.size(30.dp),
+            )
+        }
+        Button(
+            onClick = onToggle,
+            interactionSource = play,
+            modifier = Modifier
+                .weight(playWeight)
+                .fillMaxHeight(),
+            shape = ButtonGroupDefaults.connectedMiddleButtonShapes().shape,
+            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+        ) {
+            if (buffering) {
+                CircularProgressIndicator(
+                    Modifier.size(30.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            } else {
+                AnimatedContent(
+                    targetState = isPlaying,
+                    transitionSpec = {
+                        ContentTransform(
+                            targetContentEnter = scaleIn(
+                                animationSpec = spring(dampingRatio = 0.5f, stiffness = 700f),
+                                initialScale = 0.55f,
+                            ) + fadeIn(tween(90)),
+                            initialContentExit = scaleOut(
+                                animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f),
+                                targetScale = 0.55f,
+                            ) + fadeOut(tween(90)),
+                            sizeTransform = SizeTransform(clip = false),
+                        )
+                    },
+                    label = "transportGlyph",
+                ) { playing ->
                     Icon(
-                        Icons.Filled.SkipPrevious,
-                        contentDescription = "Previous",
+                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        // Same 30dp as the previous/next glyphs in this row.
                         modifier = Modifier.size(30.dp),
                     )
                 }
-            },
-            menuContent = { menuState ->
-                DropdownMenuItem(
-                    text = { Text("Previous") },
-                    leadingIcon = { Icon(Icons.Filled.SkipPrevious, contentDescription = null) },
-                    onClick = {
-                        onPrevious()
-                        menuState.dismiss()
-                    },
-                )
-            },
-        )
-        customItem(
-            buttonGroupContent = {
-                Button(
-                    onClick = onToggle,
-                    interactionSource = play,
-                    modifier = Modifier
-                        .weight(1.9f)
-                        .height(TransportHeight)
-                        .animateWidth(play),
-                    shape = ButtonGroupDefaults.connectedMiddleButtonShapes().shape,
-                    contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                ) {
-                    if (buffering) {
-                        CircularProgressIndicator(
-                            Modifier.size(30.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    } else {
-                        AnimatedContent(
-                            targetState = isPlaying,
-                            transitionSpec = {
-                                ContentTransform(
-                                    targetContentEnter = scaleIn(
-                                        animationSpec = spring(dampingRatio = 0.5f, stiffness = 700f),
-                                        initialScale = 0.55f,
-                                    ) + fadeIn(tween(90)),
-                                    initialContentExit = scaleOut(
-                                        animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f),
-                                        targetScale = 0.55f,
-                                    ) + fadeOut(tween(90)),
-                                    sizeTransform = SizeTransform(clip = false),
-                                )
-                            },
-                            label = "transportGlyph",
-                        ) { playing ->
-                            Icon(
-                                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                // Same 30dp as the previous/next glyphs in this group.
-                                modifier = Modifier.size(30.dp),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                    Text(
-                        if (isPlaying) "Pause" else "Play",
-                        style = MaterialTheme.typography.titleMedium,
-                        // Beside the 30dp glyphs, but not louder than them.
-                        fontSize = 20.sp,
-                        lineHeight = 22.sp,
-                        maxLines = 1,
-                    )
-                }
-            },
-            menuContent = { menuState ->
-                DropdownMenuItem(
-                    text = { Text(if (isPlaying) "Pause" else "Play") },
-                    leadingIcon = {
-                        Icon(
-                            if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                        )
-                    },
-                    onClick = {
-                        onToggle()
-                        menuState.dismiss()
-                    },
-                )
-            },
-        )
-        customItem(
-            buttonGroupContent = {
-                FilledTonalIconButton(
-                    onClick = onNext,
-                    interactionSource = next,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(TransportHeight)
-                        .animateWidth(next),
-                    shape = ButtonGroupDefaults.connectedTrailingButtonShape,
-                ) {
-                    Icon(
-                        Icons.Filled.SkipNext,
-                        contentDescription = "Next",
-                        modifier = Modifier.size(30.dp),
-                    )
-                }
-            },
-            menuContent = { menuState ->
-                DropdownMenuItem(
-                    text = { Text("Next") },
-                    leadingIcon = { Icon(Icons.Filled.SkipNext, contentDescription = null) },
-                    onClick = {
-                        onNext()
-                        menuState.dismiss()
-                    },
-                )
-            },
-        )
+            }
+            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+            Text(
+                if (isPlaying) "Pause" else "Play",
+                style = MaterialTheme.typography.titleMedium,
+                // Beside the 30dp glyphs, but not louder than them.
+                fontSize = 20.sp,
+                lineHeight = 22.sp,
+                maxLines = 1,
+            )
+        }
+        FilledTonalIconButton(
+            onClick = onNext,
+            interactionSource = next,
+            modifier = Modifier
+                .weight(nextWeight)
+                .fillMaxHeight(),
+            shape = ButtonGroupDefaults.connectedTrailingButtonShape,
+        ) {
+            Icon(
+                Icons.Filled.SkipNext,
+                contentDescription = "Next",
+                modifier = Modifier.size(30.dp),
+            )
+        }
     }
 }
+
+/**
+ * The transport's own spring: the same damping and stiffness Metrolist animates its player controls
+ * with, so a tap overshoots by roughly a tenth of the step and settles in about a third of a second.
+ */
+private val TransportSpring: SpringSpec<Float> = spring(dampingRatio = 0.6f, stiffness = 500f)
 
 /**
  * The favourite button beside the title: a big rounded square that swells when it takes, on a spring
