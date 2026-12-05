@@ -29,8 +29,6 @@ data class User(
     val country_code: String? = null,
 ) {
     val displayName: String get() = full_name?.takeIf { it.isNotBlank() } ?: username
-    val avatarBig: String?
-        get() = ArtworkUrls.at(avatar_url, 500)
 
     /**
      * The address the account is known by on the site, which is not always the permalink api-v2 puts

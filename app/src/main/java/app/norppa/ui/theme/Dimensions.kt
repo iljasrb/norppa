@@ -8,7 +8,6 @@ import androidx.compose.ui.unit.dp
  * recognise the cover at a glance.
  */
 object Dimens {
-    val miniPlayerHeight = 64.dp
     val listRowHeight = 64.dp
     val thumbnail = 48.dp
     val thumbnailRadius = 6.dp
@@ -18,7 +17,6 @@ object Dimens {
     val shelfCorner = 22.dp
     val heroArtwork = 148.dp
     val navBarHeight = 80.dp
-    val playerArtworkMax = 320.dp
 
     /**
      * The floating now-playing bar: the cover, the two buttons and the progress line, plus the

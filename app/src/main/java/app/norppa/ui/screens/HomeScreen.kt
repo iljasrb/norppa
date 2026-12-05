@@ -47,8 +47,6 @@ import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.ArtistShelf
 import app.norppa.ui.components.PlaylistShelf
 import app.norppa.ui.components.TrackShelf
-import app.norppa.ui.theme.Dimens
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {

@@ -24,7 +24,6 @@ class MusicBrainzDialogueTest {
         private val spelling: (String) -> MbArtistName? = { null },
     ) : MbCatalogue {
         val queries = mutableListOf<String>()
-        var advanceMs = 0L
 
         override suspend fun byIsrc(isrc: String): MbTrack? {
             queries += "isrc:$isrc"

@@ -212,9 +212,6 @@ interface NorppaDb {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putCanonicalArtists(rows: List<CanonicalArtistEntity>)
 
-    @Query("DELETE FROM canonical_artist WHERE learnedAt < :before")
-    suspend fun pruneCanonicalArtists(before: Long)
-
     /**
      * Everything the app has seen that is not already in the liked set — those are learned from as
      * tracks, with their full publisher metadata, so they are left out here rather than counted twice.

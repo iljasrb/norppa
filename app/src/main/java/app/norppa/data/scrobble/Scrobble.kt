@@ -123,7 +123,7 @@ data class ScrobblePreview(
 data class ScrobbleTrace(
     /** 0..1, calibrated: what the parser itself thought before any lookup. */
     val confidence: Double,
-    /** Where the final answer came from: [TRACE_SEAL], [TRACE_WAVE] or [TRACE_BRAINZ]. */
+    /** Where the final answer came from: [TRACE_SEAL] or [TRACE_BRAINZ]. */
     val decidedBy: String,
     /** The version this audio is, when the title named one ("Edit", "Remix", "VIP"). */
     val version: String? = null,
@@ -150,7 +150,6 @@ data class ScrobbleTrace(
 ) {
     companion object {
         const val TRACE_SEAL = "seal"
-        const val TRACE_WAVE = "wave"
         const val TRACE_BRAINZ = "brainz"
         const val TRACE_LISTENER = "listener"
     }
