@@ -12,7 +12,7 @@
 
 <p align="center">
   A small Material 3 SoundCloud client for Android. Feed, search, likes, reposts, profiles, playlists
-  and offline downloads. This is seriously a fucking beta, you can get your precious account banned!
+  and offline downloads.
 </p>
 
 <p align="center">
@@ -21,8 +21,8 @@
 
 ## Caution
 
-Unofficial, not affiliated with SoundCloud. Using it may not comply with SoundCloud's Terms of Use —
-your risk.
+Unofficial, not affiliated with SoundCloud. It talks to their private `api-v2`, against their Terms of
+Use — your account, your risk.
 
 ## Smart scrobbling
 
@@ -33,23 +33,11 @@ made to help with that.
 The algorithm uses parsing and weights to determine the correct title and artist(s) format,
 and sends advanced data fields to supported services like ListenBrainz.
 
-What leaves follows the metadata rules the services themselves publish (Apple's style guide, Spotify's
-formatting guidelines): one spelling per act, collaborators joined with `&`, plain punctuation instead of
-curly quotes and em dashes, and no "OUT NOW" or download link left in a field. An artist the catalogue
-spells differently from the account — `GoldenEggs` for an account called `Golden Eggs` — is written the
-catalogue's way, and remembered, so the same act does not end up as two artist pages with half the plays
-each.
-
 Benchmarked offline on 138k real upload titles, the hit rate is about 98% — no user data is
 used to train the model, though an opt-in for that may come in the future.
 
-Anything the parser is unsure about is checked against MusicBrainz: whether the artist is a real
-one, whether the two halves of a dash title were swapped by accident, and — when the catalogue holds
-the exact recording — how it spells both of them. A confirmed recording and its artists travel to
-ListenBrainz as MBIDs, so the play lands on the right thing instead of a parsed string. Requests are
-spaced to the API's one-per-second limit and answers are cached, so a track is looked up once.
-
-The feature is experimental, but I still strongly recommend enabling it.
+The feature is experimental and talks to the MusicBrainz API, but I still strongly recommend
+enabling it.
 
 ## Credits
 
