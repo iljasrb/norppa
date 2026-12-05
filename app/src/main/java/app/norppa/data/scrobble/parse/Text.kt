@@ -307,11 +307,17 @@ internal object Text {
      * splits per service — Last.fm takes [first], ListenBrainz sends every MBID — so the order here is
      * the credit order the uploader typed.
      */
-    fun creditNames(name: String): List<String> =
-        CREDIT_NAME_SPLIT.split(name)
+    fun creditNames(name: String): List<String> {
+        val parts = CREDIT_NAME_SPLIT.split(name)
             // A trailing "." is the feat marker's, not the name's ("feat. X" splits into "X").
             .map { it.trim(' ', ',', ';', '.') }
             .filter { it.isNotEmpty() }
+        // A name that is nothing but a separator ("vs", "&") splits into nothing, and an artist with
+        // no credits at all is sent to the services as an artist with no name to look up. The name
+        // itself is always the last word on what it is.
+        if (parts.isNotEmpty()) return parts
+        return listOfNotNull(name.trim().takeIf { it.isNotEmpty() })
+    }
 
     fun words(text: String): List<String> = text.split(' ').filter { it.isNotEmpty() }
 
