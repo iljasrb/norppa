@@ -48,4 +48,49 @@ class WorthAskingCatalogueTest {
         // A single name that merely starts with the letter is not a list.
         assertFalse(ScrobbleRules.worthAskingCatalogue(null, 0.95, artist = "Xzibit"))
     }
+
+    /**
+     * The case that started this: an account called "Golden Eggs" uploading a track with no publisher
+     * credit. The reading is confident — the account is the act — but the account name is the weakest
+     * witness of how the act spells itself, so one artist-name question is worth spending.
+     */
+    @Test
+    fun `an act that is only the account name is worth one question`() {
+        assertTrue(
+            ScrobbleRules.actIsOnlyTheAccount(
+                artist = "Golden Eggs",
+                uploader = "Golden Eggs",
+                publisherArtist = null,
+            ),
+        )
+        // Spaces and case are folded, so an account written slightly differently still matches.
+        assertTrue(
+            ScrobbleRules.actIsOnlyTheAccount(
+                artist = "GOLDEN EGGS",
+                uploader = "Golden Eggs",
+                publisherArtist = "  ",
+            ),
+        )
+    }
+
+    @Test
+    fun `an independent witness means the account name is not the question`() {
+        // The publisher credits a different name: there is nothing to spell from the account.
+        assertFalse(
+            ScrobbleRules.actIsOnlyTheAccount(
+                artist = "Golden Eggs",
+                uploader = "Golden Eggs",
+                publisherArtist = "GoldenEggs",
+            ),
+        )
+        // A real act in the title, not the account.
+        assertFalse(
+            ScrobbleRules.actIsOnlyTheAccount(
+                artist = "Golden Eggs",
+                uploader = "Some Label",
+                publisherArtist = null,
+            ),
+        )
+        assertFalse(ScrobbleRules.actIsOnlyTheAccount("", "", null))
+    }
 }

@@ -92,6 +92,33 @@ data class HistoryEntity(
     val playedAt: Long,
 )
 
+/**
+ * How the catalogue spells one act, so a later reading of the same act is written the same way.
+ *
+ * The name the catalogue files an act under is the name every listener's library uses, and it is not
+ * always the one the uploader typed: "GoldenEggs" for an account called "Golden Eggs". A per-track
+ * cache settles that once per track, which still lets two uploads of the same act leave with two
+ * spellings — and two artist pages for one act, each with half the plays.
+ *
+ * Two keys share the table, because two claims of different strength are worth remembering:
+ *
+ *  - `act:<folded name>` — learned *only* when the catalogue confirmed the exact recording this
+ *    upload is, so the spelling is not a guess but the catalogue's own answer about this song. It
+ *    applies to every later credit of that act, whoever uploaded it.
+ *  - `account:<folded uploader>` — learned when the catalogue respelled the act the *account itself*
+ *    is named after, without needing a recording: an upload called "Golden Eggs" by the account
+ *    "Golden Eggs" can only be that act, so its spelling belongs to the account.
+ */
+@Entity(tableName = "canonical_artist")
+data class CanonicalArtistEntity(
+    @PrimaryKey val key: String,
+    /** The spelling to write, as the catalogue files it. */
+    val name: String,
+    /** `act` or `account`, matching the key's prefix. */
+    val kind: String,
+    val learnedAt: Long,
+)
+
 /** A page of the history: when a cached track was played, newest first. */
 data class HistoryEntry(
     val rowId: Long,
@@ -179,6 +206,15 @@ interface NorppaDb {
     @Query("DELETE FROM scrobble_lookup WHERE fetchedAt < :before")
     suspend fun pruneLookups(before: Long)
 
+    @Query("SELECT * FROM canonical_artist")
+    suspend fun canonicalArtists(): List<CanonicalArtistEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putCanonicalArtists(rows: List<CanonicalArtistEntity>)
+
+    @Query("DELETE FROM canonical_artist WHERE learnedAt < :before")
+    suspend fun pruneCanonicalArtists(before: Long)
+
     /**
      * Everything the app has seen that is not already in the liked set — those are learned from as
      * tracks, with their full publisher metadata, so they are left out here rather than counted twice.
@@ -206,8 +242,15 @@ interface NorppaDb {
 }
 
 @Database(
-    entities = [TrackEntity::class, LookupEntity::class, SampleEntity::class, HistoryEntity::class, FixEntity::class],
-    version = 9,
+    entities = [
+        TrackEntity::class,
+        LookupEntity::class,
+        SampleEntity::class,
+        HistoryEntity::class,
+        FixEntity::class,
+        CanonicalArtistEntity::class,
+    ],
+    version = 10,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -279,6 +322,21 @@ abstract class NorppaDatabase : RoomDatabase() {
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("DROP TABLE IF EXISTS `playlist_cache`")
+            }
+        }
+
+        /**
+         * Adds the remembered artist spellings. A new table, so every existing row stays where it is:
+         * the memory is learned again from the next play, and nothing already in the database is
+         * affected by its absence.
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `canonical_artist` (" +
+                        "`key` TEXT NOT NULL, `name` TEXT NOT NULL, `kind` TEXT NOT NULL, " +
+                        "`learnedAt` INTEGER NOT NULL, PRIMARY KEY(`key`))"
+                )
             }
         }
 

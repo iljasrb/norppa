@@ -19,6 +19,14 @@ data class MbVerdict(
      * which is what lets the scrobble take its formatting as it is.
      */
     val exact: Boolean = false,
+    /**
+     * The answer only respelled what was asked about: once the name is folded — case, spaces,
+     * punctuation and credit separators flattened — it is the same act, spelled the catalogue's way
+     * ("Golden Eggs" filed as "GoldenEggs"). Nothing about which act it is was decided, so this is not
+     * an identification; but a difference that changes no letters is also not a guess, which is why
+     * it rides at high confidence and may be remembered.
+     */
+    val foldEqual: Boolean = false,
 )
 
 /** One reading of the upload: which act it credits, and what song it leaves behind. */
@@ -140,20 +148,32 @@ class MusicBrainzDialogue(
         alternatives: List<MbReading> = emptyList(),
         durationMs: Long = 0L,
         swapSuspected: Boolean = false,
+        spellingOnly: Boolean = false,
     ): MbVerdict? {
+        // The reading is already the confident one; all that is in doubt is how the catalogue spells
+        // an act whose only witness is the account's own name. Asking for recordings here would be
+        // asking a question nobody asked and risking a new answer to it, so one artist-name question
+        // is the whole conversation.
+        if (spellingOnly) return spell(artist, title)
         settle(
             isrc, artist, title, baseTitle, uploadTitle, publisherArtist, versionArtists, version,
             alternatives, durationMs, swapSuspected,
         )?.let { return it }
+        return spell(artist, title)
+    }
+
+    /** The catalogue's spelling of the credit, and nothing else. */
+    private suspend fun spell(artist: String, title: String): MbVerdict? {
         val canonical = canonicalCredit(artist) ?: return null
         return MbVerdict(
             artist = canonical.credit,
             title = title,
-            confidence = SPELLING_CONFIDENCE,
+            confidence = if (canonical.foldEqual) FOLD_EQUAL_CONFIDENCE else SPELLING_CONFIDENCE,
             reasons = canonical.reasons,
             // The acts' MBIDs are worth sending even when no recording was settled: a multi-act
             // credit is exactly what a service needs ids for.
             artistMbids = canonical.mbids,
+            foldEqual = canonical.foldEqual,
         )
     }
 
@@ -443,6 +463,8 @@ class MusicBrainzDialogue(
         val reasons: List<String>,
         /** The MBIDs of the acts the catalogue named, in credit order, for the acts it answered. */
         val mbids: List<String> = emptyList(),
+        /** Whether every act that moved only moved in its case, spacing or punctuation. */
+        val foldEqual: Boolean = false,
     )
 
     /**
@@ -462,6 +484,10 @@ class MusicBrainzDialogue(
         val acts = list.acts.toMutableList()
         val reasons = mutableListOf<String>()
         val mbids = mutableListOf<String>()
+        // Every act that moved has to have moved within its own letters for the whole answer to count
+        // as a respelling rather than an identification of a different act.
+        var allFoldEqual = true
+        var moved = 0
         acts.forEachIndexed { index, act ->
             val typed = act.trim()
             if (typed.isEmpty()) return@forEachIndexed
@@ -471,10 +497,17 @@ class MusicBrainzDialogue(
                 ?: return@forEachIndexed
             if (canonical == typed) return@forEachIndexed
             acts[index] = canonical
-            reasons += "\"$typed\" is filed as \"$canonical\""
+            moved++
+            val sameLetters = Text.sameLetters(canonical, typed)
+            if (!sameLetters) allFoldEqual = false
+            reasons += if (sameLetters) {
+                "\"$typed\" is filed as \"$canonical\", the same name spaced its own way"
+            } else {
+                "\"$typed\" is filed as \"$canonical\""
+            }
         }
         if (reasons.isEmpty() && mbids.isEmpty()) return null
-        return Canonical(list.spelled(acts), reasons, mbids)
+        return Canonical(list.spelled(acts), reasons, mbids, foldEqual = moved > 0 && allFoldEqual)
     }
 
     private fun query(artist: String, title: String): String =
@@ -707,5 +740,13 @@ class MusicBrainzDialogue(
          * this cannot stand where a hit is expected to: it is a correction, not an identification.
          */
         const val SPELLING_CONFIDENCE = 0.6
+
+        /**
+         * A respelling that moved no letters — only spaces, case or punctuation — at a confidence that
+         * says so. It is still not an identification, but between two spellings of the same act the
+         * catalogue's is the one every listener's library files plays under, so taking it is the
+         * safer of the two answers.
+         */
+        const val FOLD_EQUAL_CONFIDENCE = 0.92
     }
 }

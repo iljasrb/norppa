@@ -33,6 +33,13 @@ made to help with that.
 The algorithm uses parsing and weights to determine the correct title and artist(s) format,
 and sends advanced data fields to supported services like ListenBrainz.
 
+What leaves follows the metadata rules the services themselves publish (Apple's style guide, Spotify's
+formatting guidelines): one spelling per act, collaborators joined with `&`, plain punctuation instead of
+curly quotes and em dashes, and no "OUT NOW" or download link left in a field. An artist the catalogue
+spells differently from the account — `GoldenEggs` for an account called `Golden Eggs` — is written the
+catalogue's way, and remembered, so the same act does not end up as two artist pages with half the plays
+each.
+
 Benchmarked offline on 138k real upload titles, the hit rate is about 98% — no user data is
 used to train the model, though an opt-in for that may come in the future.
 

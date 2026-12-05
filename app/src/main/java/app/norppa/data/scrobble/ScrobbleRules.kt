@@ -57,6 +57,16 @@ data class ScrobbleIdentity(
     val mbid: String? = null,
     /** The acts on the credit, by MBID, in credit order; empty unless the catalogue named them. */
     val artistMbids: List<String> = emptyList(),
+    /**
+     * The catalogue named this very recording, so its spelling of the act is a fact about the act and
+     * may be remembered as one. False for everything the parser read alone.
+     */
+    val exactMatch: Boolean = false,
+    /**
+     * The catalogue's answer only respelled the credit — same letters, its own spacing, case or
+     * punctuation. Enough to remember how an account spells itself, never enough to rename an act.
+     */
+    val foldEqual: Boolean = false,
     /** How sure the parser was, 0..1. The info sheet shows this and the reason. */
     val confidence: Double = 1.0,
     /** The human-readable evidence, in the order that decided it. */
@@ -251,6 +261,26 @@ object ScrobbleRules {
         artist: String,
         swapSuspected: Boolean = false,
     ): Boolean = isrc != null || confidence < THIN_ENOUGH || listsSeveralActs(artist) || swapSuspected
+
+    /**
+     * Whether the act credited is nothing but the account's own name, with no independent witness.
+     *
+     * The uploader's account name is the weakest source of how an act spells itself: an account called
+     * "Golden Eggs" may be filed by a catalogue as "GoldenEggs", and the difference is not something
+     * any rule about titles can see. A publisher credit is an independent witness and rules this out;
+     * so does a name that is not the account's.
+     *
+     * What it buys is one artist-name question and no recording search — see
+     * [MusicBrainzDialogue.resolve]'s `spellingOnly`. The reading itself is not in doubt, so nothing
+     * here is allowed to change who the act is.
+     */
+    fun actIsOnlyTheAccount(artist: String, uploader: String, publisherArtist: String?): Boolean {
+        if (publisherArtist != null && publisherArtist.isNotBlank()) return false
+        val act = fold(artist)
+        val account = fold(uploader)
+        if (act.isEmpty() || account.isEmpty()) return false
+        return act == account
+    }
 
     /**
      * Below this the parser's own reading is thin enough that the catalogue should be asked. The

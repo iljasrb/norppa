@@ -64,6 +64,7 @@ class MusicBrainzDialogueTest {
         version: String? = null,
         alternatives: List<MbReading> = emptyList(),
         swapSuspected: Boolean = false,
+        spellingOnly: Boolean = false,
     ): MbVerdict? = runBlocking {
         talk.resolve(
             isrc = isrc,
@@ -76,6 +77,7 @@ class MusicBrainzDialogueTest {
             version = version,
             alternatives = alternatives,
             swapSuspected = swapSuspected,
+            spellingOnly = spellingOnly,
         )
     }
 
@@ -480,5 +482,85 @@ class MusicBrainzDialogueTest {
             ),
             verdict?.artistMbids,
         )
+    }
+
+    // ---- the spelling question, which is the Golden Eggs / GoldenEggs case ----
+
+    /**
+     * The account is "Golden Eggs" and the catalogue files the act as "GoldenEggs": the same name once
+     * case and spaces are folded away. That is not a guess about which act it is, so the answer is a
+     * respelling at high confidence rather than the old 0.6.
+     */
+    @Test
+    fun `a respelling that moves no letters is a confident correction`() {
+        val catalogue = Scripted(spelling = { name ->
+            if (name == "Golden Eggs") MbArtistName("GoldenEggs", "6b1b1b1b", exact = false) else null
+        })
+        val verdict = resolve(
+            dialogue(catalogue),
+            artist = "Golden Eggs",
+            title = "Beyond The Way",
+            baseTitle = "Beyond The Way",
+            spellingOnly = true,
+        )
+        assertEquals("GoldenEggs", verdict?.artist)
+        assertEquals("Beyond The Way", verdict?.title)
+        assertTrue("a fold-equal respelling is not a 0.6 guess", verdict!!.confidence > 0.9)
+        assertTrue(verdict.foldEqual)
+    }
+
+    /**
+     * A spelling that differs by letters — "Electonikz" for "Electronikz" — is a claim about the act,
+     * not about its spacing, so it keeps the old low confidence and is not remembered as a respelling.
+     */
+    @Test
+    fun `a respelling that moves letters stays a low-confidence correction`() {
+        val catalogue = Scripted(spelling = { name ->
+            if (name == "Electonikz") MbArtistName("Electronikz") else null
+        })
+        val verdict = resolve(
+            dialogue(catalogue),
+            artist = "Electonikz",
+            title = "Some Song",
+            baseTitle = "Some Song",
+            spellingOnly = true,
+        )
+        assertEquals("Electronikz", verdict?.artist)
+        assertEquals(false, verdict!!.foldEqual)
+        assertTrue(verdict.confidence < 0.7)
+    }
+
+    /**
+     * The reading is already the confident one, so the only question worth asking is how the act is
+     * spelled: one artist-name request, and no recording search that could replace the song.
+     */
+    @Test
+    fun `the spelling-only question costs one artist request and never a recording search`() {
+        val catalogue = Scripted(
+            answer = { query -> listOf(MbTrack("Somebody Else", "Beyond The Way", 100)) },
+            spelling = { name -> if (name == "Golden Eggs") MbArtistName("GoldenEggs") else null },
+        )
+        val verdict = resolve(
+            dialogue(catalogue),
+            artist = "Golden Eggs",
+            title = "Beyond The Way",
+            baseTitle = "Beyond The Way",
+            spellingOnly = true,
+        )
+        assertEquals("GoldenEggs", verdict?.artist)
+        assertEquals(listOf("artist:Golden Eggs"), catalogue.queries)
+    }
+
+    @Test
+    fun `an act the catalogue does not know keeps what was typed`() {
+        val catalogue = Scripted(spelling = { null })
+        val verdict = resolve(
+            dialogue(catalogue),
+            artist = "Golden Eggs",
+            title = "Beyond The Way",
+            baseTitle = "Beyond The Way",
+            spellingOnly = true,
+        )
+        assertNull(verdict)
     }
 }

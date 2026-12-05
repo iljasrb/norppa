@@ -107,6 +107,18 @@ internal object Text {
     }
 
     /**
+     * Whether two names are the same run of letters and digits, whatever the spacing, case or
+     * punctuation between them: "Golden Eggs" and "GoldenEggs" are one act written two ways, and so
+     * are "Jay-Z" and "JAY Z". A name whose letters differ is a different spelling of the name, which
+     * is a claim no spacing can settle.
+     */
+    fun sameLetters(first: String, second: String): Boolean {
+        val a = fold(first).filter { it.isLetterOrDigit() }
+        val b = fold(second).filter { it.isLetterOrDigit() }
+        return a.isNotEmpty() && a == b
+    }
+
+    /**
      * Normalised edit distance, 1.0 for identical strings. Cheaper and more forgiving than equality
      * when a catalogue is re-ranked against what an uploader typed.
      */

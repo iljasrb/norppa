@@ -19,9 +19,14 @@ touches the network.
 4. `MusicBrainzDialogue.kt` may correct the reading against the public catalogue, inside a fixed
    request and time budget.
 
+Before the catalogue is asked, `TrackNormalizer` writes over the reading whatever the *spelling memory*
+already knows about the act (`canonical_artist` in Room). What leaves is then put through `Naming.kt`,
+which is the only stage that cares how an artist or a title is written rather than what it says: one
+way of joining collaborations, plain punctuation, no advertising. Both stages are described below.
+
 `Scrobbler.kt` turns playback into scrobbles; `AudioscrobblerClient.kt`, `ListenBrainzClient.kt` and
-`MusicBrainzClient.kt` are the wire; `TrackNormalizer.kt` holds the lookup cache and the per-account
-model the parser reads.
+`MusicBrainzClient.kt` are the wire; `TrackNormalizer.kt` holds the lookup cache, the spelling memory
+and the per-account model the parser reads; `Naming.kt` is the last pass over the finished strings.
 
 ## Reading rules
 
@@ -135,12 +140,25 @@ answered it.
    song side is put through the artist question; if the catalogue knows it *exactly* while it has never
    heard of the side we credited, the flipped reading is asked about as a recording. Both have to hold,
    because a self-titled song is a real thing and turning one around is worse than leaving it;
-10. the spelling of each act, which only moves letters.
+10. the spelling of each act, which only moves letters, spaces, case or punctuation.
+
+A reading that is already confident is normally never asked about. The exception is an act whose only
+witness is the account's own name — no publisher credit, and the credited name is the uploader's once
+folded (`ScrobbleRules.actIsOnlyTheAccount`). An account called "Golden Eggs" may be filed as
+"GoldenEggs", and no rule about titles can see that. That case gets `resolve(spellingOnly = true)`: one
+artist-name question, no recording search, and no chance of the song being replaced by an answer nobody
+asked for. It is the difference between fixing a spelling and re-identifying a track.
 
 A hit is accepted only when the local re-rank prefers it by a margin over every alternative. The one
 exception is an **exact** hit — the catalogue returned this very act and song, folded comparison — which
 is marked `MbVerdict.exact`, carries the catalogue's spelling as the canonical one (a bracket the
-uploader typed included), and is worth 0.93 rather than the scored confidence. The catalogue's own
+uploader typed included), and is worth 0.93 rather than the scored confidence.
+
+A respelling is scored separately: an act that comes back spelled the same letters under a different
+case, spacing or punctuation (`Text.sameLetters` — "Golden Eggs" filed as "GoldenEggs", "Jay-Z" as
+"JAY Z") is not an identification and not a guess either, so `MbVerdict.foldEqual` marks it and it is
+worth 0.92. A spelling that moves letters — "Electonikz" for "Electronikz" — keeps the old 0.6 and is
+only ever a per-track correction. The catalogue's own
 `score` is relative to its result set, is not absolute, and is never used raw.
 
 Candidates are filtered before they are ranked: a special-purpose artist (`Various Artists`,
@@ -156,6 +174,38 @@ Whether the catalogue is asked at all is `ScrobbleRules.worthAskingCatalogue`: a
 0.88 confidence, a credit naming several acts, or an orientation the parser doubts. A confident reading
 of one act that nobody doubts is final — the answer is cached once bought, but a lookup per play is not
 what a one-request-per-second public service is for.
+
+## The spelling memory
+
+One act must leave as one artist string. A catalogue answer settles a track; it does not settle the
+next upload of the same act, and two spellings of one act are two artist pages with half the plays each.
+`canonical_artist` in Room holds what was learned, keyed two ways because two claims differ in strength:
+
+| key | learned from | applies to |
+|---|---|---|
+| `act:<folded name>` | an answer that named *this very recording* (`MbVerdict.exact`) | every later credit of that act, from any uploader |
+| `account:<folded uploader>` | a respelling of the act the account is named after (fold-equal) | every later credit of that act *from that account* |
+
+Nothing else is remembered: a low-confidence spelling (`SPELLING_CONFIDENCE`) changes one scrobble and
+teaches nothing, because it is a correction and not a fact. `TrackNormalizer.applyMemory` writes a
+remembered name over a reading only when the names are the same letters (`Text.sameLetters`), so a
+stale row can never rename a different act. The memory is read once per process, extended as answers
+arrive, and applies offline: a track played with no network still leaves with the known spelling.
+
+## How an artist and a title are written
+
+`Naming.kt` treats the finished strings, not the reading, so the parser's measurements still describe
+what ships. It is idempotent, which is why cached answers are passed through it too.
+
+- **collaborations** — every way uploaders join acts (`,`, `;`, `x`, `×`, `vs`, `b2b`, `/`) becomes
+  `" & "`, and a `feat.` clause keeps its marker and is only tidied inside it;
+- **punctuation** — curly quotes, en/em dashes, ellipses and the spaces that are not spaces become the
+  ASCII a catalogue matches. A *spaced* `·`, `•` or `~` separates credits and becomes a space; unspaced
+  it is part of the name (`P·A·L`, `Ad·ver·sary`), which is how the parser already reads it;
+- **no advertising** — a trailing promo group, a trailing promo segment after a separator, a leading
+  `(Official Video)` and any bare link are cut from the title, and only words that cannot be a song's
+  own are in that vocabulary ("Out of Nowhere" survives, "(Out Now)" does not);
+- **a listener's own correction is never rewritten** — it is the one answer a person typed by hand.
 
 ## The MusicBrainz wire
 

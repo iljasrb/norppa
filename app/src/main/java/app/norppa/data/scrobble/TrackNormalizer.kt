@@ -2,6 +2,7 @@ package app.norppa.data.scrobble
 
 import android.content.Context
 import app.norppa.BuildConfig
+import app.norppa.data.local.CanonicalArtistEntity
 import app.norppa.data.local.FixEntity
 import app.norppa.data.local.LookupEntity
 import app.norppa.data.local.NorppaDb
@@ -47,6 +48,7 @@ class TrackNormalizer @Inject constructor(
         samplesSinceBuild = 0
     }
 
+
     /**
      * [count] more tracks were seen — a mix opened, a station extended, the feed refreshed — so the
      * corpus grew. Rebuilding is a walk over thousands of rows, so it waits until enough has piled up
@@ -74,11 +76,11 @@ class TrackNormalizer @Inject constructor(
         val uploadedArtist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
         val input = inputOf(track)
         val parsed = parser().parse(input)
-        val local = local(parsed, uploadedArtist)
+        val local = spelledTheRememberedWay(local(parsed, uploadedArtist), track.artist)
         val isrc = (track.isrc ?: track.publisher_metadata?.isrc)?.trim()?.takeIf { it.isNotEmpty() }
         val key = keyFor(isrc, local.artist, local.title)
         when (val cached = cached(key)) {
-            is Cached.Hit -> return cached.identity
+            is Cached.Hit -> return named(cached.identity)
             Cached.Miss -> return local
             Cached.Absent -> Unit
         }
@@ -86,15 +88,37 @@ class TrackNormalizer @Inject constructor(
         // keeps its own answer.
         if (!allowNetwork) return local
         val swap = looksSwapped(parsed)
-        if (!ScrobbleRules.worthAskingCatalogue(isrc, local.confidence, local.artist, swap)) return local
+        val worth = ScrobbleRules.worthAskingCatalogue(isrc, local.confidence, local.artist, swap)
+        // An act whose only witness is the account's own name is worth one artist-name question even
+        // when the reading itself is confident: the account is a weak source of how an act spells
+        // itself, and that is the whole Golden Eggs / GoldenEggs case.
+        val accountOnly = ScrobbleRules.actIsOnlyTheAccount(
+            artist = local.artist,
+            uploader = track.artist,
+            publisherArtist = input.publisherArtist,
+        )
+        if (!worth && !accountOnly) return local
 
         val found = dialogue(
             input, parsed, local, isrc, (track.full_duration ?: track.duration).coerceAtLeast(0L), swap,
+            spellingOnly = !worth,
         )
         remember(key, found)
         found?.let { log(track, it) }
-        return found ?: local
+        return found?.let { spelledTheRememberedWay(named(it), track.artist) } ?: local
     }
+
+    /**
+     * A catalogue answer as it goes out: the spelling memory applied, then the naming rules.
+     *
+     * The memory is what keeps one act one act: an answer learned about "Golden Eggs" is written over
+     * every later reading of it, offline included, so two uploads of the same act do not leave as two
+     * artist pages with half the plays each.
+     */
+    private suspend fun spelledTheRememberedWay(
+        identity: ScrobbleIdentity,
+        uploader: String,
+    ): ScrobbleIdentity = named(applyMemory(identity, uploader))
 
     /**
      * The listener corrected this track. What they typed is kept against the track itself — not
@@ -130,7 +154,10 @@ class TrackNormalizer @Inject constructor(
         val input = inputOf(track)
         val parsed = parser().parse(input)
         val isrc = (track.isrc ?: track.publisher_metadata?.isrc)?.trim()?.takeIf { it.isNotEmpty() }
-        val local = local(parsed, track.publisher_metadata?.artist ?: track.artist)
+        val local = spelledTheRememberedWay(
+            local(parsed, track.publisher_metadata?.artist ?: track.artist),
+            track.artist,
+        )
         val cachedHit = cached(keyFor(isrc, local.artist, local.title)) as? Cached.Hit
 
         // Every weight the winning reading was scored on, heaviest first. The feature map carries the
@@ -226,7 +253,7 @@ class TrackNormalizer @Inject constructor(
     /** The parser alone: every title gets a reading, even if the reading is "leave it as uploaded". */
     private fun local(parsed: ParseResult, uploadedArtist: String): ScrobbleIdentity {
         val artist = parsed.artist?.takeIf { it.isNotBlank() } ?: uploadedArtist
-        return ScrobbleIdentity(
+        return named(ScrobbleIdentity(
             artist = artist.trim(),
             artistCredits = parsed.artistCredits.ifEmpty { Text.creditNames(artist) },
             title = parsed.title.trim(),
@@ -235,7 +262,7 @@ class TrackNormalizer @Inject constructor(
             versionArtists = parsed.versionArtists,
             confidence = if (parsed.artist.isNullOrBlank()) 1.0 else parsed.confidence,
             reasons = parsed.reasons,
-        )
+        ))
     }
 
     /**
@@ -254,6 +281,7 @@ class TrackNormalizer @Inject constructor(
         isrc: String?,
         durationMs: Long,
         swapSuspected: Boolean,
+        spellingOnly: Boolean = false,
     ): ScrobbleIdentity? {
         val talk = MusicBrainzDialogue(musicBrainz)
         val baseTitle = local.title.substringBefore(" (").trim()
@@ -276,22 +304,30 @@ class TrackNormalizer @Inject constructor(
             alternatives = alternatives,
             durationMs = durationMs,
             swapSuspected = swapSuspected,
+            spellingOnly = spellingOnly,
         ) ?: return null
         // MusicBrainz wins on who the act is, and on how the song is written when it holds this very
         // recording. What it does not get to do is drop a version credit the uploader typed: a catalogue
         // usually holds no edit at all, and losing the bracket would lose what the audio is.
         val title = titleFrom(local, verdict)
-        return ScrobbleIdentity(
-            artist = verdict.artist,
-            artistCredits = Text.creditNames(verdict.artist),
-            title = title,
-            source = IdentitySource.MUSICBRAINZ,
-            version = local.version,
-            versionArtists = local.versionArtists,
-            mbid = verdict.mbid,
-            artistMbids = verdict.artistMbids,
-            confidence = verdict.confidence,
-            reasons = local.reasons + verdict.reasons,
+        // What the catalogue taught about this act is kept before the answer is dressed for the
+        // services: the memory is about names, and the naming pass is about how a name is written.
+        learn(verdict, typed = local.artist, uploader = input.uploader.orEmpty())
+        return named(
+            ScrobbleIdentity(
+                artist = verdict.artist,
+                artistCredits = Text.creditNames(verdict.artist),
+                title = title,
+                source = IdentitySource.MUSICBRAINZ,
+                version = local.version,
+                versionArtists = local.versionArtists,
+                mbid = verdict.mbid,
+                artistMbids = verdict.artistMbids,
+                confidence = verdict.confidence,
+                reasons = local.reasons + verdict.reasons,
+                exactMatch = verdict.exact,
+                foldEqual = verdict.foldEqual,
+            )
         )
     }
 
@@ -408,6 +444,104 @@ class TrackNormalizer @Inject constructor(
         )
     }
 
+    /**
+     * The spelling memory: how the catalogue writes an act, learned once and applied to every later
+     * reading of it, online or not.
+     *
+     * Two keys live in it, and they answer two different questions. `act:<name>` is what the catalogue
+     * confirmed about an act when it named the exact recording — the strongest thing a catalogue says,
+     * and the only thing allowed to rename an act. `account:<name>` is what it said about the act an
+     * *account* is named after, which is a claim about a spelling rather than about a song, so a
+     * respelling that moves no letters is enough to learn it.
+     */
+    @Volatile private var spellings: Map<String, String>? = null
+
+    private suspend fun remembered(): Map<String, String> {
+        spellings?.let { return it }
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching { db.canonicalArtists().associate { it.key to it.name } }.getOrDefault(emptyMap())
+        }
+        spellings = loaded
+        return loaded
+    }
+
+    /** The identity with every credit the memory knows written the way it was learned. */
+    private suspend fun applyMemory(identity: ScrobbleIdentity, uploader: String): ScrobbleIdentity {
+        if (identity.source == IdentitySource.OVERRIDE) return identity
+        val memory = remembered()
+        if (memory.isEmpty()) return identity
+        val accountFold = ScrobbleRules.fold(uploader)
+        val credits = Text.creditNames(identity.artist).ifEmpty { listOf(identity.artist) }
+        var changed = false
+        val rewritten = credits.map { credit ->
+            val folded = ScrobbleRules.fold(credit)
+            val known = memory["act:$folded"]
+                ?: memory["account:$folded"]?.takeIf { folded == accountFold }
+            // A remembered name is only used for the act it was learned about: the same letters, or
+            // the memory would be renaming a different act.
+            val name = known?.takeIf { it.isNotBlank() && Text.sameLetters(it, credit) }
+            if (name == null || name == credit) return@map credit
+            changed = true
+            name
+        }
+        if (!changed) return identity
+        val artist = rewritten.joinToString(" & ")
+        return identity.copy(
+            artist = artist,
+            artistCredits = rewritten,
+            reasons = identity.reasons + "written the way the catalogue files the act",
+        )
+    }
+
+    /**
+     * What a catalogue answer teaches. Nothing is remembered from a guess: an act is renamed only from
+     * an answer that named this very recording, while a spelling the catalogue merely respelled — same
+     * letters, its own spacing — is remembered for the account it belongs to.
+     */
+    private suspend fun learn(verdict: MbVerdict, typed: String, uploader: String) = withContext(Dispatchers.IO) {
+        if (!verdict.exact && !verdict.foldEqual) return@withContext
+        val before = Text.creditNames(typed)
+        val after = Text.creditNames(verdict.artist)
+        // A credit list whose length changed is not a respelling; there is nothing to pair up.
+        if (before.isEmpty() || before.size != after.size) return@withContext
+        val accountFold = ScrobbleRules.fold(uploader)
+        val now = System.currentTimeMillis()
+        val rows = mutableListOf<CanonicalArtistEntity>()
+        before.zip(after).forEach { (was, renamed) ->
+            if (was == renamed) return@forEach
+            val foldWas = ScrobbleRules.fold(was)
+            if (foldWas.isEmpty()) return@forEach
+            if (verdict.exact) {
+                rows += CanonicalArtistEntity("act:$foldWas", renamed, KIND_ACT, now)
+            }
+            if (foldWas == accountFold) {
+                rows += CanonicalArtistEntity("account:$foldWas", renamed, KIND_ACCOUNT, now)
+            }
+        }
+        if (rows.isEmpty()) return@withContext
+        runCatching { db.putCanonicalArtists(rows) }
+        spellings = (spellings ?: emptyMap()) + rows.associate { it.key to it.name }
+    }
+
+    /**
+     * The identity as it goes out to a service: plain punctuation, one way of joining collaborations,
+     * and no advertising in either field.
+     *
+     * A listener's own correction is left exactly as typed — a person who fixed a title meant it, and
+     * rewriting their words would be the app arguing with the only witness that was there.
+     */
+    private fun named(identity: ScrobbleIdentity): ScrobbleIdentity {
+        if (identity.source == IdentitySource.OVERRIDE) return identity
+        val artist = Naming.credit(identity.artist).ifEmpty { identity.artist }
+        val title = Naming.title(identity.title).ifEmpty { identity.title }
+        if (artist == identity.artist && title == identity.title) return identity
+        return identity.copy(
+            artist = artist,
+            artistCredits = Text.creditNames(artist),
+            title = title,
+        )
+    }
+
     private sealed interface Cached {
         data class Hit(val identity: ScrobbleIdentity) : Cached
         data object Miss : Cached
@@ -426,6 +560,10 @@ class TrackNormalizer @Inject constructor(
 
         /** The shipped model: mined from public tracks only, no user data in it. */
         private const val BUNDLED_MODEL = "scrobble_model.json"
+
+        /** The two kinds of remembered spelling; the key's prefix says which one a row is. */
+        const val KIND_ACT = "act"
+        const val KIND_ACCOUNT = "account"
 
         /** The parser's own feature for "the side I kept as the song is an act I know". */
         private const val SWAP_FEATURE = "titleIsKnownArtist"
