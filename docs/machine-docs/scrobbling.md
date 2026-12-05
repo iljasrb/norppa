@@ -231,7 +231,9 @@ what ships. It is idempotent, which is why cached answers are passed through it 
 
 - Last.fm and Libre.fm: one artist field, so the **first act** of the credit
   (`artist[0]`), with `track[0]`, `timestamp[0]`, `duration[0]`, `album[0]`, `mbid[0]` and a signed
-  `api_sig`.
+  `api_sig`. The credit list is `Text.creditNames` split on the separators uploaders use; a name that
+  is nothing but a separator (`vs`, `&`) is one credit, itself, because an artist with an empty credit
+  list reaches ListenBrainz as an artist with no name to look up.
 - ListenBrainz: the joined credit as `artist_name`, `track_name`, `release_name`, and
   `additional_info` with `duration_ms`, `isrc`, `recording_mbid` and `artist_mbids` — one id per act,
   in credit order — plus `listen_type` `single`, `playing_now`, or `import` for a listen handed over
@@ -302,6 +304,45 @@ Accuracy on MusicBrainz recordings is a friendlier distribution than a random So
 gap is large: the same parser scores 59.3 % artist and 21.3 % both on the 479 verified uploads of
 `silver_sc.jsonl`, which is the only real-upload check there is. Read the catalogue numbers as "how well
 it reads clean titles", and the SoundCloud numbers as "how much of the mess it survives".
+
+## What the reading costs
+
+The parser is the only CPU-bound thing the app does per track, and it is asked about a title per card,
+so it is measured rather than assumed. `app/src/test/.../parse/ParseThroughputTest.kt` reads a
+deterministic corpus of 32 400 titles built out of the shapes uploads actually have, and reports the
+best of five passes:
+
+```
+./gradlew :app:testDebugUnitTest --tests '*ParseThroughputTest' -i
+```
+
+| stage | before | after |
+|---|---|---|
+| `TitleParser.parse`, whole title | 202 µs | 51 µs |
+| `TitleParser.analyse`, every hypothesis scored | 103 µs | 31 µs |
+| `VersionReader.read` | 84 µs | 14 µs |
+| `Text.fold` | 5.8 µs | 0.9 µs |
+| `Text.tidy` | 2.6 µs | 1.7 µs |
+| `SpanScanner.scan` | 2.1 µs | 2.3 µs |
+
+The three that moved were the three that were quadratic or regex-heavy:
+
+- `Text.fold` was four regex passes, an NFD normalise and a split per call, and it is the function every
+  hypothesis scores with. It is now one pass over the code points over an ASCII table, with the
+  normalise and the lowercase skipped when the name is ASCII (which nearly every name is).
+  `FoldEquivalenceTest` keeps the old pipeline as the definition and asserts the new one agrees on every
+  BMP code point, alone and inside a word, plus the shipped vocabulary and 20 000 random strings.
+- `VersionReader` asked each of the lexicon's ~200 spellings in turn whether it was in the bracket: two
+  hundred scans of thirty characters, per bracket. `parse/PhraseIndex.kt` is an automaton over the same
+  spellings, so one scan finds them all; `PhraseIndexTest` pins it to the scan it replaced, offset for
+  offset, including the overlapping matches and the case folding.
+- `Text.collapse` and the two empty-bracket regexes in `TitleParser` were recompiled per call; the
+  collapse is a scan now, and the regexes are companions.
+
+`SpanScanner` did not move, which is the useful part of the table: it is a single pass already, and the
+remaining time is spread over a dozen small regexes in the span and naming rules rather than
+concentrated anywhere. The corpus is the same for every row, and the numbers are the test JVM's, not a
+phone's: an ART build is the same order of magnitude and has not been measured here.
 
 ## What is still wrong
 
