@@ -11,18 +11,18 @@ import java.text.Normalizer
  */
 internal object Text {
 
-    private val COMBINING = Regex("\\p{Mn}+")
-    private val NON_WORD = Regex("[^\\p{L}\\p{N}&]+")
-    /** Separators are single characters here, so the fold can never match nothing and rewrite a name. */
-    private val SEPARATOR_CHARS = Regex("[&×,;+/]")
     /**
      * Separators between acts, flattened so "Maker & Other" and "Maker x Other" are one key.
      *
      * "and" is not one of them: it is how real names are spelled, and folding it away makes
      * "Florence and the Machine" impossible to match against the catalogue's "Florence + the Machine"
      * whichever way the uploader typed it.
+     *
+     * The single characters ([&×,;+/]) are separators unconditionally; these words only when the whole
+     * word is the separator, which is why [separatorWordAt] checks the boundaries: a name may begin
+     * with one of them and keep its letters.
      */
-    private val SEPARATOR_WORDS = Regex("\\b(?:x|feat|ft|featuring|vs|b2b)\\b", RegexOption.IGNORE_CASE)
+    private val SEPARATOR_WORD_LIST = listOf("x", "feat", "ft", "featuring", "vs", "b2b")
     private val CREDIT_SPLIT = Regex(
         "\\s*(?:,|;|&|\\bx\\b|×|/|\\+|\\.\\s|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
         RegexOption.IGNORE_CASE,
@@ -39,7 +39,6 @@ internal object Text {
 
     /** Zero-width and bidirectional characters survive copying and break exact matching. */
     private val INVISIBLE = Regex("[\\u200b-\\u200f\\u202a-\\u202e\\u2060\\ufeff\\u00ad]")
-    private val SPACES = Regex("\\s{2,}")
 
     fun stripInvisible(text: String): String = INVISIBLE.replace(text, "")
 
@@ -59,19 +58,241 @@ internal object Text {
         put('і', 'i'); put('ѕ', 's'); put('ј', 'j')
     }
 
-    private fun homoglyphs(text: String): String {
-        if (text.none { it in HOMOGLYPHS }) return text
+    /** The homoglyph substitution on its own: one character for one character, never a length change. */
+    internal fun homoglyphs(text: String): String {
+        if (!hasHomoglyph(text)) return text
         return buildString(text.length) { text.forEach { append(HOMOGLYPHS[it] ?: it) } }
     }
 
-    fun collapse(text: String): String = SPACES.replace(text, " ").trim()
+    /** Every key of [HOMOGLYPHS] is Greek or Cyrillic, so the map is only asked about those. */
+    private fun hasHomoglyph(text: String): Boolean {
+        for (index in text.indices) {
+            val char = text[index]
+            if (char.code in HOMOGLYPH_FIRST..HOMOGLYPH_LAST && char in HOMOGLYPHS) return true
+        }
+        return false
+    }
 
-    /** Lowercased, unaccented, separators flattened. Names only — never a display string. */
+    private const val HOMOGLYPH_FIRST = 0x370
+    private const val HOMOGLYPH_LAST = 0x4FF
+
+    /**
+     * Runs of spacing collapse to one space. Java's `\s` is ASCII here, so a no-break space is a
+     * character of the name and stays; only the six ASCII blanks are spacing.
+     *
+     * A regex would do it, and did, but this is called on every piece of every title and the common
+     * case is a string with no run in it at all, which now costs one scan and a trim.
+     */
+    fun collapse(text: String): String {
+        var run = 0
+        var index = 0
+        while (index < text.length - 1) {
+            if (isAsciiSpace(text[index]) && isAsciiSpace(text[index + 1])) {
+                run++
+                break
+            }
+            index++
+        }
+        if (run == 0) return text.trim()
+        val out = StringBuilder(text.length)
+        index = 0
+        while (index < text.length) {
+            if (isAsciiSpace(text[index])) {
+                var end = index
+                while (end < text.length && isAsciiSpace(text[end])) end++
+                // One blank is a blank, whatever it is: the rule is about runs, and a tab between two
+                // words is not two spaces.
+                if (end - index == 1) out.append(text[index]) else out.append(' ')
+                index = end
+            } else {
+                out.append(text[index])
+                index++
+            }
+        }
+        return out.toString().trim()
+    }
+
+    /** The six blanks Java's `\s` matches without the Unicode flag. */
+    private fun isAsciiSpace(char: Char): Boolean = when (char) {
+        ' ', '\t', '\n', '\u000B', '\u000C', '\r' -> true
+        else -> false
+    }
+
+    /**
+     * Lowercased, unaccented, separators flattened. Names only — never a display string.
+     *
+     * This is the parser's hottest function: every hypothesis scores with it, several times over, and
+     * a screenful of cards is a screenful of folds. It was four regex passes, a normalise and a split
+     * per call; it is now one pass over the code points, with the normalise skipped for the ASCII
+     * names that are almost all of what arrives. `FoldEquivalenceTest` keeps the old pipeline as the
+     * definition and asserts the two agree on every code point.
+     */
     fun fold(name: String): String {
-        val stripped = Normalizer.normalize(homoglyphs(name), Normalizer.Form.NFD)
-        val plain = COMBINING.replace(stripped, "").lowercase()
-        val separated = SEPARATOR_WORDS.replace(SEPARATOR_CHARS.replace(plain, " "), " ")
-        return words(NON_WORD.replace(separated, " ")).joinToString(" ")
+        // One walk to find out what the name needs. Almost every name is ASCII with no homoglyph in
+        // it, and then the normalise, the homoglyph copy and the lowercase all keep the same instance.
+        var needsNormalise = false
+        var needsHomoglyphs = false
+        for (index in name.indices) {
+            val code = name[index].code
+            if (code < 0x80) continue
+            needsNormalise = true
+            if (code in HOMOGLYPH_FIRST..HOMOGLYPH_LAST && name[index] in HOMOGLYPHS) needsHomoglyphs = true
+        }
+        val substituted = if (needsHomoglyphs) homoglyphs(name) else name
+        // NFD is the identity on ASCII, which is nearly every name: skip the walk when it is.
+        val decomposed =
+            if (needsNormalise) Normalizer.normalize(substituted, Normalizer.Form.NFD) else substituted
+        return foldCodePoints(decomposed.lowercase())
+    }
+
+    /** One pass: drop marks, cut credit separators, keep the letters and digits of the name. */
+    private fun foldCodePoints(text: String): String {
+        val out = StringBuilder(text.length)
+        var gap = false
+        var at = 0
+        while (at < text.length) {
+            // ASCII is nearly every character of nearly every name, and there the class of a
+            // character is a table read instead of a code-point walk.
+            if (text[at].code < 0x80) {
+                // "Maker x Other", "A feat B": the word itself is the separator, so it leaves a gap
+                // where it stood rather than becoming a word of the name. A separator word can only
+                // begin at the start of a run of letters, because inside one both neighbours are
+                // word characters and there is no boundary.
+                val separator = if (ASCII_LETTER[text[at].code]) separatorWordAt(text, at) else 0
+                if (separator > 0) {
+                    gap = out.isNotEmpty()
+                    at += separator
+                    continue
+                }
+                var end = at
+                while (end < text.length && text[end].code < 0x80 && ASCII_NAME[text[end].code]) end++
+                if (end > at) {
+                    if (gap) out.append(' ')
+                    out.append(text, at, end)
+                    gap = false
+                    at = end
+                } else {
+                    // "&" and the rest of the credit separators stand where a gap belongs, which is
+                    // what makes "Maker & Other" and "Maker x Other" the same key.
+                    gap = out.isNotEmpty()
+                    at++
+                }
+                continue
+            }
+            val code = text.codePointAt(at)
+            val width = Character.charCount(code)
+            when {
+                // A combining mark is part of the letter before it, so it goes without a gap:
+                // "é" is one letter and must not become "e a".
+                isMark(code) -> at += width
+                // "&" and the rest of the credit separators stand where a gap belongs, which is what
+                // makes "Maker & Other" and "Maker x Other" the same key.
+                isSeparatorChar(code) -> {
+                    gap = out.isNotEmpty()
+                    at += width
+                }
+                isNameChar(code) -> {
+                    if (gap) out.append(' ')
+                    out.appendCodePoint(code)
+                    gap = false
+                    at += width
+                }
+                else -> {
+                    gap = out.isNotEmpty()
+                    at += width
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    /** ASCII classes, in the order [foldCodePoints] asks about them. */
+    private val ASCII_NAME = BooleanArray(0x80) { code ->
+        code in 'a'.code..'z'.code || code in 'A'.code..'Z'.code || code in '0'.code..'9'.code
+    }
+    private val ASCII_LETTER = BooleanArray(0x80) { code ->
+        code in 'a'.code..'z'.code || code in 'A'.code..'Z'.code
+    }
+
+    /** A letter or a digit, in any script: what a name is made of. */
+    private fun isNameChar(code: Int): Boolean {
+        if (Character.isLetter(code)) return true
+        return when (Character.getType(code)) {
+            Character.DECIMAL_DIGIT_NUMBER.toInt(),
+            Character.LETTER_NUMBER.toInt(),
+            Character.OTHER_NUMBER.toInt(),
+            -> true
+            else -> false
+        }
+    }
+
+    /** The single-character credit separators: they are a gap, and never part of a name. */
+    private fun isSeparatorChar(code: Int): Boolean =
+        code == '&'.code || code == '×'.code || code == ','.code ||
+            code == ';'.code || code == '+'.code || code == '/'.code
+
+    private fun isMark(code: Int): Boolean = Character.getType(code) == Character.NON_SPACING_MARK.toInt()
+
+    /** Whether a char is a word char to Java's `\b`: ASCII only, because that is the default there. */
+    private fun isBoundaryChar(char: Char): Boolean =
+        char in 'a'..'z' || char in 'A'..'Z' || char in '0'..'9' || char == '_'
+
+    /**
+     * The length of the separator word starting at [at], or 0.
+     *
+     * Java's `\b` is not "the neighbour is not a letter": it is "the characters on either side of this
+     * offset disagree about being word characters", and a word character there means ASCII. That is why
+     * "vſu" folds to "u": with Unicode case folding `vſ` *is* the separator "vs", and the mark that
+     * makes `ſ` a non-word character puts a boundary between it and the "u".
+     */
+    private fun separatorWordAt(text: String, at: Int): Int {
+        if (!boundaryAt(text, at)) return 0
+        for (word in SEPARATOR_WORD_LIST) {
+            val end = matchWord(text, at, word) ?: continue
+            if (boundaryAt(text, end)) return end - at
+        }
+        return 0
+    }
+
+    /**
+     * [word] read from [at] with combining marks ignored, as the offsets just past it; null when the
+     * letters do not match. The marks are skipped rather than compared because the rule this replaces
+     * dropped them first: in "f\u0308t" the letters spell "ft".
+     */
+    private fun matchWord(text: String, at: Int, word: String): Int? {
+        var index = at
+        for (char in word) {
+            while (index < text.length && isMark(text.codePointAt(index))) {
+                index += Character.charCount(text.codePointAt(index))
+            }
+            if (index >= text.length) return null
+            if (foldedLetter(text[index]) != foldedLetter(char)) return null
+            index++
+        }
+        return index
+    }
+
+    /** A letter as it compares case-insensitively, the same way Java's Unicode case folding does. */
+    private fun foldedLetter(char: Char): Char =
+        Character.toLowerCase(Character.toUpperCase(char))
+
+    /** Whether `\b` holds at [at]: the characters on either side disagree about being word characters. */
+    private fun boundaryAt(text: String, at: Int): Boolean {
+        var before = at - 1
+        while (before >= 0) {
+            val code = text.codePointBefore(before + 1)
+            if (!isMark(code)) break
+            before -= Character.charCount(code)
+        }
+        var after = at
+        while (after < text.length) {
+            val code = text.codePointAt(after)
+            if (!isMark(code)) break
+            after += Character.charCount(code)
+        }
+        val wordBefore = before >= 0 && isBoundaryChar(text[before])
+        val wordAfter = after < text.length && isBoundaryChar(text[after])
+        return wordBefore != wordAfter
     }
 
     /** The individual credits inside a credit list, folded. */
@@ -152,7 +373,9 @@ internal object Text {
 
     /** Removes the punctuation left behind when a group or a promo word is cut out. */
     fun tidy(text: String): String = collapse(
-        text.replace(Regex("\\s*([-–—|/])\\s*$"), " ")
+        TRAILING_SEPARATOR.replace(text, " ")
             .trim(' ', '-', '–', '—', '|', ',', ';', ':', '·', '/', '•'),
     )
+
+    private val TRAILING_SEPARATOR = Regex("\\s*([-–—|/])\\s*$")
 }

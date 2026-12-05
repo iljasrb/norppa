@@ -62,8 +62,16 @@ internal data class ScrobbleWeights(
     /** The side keeps ordinary word casing, as names do. */
     val nameCasing: Double = 0.3,
 ) {
-    /** The names the feature map uses, in one place so the trainer and the reader cannot drift. */
-    fun asMap(): Map<String, Double> = linkedMapOf(
+    /**
+     * The names the feature map uses, in one place so the trainer and the reader cannot drift.
+     *
+     * Built once: it is asked for by every hypothesis of every title, and it never changes.
+     */
+    fun asMap(): Map<String, Double> = table
+
+    private val table: Map<String, Double> by lazy { buildTable() }
+
+    private fun buildTable(): Map<String, Double> = linkedMapOf(
         "uploaderEqual" to uploaderEqual,
         "uploaderCredit" to uploaderCredit,
         "uploaderWordsInArtist" to uploaderWordsInArtist,

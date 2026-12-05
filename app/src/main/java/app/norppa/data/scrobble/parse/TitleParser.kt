@@ -817,7 +817,7 @@ internal class TitleParser(
     private fun cleanPieceText(text: String): String {
         var out = VersionLexicon.emoji.replace(text, "")
         out = Text.collapse(out)
-        out = out.replace(Regex("\\s*\\[\\s*\\]|\\(\\s*\\)"), "")
+        out = out.replace(EMPTY_GROUPS, "")
         return out.trim()
     }
 
@@ -826,7 +826,7 @@ internal class TitleParser(
         title = stripWrappingQuotes(title)
         title = VersionLexicon.emoji.replace(title, "")
         title = Text.collapse(title)
-        title = title.replace(Regex("\\s*\\[\\s*\\]|\\(\\s*\\)"), "")
+        title = title.replace(EMPTY_GROUPS, "")
         return Text.tidy(title)
     }
 
@@ -880,6 +880,9 @@ internal class TitleParser(
 
     private companion object {
         const val BEST_WITHOUT_RIVAL = 3.0
+
+        /** Brackets with nothing in them: packaging the uploader left behind. */
+        private val EMPTY_GROUPS = Regex("\\s*\\[\\s*\\]|\\(\\s*\\)")
 
         /** How an upload introduces the acts it presents: "By Invaderz", "Presented by Dr Donk". */
         private val PRESENTER = Regex("^(?:by|from|presented\\s+by)\\s+", RegexOption.IGNORE_CASE)

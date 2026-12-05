@@ -41,7 +41,7 @@ internal data class VersionCredit(
     fun canonical(join: String = " & "): String {
         val text = VersionReader.canonicaliseWords(raw.ifBlank { type.canonical })
             .replace(VersionLexicon.makerJoiners, join)
-        return text.replace(Regex("\\s{2,}"), " ").trim().let { VersionReader.collapseCommaCredits(it, join) }
+        return Text.collapse(text).let { VersionReader.collapseCommaCredits(it, join) }
     }
 }
 
@@ -57,6 +57,10 @@ internal data class VersionCredit(
  *  4. Several heads separated by "/" or "|" in one bracket are a chain and yield several credits.
  */
 internal object VersionReader {
+
+    /** The lexicon as an automaton: one scan per bracket, instead of one scan per spelling. */
+    private val headIndex = PhraseIndex(VersionLexicon.headPhrases)
+    private val canonicalIndex = PhraseIndex(VersionLexicon.canonicalPhrases)
 
     private val CHAIN_SPLIT = Regex("\\s*[/|]\\s*")
 
@@ -120,19 +124,29 @@ internal object VersionReader {
         // Rightmost first (the version word ends the bracket), then longest: "Original Mix" is an
         // original mix and not a plain "Mix" that happens to end in the same place.
         //
-        // The search is case-insensitive on the text as typed rather than on a lowercased copy: a
-        // lowercase can change a string's length ("İ" becomes two characters), and an offset from the
-        // copy then points at the wrong character or past the end.
-        val head = VersionLexicon.headPhrases
-            .mapNotNull { phrase -> lastIndexOfPhrase(part, phrase)?.let { it + phrase.length to phrase } }
-            .maxWithOrNull(compareBy({ it.first }, { it.second.length }))
-            ?.second ?: return null
-        val type = VersionLexicon.typeOf(head) ?: return null
+        // One pass over the bracket, not one per spelling: see [PhraseIndex]. The automaton folds case
+        // per character rather than lowercasing a copy, so an offset from the scan is an offset in the
+        // text as typed — which matters, because a lowercase can change a string's length ("İ").
+        var headEnd = -1
+        var headAt = -1
+        var head: String? = null
+        headIndex.forEachMatch(part) { pattern, at ->
+            val phrase = VersionLexicon.headPhrases[pattern]
+            val end = at + phrase.length
+            // `head` is compared against itself, and a tie on both end and length is the same phrase:
+            // so the later one of two equal candidates is the same candidate.
+            if (end > headEnd || (end == headEnd && phrase.length > (head?.length ?: 0))) {
+                headEnd = end
+                headAt = at
+                head = phrase
+            }
+        }
+        val headPhrase = head ?: return null
+        val type = VersionLexicon.typeOf(headPhrase) ?: return null
 
         val text = part
-        val headAt = lastIndexOfPhrase(text, head) ?: return null
         val before = text.substring(0, headAt)
-        val after = text.substring(headAt + head.length)
+        val after = text.substring(headAt + headPhrase.length)
 
         // "Remix by Maker" / "Remixed by Maker": the name follows the head.
         val byTail = stripBy(after)
@@ -148,7 +162,7 @@ internal object VersionReader {
             .filterIndexed { index, name -> index == 0 || !isOnlyModifierWords(name) }
         val named = makers.any { !isOnlyModifierWords(it) }
         // "Remixed by Maker" and "Maker Remix" are the same credit; the app writes the second.
-        val effectiveRaw = if (before.isBlank() && byTail != null) "$byTail $head" else text
+        val effectiveRaw = if (before.isBlank() && byTail != null) "$byTail $headPhrase" else text
         val versionWords = versionWordsOf(effectiveRaw)
         val qualifiers = if (named) emptyList() else qualifierWords(text, versionWords)
         return VersionCredit(
@@ -266,15 +280,15 @@ internal object VersionReader {
      * "club Edit" -> "Club Edit", "Maker Rmx" -> "Maker Remix".
      */
     fun canonicaliseWords(text: String): String {
+        val matches = canonicalMatches(text)
+        if (matches.isEmpty()) return text
         val consumed = BooleanArray(text.length)
         val replacements = mutableListOf<Triple<Int, Int, String>>()
-        VersionLexicon.canonicalPhrases.forEach { phrase ->
-            occurrences(text, phrase).forEach { at ->
-                val end = at + phrase.length
-                if ((at until end).none { consumed[it] }) {
-                    (at until end).forEach { consumed[it] = true }
-                    replacements += Triple(at, end, VersionLexicon.canonicalWord.getValue(phrase))
-                }
+        for ((phrase, at) in matches) {
+            val end = at + phrase.length
+            if ((at until end).none { consumed[it] }) {
+                (at until end).forEach { consumed[it] = true }
+                replacements += Triple(at, end, VersionLexicon.canonicalWord.getValue(phrase))
             }
         }
         if (replacements.isEmpty()) return text
@@ -290,35 +304,30 @@ internal object VersionReader {
      * word phrases are matched first so "a cappella" does not become two words.
      */
     private fun versionWordsOf(part: String): List<String> {
+        val matches = canonicalMatches(part)
+        if (matches.isEmpty()) return emptyList()
         val consumed = BooleanArray(part.length)
         val found = mutableListOf<Pair<Int, String>>()
-        VersionLexicon.canonicalPhrases.forEach { phrase ->
-            occurrences(part, phrase).forEach { at ->
-                val end = at + phrase.length
-                if ((at until end).none { consumed[it] }) {
-                    (at until end).forEach { consumed[it] = true }
-                    found += at to VersionLexicon.canonicalWord.getValue(phrase)
-                }
+        for ((phrase, at) in matches) {
+            val end = at + phrase.length
+            if ((at until end).none { consumed[it] }) {
+                (at until end).forEach { consumed[it] = true }
+                found += at to VersionLexicon.canonicalWord.getValue(phrase)
             }
         }
         return found.sortedBy { it.first }.map { it.second }.distinct()
     }
 
-    /** Where the phrase occurs as a whole word, or null. Case-insensitive, on [text]'s own offsets. */
-    private fun lastIndexOfPhrase(text: String, phrase: String): Int? = occurrences(text, phrase).lastOrNull()
-
-    /** Every whole-word, case-insensitive occurrence of [phrase] in [text]. */
-    private fun occurrences(text: String, phrase: String): List<Int> {
-        if (phrase.isEmpty() || phrase.length > text.length) return emptyList()
-        val found = mutableListOf<Int>()
-        for (at in 0..text.length - phrase.length) {
-            if (!text.regionMatches(at, phrase, 0, phrase.length, ignoreCase = true)) continue
-            val before = text.getOrNull(at - 1)
-            val after = text.getOrNull(at + phrase.length)
-            if ((before == null || !before.isLetterOrDigit()) && (after == null || !after.isLetterOrDigit())) {
-                found += at
-            }
-        }
-        return found
+    /**
+     * Every canonical spelling in [text], longest phrase first and then in reading order: the order the
+     * phrase-by-phrase scan used, and the order the "first phrase to claim a character keeps it" rule
+     * is written against. One pass finds them all; the sort is over the handful that were found.
+     */
+    private fun canonicalMatches(text: String): List<Pair<String, Int>> {
+        val found = mutableListOf<Pair<Int, Int>>()
+        canonicalIndex.forEachMatch(text) { pattern, at -> found += pattern to at }
+        if (found.isEmpty()) return emptyList()
+        if (found.size > 1) found.sortWith(compareBy({ it.first }, { it.second }))
+        return found.map { (pattern, at) -> VersionLexicon.canonicalPhrases[pattern] to at }
     }
 }
