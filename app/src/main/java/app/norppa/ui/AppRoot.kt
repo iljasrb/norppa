@@ -113,7 +113,6 @@ import app.norppa.ui.components.BottomSheetState
 import app.norppa.ui.components.COLLAPSED_ANCHOR
 import app.norppa.ui.components.PlayerSheetSurface
 import app.norppa.ui.components.rememberBottomSheetState
-import app.norppa.ui.screens.ArtistScreen
 import app.norppa.ui.screens.DownloadsScreen
 import app.norppa.ui.screens.FeedScreen
 import app.norppa.ui.screens.HistoryScreen
@@ -124,6 +123,9 @@ import app.norppa.ui.screens.LoginScreen
 import app.norppa.ui.screens.PlayerScreen
 import app.norppa.ui.screens.PlaylistScreen
 import app.norppa.ui.screens.PlaylistsScreen
+import app.norppa.ui.screens.ProfileListScreen
+import app.norppa.ui.screens.ProfileScreen
+import app.norppa.ui.screens.ProfileSection
 import app.norppa.ui.screens.ScrobblingScreen
 import app.norppa.ui.screens.SearchScreen
 import app.norppa.ui.screens.SettingsScreen
@@ -145,6 +147,8 @@ class AppActions(
     val openPlayer: () -> Unit,
     val openPlaylist: (String) -> Unit,
     val openArtist: (Long) -> Unit,
+    /** Open one collection of a profile: its uploads, playlists, reposts or likes. */
+    val openProfileSection: (Long, ProfileSection) -> Unit,
     val openLiked: () -> Unit,
     val openHistory: () -> Unit,
     val openPlaylists: () -> Unit,
@@ -209,7 +213,8 @@ fun AppRoot(
             play = { tracks, index, station -> playback.play(tracks, index, station) },
             openPlayer = { sheetState?.expandSoft() },
             openPlaylist = { key -> nav.navigate("playlist/$key") },
-            openArtist = { id -> nav.navigate("artist/$id") },
+            openArtist = { id -> nav.navigate("profile/$id") },
+            openProfileSection = { id, section -> nav.navigate("profile/$id/${section.route}") },
             openLiked = { nav.navigate("liked") },
             openHistory = { nav.navigate("history") },
             openPlaylists = { nav.navigate("playlists") },
@@ -249,7 +254,7 @@ fun AppRoot(
                 playback.play(listOf(target.track), 0)
                 sheetState?.expandSoft()
             }
-            is LinkTarget.Artist -> nav.openAsRoot("artist/${target.id}")
+            is LinkTarget.Artist -> nav.openAsRoot("profile/${target.id}")
             is LinkTarget.Playlist -> nav.openAsRoot("playlist/${target.key}")
         }
         deepLinks.consumeTarget()
@@ -338,7 +343,10 @@ fun AppRoot(
                 }
                 composable("scrobbling") { ScrobblingScreen(onBack = { nav.popBackStack() }) }
                 composable("playlist/{playlistKey}") { PlaylistScreen(onBack = { nav.popBackStack() }) }
-                composable("artist/{artistId}") { ArtistScreen(onBack = { nav.popBackStack() }) }
+                composable("profile/{profileId}") { ProfileScreen(onBack = { nav.popBackStack() }) }
+                composable("profile/{profileId}/{section}") {
+                    ProfileListScreen(onBack = { nav.popBackStack() })
+                }
             }
 
             SnackbarHost(

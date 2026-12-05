@@ -7,7 +7,8 @@ narrative of past passes is noise to a reader who needs to change the code today
 
 | file | what it covers |
 |---|---|
-| `scrobbling.md` | how an upload title becomes a scrobble: the reading pipeline, the separator/group/version/ownership rules, scoring, the catalogue dialogue, service payloads, counting, measurement |
+| `scrobbling.md` | how an upload title becomes a scrobble: the reading pipeline, the separator/group/version/ownership rules, scoring, the catalogue dialogue, the spelling memory, how the artist and title are written, service payloads, counting, measurement |
+| `profiles.md` | what a profile page is made of, where each part comes from on api-v2, how reposts are read out of the activity stream and written to the account |
 | `third-party.md` | licences and data provenance: the trackparse taxonomy, the MusicBrainz dump, the SoundCloud corpus |
 | `measurements/` | the raw accuracy runs and weight fits, kept as data, not prose |
 

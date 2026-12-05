@@ -1,11 +1,11 @@
 package app.norppa.ui.screens
 
 import android.content.Context
-import android.content.Intent
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
@@ -83,6 +83,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Headphones
@@ -180,6 +181,7 @@ import app.norppa.data.scrobble.ScrobblePreview
 import app.norppa.playback.AudioStats
 import app.norppa.playback.DownloadStatus
 import app.norppa.ui.LocalAppActions
+import app.norppa.ui.LocalSession
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.DetailRow
@@ -192,6 +194,7 @@ import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.formatAge
 import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.formatDuration
+import app.norppa.ui.components.shareLink
 import app.norppa.ui.components.trackCountLabel
 import app.norppa.ui.theme.Dimens
 import coil.compose.AsyncImage
@@ -217,6 +220,10 @@ fun PlayerScreen(
     val actions = LocalAppActions.current
     val state by playback.state.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
+    val repostedIds by viewModel.repostedIds.collectAsStateWithLifecycle()
+    val repostBusy by viewModel.repostBusy.collectAsStateWithLifecycle()
+    val repostNote by viewModel.repostNote.collectAsStateWithLifecycle()
+    val signedIn by LocalSession.current.loggedIn.collectAsStateWithLifecycle()
     val myPlaylists by viewModel.playlists.collectAsStateWithLifecycle()
     val downloadStatuses by viewModel.downloadStatuses.collectAsStateWithLifecycle()
     val pendingDownloads by viewModel.pendingDownloads.collectAsStateWithLifecycle()
@@ -225,6 +232,9 @@ fun PlayerScreen(
     var showComments by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
+    // The track whose repost is being captioned, and the text typed so far.
+    var captionFor by remember { mutableStateOf<Track?>(null) }
+    var captionDraft by remember { mutableStateOf("") }
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
     // A seek is asynchronous; until the player reports a position near the target, show the target
@@ -253,6 +263,19 @@ fun PlayerScreen(
                 onForget = viewModel::forgetScrobbleCorrection,
             )
         }
+    }
+
+    captionFor?.let { target ->
+        RepostCaptionDialog(
+            track = target,
+            draft = captionDraft,
+            onDraft = { captionDraft = it },
+            onDismiss = { captionFor = null },
+            onConfirm = {
+                captionFor = null
+                viewModel.repostWithCaption(target, captionDraft)
+            },
+        )
     }
 
     if (showAddToPlaylist && track != null) {
@@ -285,6 +308,18 @@ fun PlayerScreen(
         }
     LaunchedEffect(askForFolder) {
         if (askForFolder != null) pickDownloadFolder.launch(null)
+    }
+
+    // A repost's outcome is said here rather than through the app-wide snackbar: that host is
+    // composed under this sheet, so the sentence would be painted on a surface nobody can see.
+    // It clears itself after a few seconds, the way a snackbar would.
+    // Only an outcome is transient. "Sign in to repost" is a standing condition, not a result: it
+    // stays until there is a session to write as, which is also what makes it worth tapping.
+    LaunchedEffect(repostNote, signedIn) {
+        if (repostNote != null && signedIn) {
+            kotlinx.coroutines.delay(3_500)
+            viewModel.consumeRepostNote()
+        }
     }
 
     // A refused post or delete is rolled back in the list; the sentence explaining it travels with
@@ -441,6 +476,9 @@ fun PlayerScreen(
             onRemoveDownload = { viewModel.removeDownload(track.id) },
             onExportOriginal = { viewModel.exportOriginal(track) },
             onDetails = { showDetails = true },
+            reposted = track.id in repostedIds,
+            repostBusy = repostBusy,
+            onRepost = { viewModel.toggleRepost(track) },
         )
         }
 
@@ -469,6 +507,10 @@ fun PlayerScreen(
                             )
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            RepostNote(repostNote, signedIn) {
+                                onBack()
+                                actions.openLogin()
+                            }
                             seekRow()
                             transportRow()
                             actionRow()
@@ -490,7 +532,17 @@ fun PlayerScreen(
                                 actions.openArtist(artistId)
                                 onBack()
                             },
+                            reposted = track.id in repostedIds,
+                            onToggleRepost = { viewModel.toggleRepost(track) },
+                            onRepostWithCaption = {
+                                captionDraft = ""
+                                captionFor = track
+                            },
                         )
+                        RepostNote(repostNote, signedIn) {
+                            onBack()
+                            actions.openLogin()
+                        }
                         seekRow()
                         transportRow()
                         actionRow()
@@ -535,6 +587,9 @@ private fun NowPlayingPane(
     liked: Boolean,
     onToggleLike: () -> Unit,
     onOpenArtist: (Long) -> Unit,
+    reposted: Boolean,
+    onToggleRepost: () -> Unit,
+    onRepostWithCaption: () -> Unit,
 ) {
     BoxWithConstraints(
         Modifier
@@ -579,10 +634,28 @@ private fun NowPlayingPane(
                         )
                     }
                     DropdownMenuItem(
+                        text = { Text(if (reposted) "Remove repost" else "Repost") },
+                        onClick = {
+                            coverMenu = false
+                            onToggleRepost()
+                        },
+                        leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null) },
+                    )
+                    // A caption is part of the repost, so it is only offered when there is a repost
+                    // to hang it on — or when reposting with a caption creates it.
+                    DropdownMenuItem(
+                        text = { Text("Repost with a caption…") },
+                        onClick = {
+                            coverMenu = false
+                            onRepostWithCaption()
+                        },
+                        leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null) },
+                    )
+                    DropdownMenuItem(
                         text = { Text("Share track") },
                         onClick = {
                             coverMenu = false
-                            shareTrack(context, TrackLinks.permalink(track))
+                            shareLink(context, TrackLinks.permalink(track), track.title)
                         },
                         leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
                     )
@@ -787,6 +860,9 @@ private fun ActionRows(
     onRemoveDownload: () -> Unit,
     onExportOriginal: () -> Unit,
     onDetails: () -> Unit,
+    reposted: Boolean,
+    repostBusy: Boolean,
+    onRepost: () -> Unit,
 ) {
     val context = LocalContext.current
     val active = download != null && download.isActive
@@ -892,7 +968,7 @@ private fun ActionRows(
             // A dead-looking pill in a fixed slot says the track has no page without moving the row
             // around, which is why it is disabled rather than hidden.
             ActionPill(
-                onClick = { shareTrack(context, TrackLinks.permalink(track)) },
+                onClick = { shareLink(context, TrackLinks.permalink(track), track.title) },
                 enabled = TrackLinks.permalink(track) != null,
             ) {
                 Icon(
@@ -907,6 +983,24 @@ private fun ActionRows(
                     contentDescription = "Add to playlist",
                     modifier = Modifier.size(20.dp),
                 )
+            }
+            // Filled while the repost is on the account's own profile, so the state is read at a
+            // glance instead of by remembering whether the last tap went through. While the write is
+            // in flight it spins, because the bridge can take seconds on the first write after a
+            // launch and a button that does nothing for that long reads as broken.
+            ActionPill(onClick = onRepost, selected = reposted, enabled = !repostBusy) {
+                if (repostBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.Repeat,
+                        contentDescription = if (reposted) "Remove repost" else "Repost",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
             Spacer(Modifier.weight(1f))
             ActionPill(onClick = onDetails) {
@@ -1500,6 +1594,81 @@ private fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
 }
 
 /** One of the small pills under the transport. Whatever is inside it is the pill's content. */
+/**
+ * Reposting with a line of text: the caption is a property of the repost, so the dialog both creates
+ * the repost and sets the line above it in one go.
+ *
+ * Nothing here is required — the confirm button stays enabled with an empty field, which is what the
+ * plain "Repost" menu item does without opening a dialog at all.
+ */
+/**
+ * The outcome of the last repost attempt, in the player's own words.
+ *
+ * Zero height when there is nothing to say, so the controls do not shift for a message that is only
+ * sometimes there. When the missing thing is a session, the note is the way to one: a refusal with no
+ * path forward is barely better than silence.
+ */
+@Composable
+private fun RepostNote(note: String?, signedIn: Boolean, onSignIn: () -> Unit) {
+    AnimatedVisibility(visible = note != null) {
+        val actionable = note != null && !signedIn
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            onClick = { if (actionable) onSignIn() },
+            enabled = actionable,
+            modifier = Modifier.padding(horizontal = 20.dp),
+        ) {
+            Text(
+                note.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RepostCaptionDialog(
+    track: Track,
+    draft: String,
+    onDraft: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Repost with a caption") },
+        text = {
+            Column {
+                Text(
+                    track.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { onDraft(it.take(140)) },
+                    placeholder = { Text("Say something about it") },
+                    supportingText = { Text("${draft.length}/140") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text("Repost") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
 @Composable
 private fun ActionPill(
     onClick: () -> Unit,
@@ -1768,14 +1937,6 @@ private fun grouped(value: Long): String = "%,d".format(value)
  * the receiving app builds from it. A chooser title is left to the system for the same reason —
  * the heading would repeat what the content description already says.
  */
-private fun shareTrack(context: Context, link: String?) {
-    val permalink = link ?: return
-    val send = Intent(Intent.ACTION_SEND)
-        .setType("text/plain")
-        .putExtra(Intent.EXTRA_TEXT, permalink)
-    context.startActivity(Intent.createChooser(send, null))
-}
-
 /** An `OutlinedTextField`'s minimum height; the send button matches it so the row reads as one line. */
 private val FIELD_HEIGHT = 56.dp
 

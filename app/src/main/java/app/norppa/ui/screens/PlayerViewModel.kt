@@ -88,6 +88,16 @@ class PlayerViewModel @Inject constructor(
 
     val likedIds: StateFlow<Set<Long>> = library.likedIds
 
+    /**
+     * The tracks this account has reposted. One bulk call on start (`me/track_reposts/ids`) answers
+     * for all of them, so the button is filled before it is first tapped.
+     */
+    val repostedIds: StateFlow<Set<Long>> = library.repostedIds
+
+    init {
+        viewModelScope.launch { runCatching { library.syncReposts() } }
+    }
+
     /** Per-track download state, so the player's download button can show live progress. */
     val downloadStatuses: StateFlow<Map<Long, DownloadStatus>> = downloads.statuses().stateIn(
         viewModelScope,
@@ -142,6 +152,68 @@ class PlayerViewModel @Inject constructor(
 
     fun toggleLike(track: Track) {
         viewModelScope.launch { library.toggleLike(track) }
+    }
+
+    /**
+     * What the last repost attempt said, shown inside the player.
+     *
+     * It cannot go through the app-wide snackbar: that host is composed *under* the player sheet, so
+     * the sentence explaining a refusal was painted where nobody could see it — which is exactly what
+     * "the button does nothing" looks like. The player carries its own line instead, right above the
+     * controls the button sits under.
+     */
+    private val _repostNote = MutableStateFlow<String?>(null)
+    val repostNote: StateFlow<String?> = _repostNote.asStateFlow()
+
+    /** A repost write in flight, so the button can spin instead of accepting a second tap. */
+    private val _repostBusy = MutableStateFlow(false)
+    val repostBusy: StateFlow<Boolean> = _repostBusy.asStateFlow()
+
+    fun consumeRepostNote() {
+        _repostNote.value = null
+    }
+
+    /** Repost, or take the repost back. The button flips first and rolls back if SoundCloud refuses. */
+    fun toggleRepost(track: Track) {
+        if (_repostBusy.value) return
+        if (!library.isSignedIn()) {
+            // Nothing is sent without an account, so say that rather than spending a request that
+            // would only ever come back refused.
+            _repostNote.value = "Sign in to repost"
+            return
+        }
+        val adding = track.id !in library.repostedIds.value
+        _repostBusy.value = true
+        viewModelScope.launch {
+            val ok = runCatching { library.setTrackReposted(track, adding) }.getOrDefault(false)
+            _repostBusy.value = false
+            _repostNote.value = when {
+                ok && adding -> "Reposted to your profile"
+                ok -> "Repost removed"
+                else -> "SoundCloud refused that — try again in a moment"
+            }
+        }
+    }
+
+    /** Repost with a line of text above it, which only exists once the repost does. */
+    fun repostWithCaption(track: Track, caption: String) {
+        if (_repostBusy.value) return
+        if (!library.isSignedIn()) {
+            _repostNote.value = "Sign in to repost"
+            return
+        }
+        _repostBusy.value = true
+        viewModelScope.launch {
+            val ok = runCatching {
+                library.setTrackReposted(track, reposted = true, caption = caption)
+            }.getOrDefault(false)
+            _repostBusy.value = false
+            _repostNote.value = if (ok) {
+                "Reposted to your profile"
+            } else {
+                "SoundCloud refused that — try again in a moment"
+            }
+        }
     }
 
     fun download(track: Track) {

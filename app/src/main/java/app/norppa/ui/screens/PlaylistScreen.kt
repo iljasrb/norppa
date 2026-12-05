@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -43,8 +44,10 @@ import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.Artwork
+import app.norppa.ui.components.OpenInBrowserButton
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.trackCountLabel
 import app.norppa.ui.theme.Dimens
@@ -61,6 +64,7 @@ fun PlaylistScreen(
     val bottom = LocalBottomInset.current
     val playlist = state.playlist
     var editMenu by remember { mutableStateOf(false) }
+    var repostMenu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
 
@@ -120,6 +124,28 @@ fun PlaylistScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 Spacer(Modifier.weight(1f))
+                // A playlist or album is a page on the site, so it can be shared and opened there.
+                // A generated mix has no permalink and both buttons disappear with it.
+                ShareButton(playlist?.permalink_url, playlist?.title)
+                OpenInBrowserButton(playlist?.permalink_url)
+                // Reposting is not editing: the menu is offered for any playlist or album this page
+                // can show, while rename/private/delete stay with the owner's own list.
+                Box {
+                    IconButton(onClick = { repostMenu = true }) {
+                        Icon(Icons.Filled.Repeat, contentDescription = "Repost")
+                    }
+                    DropdownMenu(expanded = repostMenu, onDismissRequest = { repostMenu = false }) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(if (state.reposted) "Remove repost" else "Repost to your profile")
+                            },
+                            onClick = {
+                                repostMenu = false
+                                viewModel.toggleRepost()
+                            },
+                        )
+                    }
+                }
                 if (state.owned) {
                     Box {
                         IconButton(onClick = { editMenu = true }) {

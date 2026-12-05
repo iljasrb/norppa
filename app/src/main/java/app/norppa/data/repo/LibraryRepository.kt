@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -46,8 +47,20 @@ class LibraryRepository @Inject constructor(
     private val _likedIds = MutableStateFlow<Set<Long>>(emptySet())
     val likedIds: StateFlow<Set<Long>> = _likedIds.asStateFlow()
 
+    private val _repostedIds = MutableStateFlow<Set<Long>>(emptySet())
+    val repostedIds: StateFlow<Set<Long>> = _repostedIds.asStateFlow()
+
+    /**
+     * Playlists and albums this account reposted, from this session's own writes only: api-v2 has a
+     * bulk id list for tracks and nothing of the kind for playlists, and asking per playlist would
+     * cost a request per card on every profile.
+     */
+    private val repostedPlaylists = MutableStateFlow<Set<Long>>(emptySet())
+
     /** When the like list was last pulled from the server, so opening Library twice does not re-page it. */
     @Volatile private var lastLikeSync = 0L
+
+    @Volatile private var lastRepostSync = 0L
 
     init {
         scope.launch {
@@ -56,6 +69,34 @@ class LibraryRepository @Inject constructor(
     }
 
     fun isLiked(trackId: Long): Boolean = trackId in _likedIds.value
+
+    /** Whether there is an account to write as. A write without one is refused before it is sent. */
+    fun isSignedIn(): Boolean = session.userId.value != null
+
+    fun isReposted(trackId: Long): Boolean = trackId in _repostedIds.value
+
+    fun isPlaylistReposted(playlistId: Long): Boolean = playlistId in repostedPlaylists.value
+
+    /**
+     * The whole repost set in one authed call (`me/track_reposts/ids`), so the repost button knows
+     * whether it is filled before the first tap. Held in memory only: unlike a like it is not part of
+     * the offline library, and a restart costs one request to re-learn.
+     */
+    suspend fun syncReposts(force: Boolean = false) = withContext(Dispatchers.IO) {
+        val me = session.userId.value ?: return@withContext
+        val startedAt = System.currentTimeMillis()
+        if (!force && startedAt - lastRepostSync < 10 * 60_000L) return@withContext
+        var page = runCatching { api.myRepostedTrackIds() }.getOrNull() ?: return@withContext
+        lastRepostSync = startedAt
+        val ids = page.collection.toMutableSet()
+        var guard = 0
+        while (guard++ < 4) {
+            val next = page.next_href ?: break
+            page = runCatching { api.nextIds(next) }.getOrNull() ?: break
+            ids += page.collection
+        }
+        if (ids.isNotEmpty()) _repostedIds.value = ids
+    }
 
     /** Pull the server's like list into Room so the UI can show hearts before the network answers. */
     suspend fun syncLikes(force: Boolean = false) = withContext(Dispatchers.IO) {
@@ -150,6 +191,104 @@ class LibraryRepository @Inject constructor(
         }.getOrDefault(false)
 
     suspend fun toggleLike(track: Track): Boolean = setLiked(track, !isLiked(track.id))
+
+    /**
+     * Repost a track onto this account's own profile, or take the repost back.
+     *
+     * The path is the web player's — `PUT me/track_reposts/{id}` creates, `DELETE` on the same path
+     * removes — and the optional [caption] is a separate `PUT …/caption` afterwards, because the
+     * caption is a property of the repost that only exists once it does. The write goes through the
+     * bridge first for the same reason likes do: the edge refuses writes from a plain client, and a
+     * refused bridge answer is the edge talking, not the request.
+     *
+     * Optimistic like [setLiked]: the button flips, and a refused write puts it back.
+     */
+    suspend fun setTrackReposted(
+        track: Track,
+        reposted: Boolean,
+        caption: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        session.userId.value ?: return@withContext false
+        val path = "https://api-v2.soundcloud.com/me/track_reposts/${track.id}"
+        val method = if (reposted) "PUT" else "DELETE"
+        fun accepted(code: Int): Boolean = code in 200..299 || (!reposted && code == 404)
+
+        _repostedIds.update { if (reposted) it + track.id else it - track.id }
+        val viaBridge = runCatching { webBridge.request(method, path) }.getOrNull()
+        val ok = when {
+            viaBridge != null && accepted(viaBridge.code) -> true
+            else -> {
+                debugRefusal(method, path, viaBridge)
+                okHttpRepost(track.id, reposted)
+            }
+        }
+        if (ok && reposted) {
+            caption?.trim()?.takeIf { it.isNotEmpty() }?.let { line ->
+                val captionPath = "$path/caption"
+                val body = """{"caption":${quote(line)}}"""
+                val answer = runCatching { webBridge.request("PUT", captionPath, body) }.getOrNull()
+                if (answer == null || answer.code !in 200..299) {
+                    // A caption that did not stick is not a failed repost: the repost is the thing
+                    // the listener asked for, and the text is decoration on it.
+                    debugRefusal("PUT", captionPath, answer)
+                }
+            }
+            music.cacheTracks(listOf(track))
+        }
+        if (!ok) _repostedIds.update { if (reposted) it - track.id else it + track.id }
+        ok
+    }
+
+    /** A playlist, or an album — which is a playlist with `is_album`, and reposts the same way. */
+    suspend fun setPlaylistReposted(playlist: Playlist, reposted: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            session.userId.value ?: return@withContext false
+            val path = "https://api-v2.soundcloud.com/me/playlist_reposts/${playlist.id}"
+            val method = if (reposted) "PUT" else "DELETE"
+            fun accepted(code: Int): Boolean = code in 200..299 || (!reposted && code == 404)
+
+            repostedPlaylists.update { if (reposted) it + playlist.id else it - playlist.id }
+            val viaBridge = runCatching { webBridge.request(method, path) }.getOrNull()
+            val ok = when {
+                viaBridge != null && accepted(viaBridge.code) -> true
+                else -> {
+                    debugRefusal(method, path, viaBridge)
+                    runCatching {
+                        val response =
+                            if (reposted) api.repostPlaylist(playlist.id) else api.unrepostPlaylist(playlist.id)
+                        response.isSuccessful || (!reposted && response.code() == 404)
+                    }.getOrDefault(false)
+                }
+            }
+            if (!ok) {
+                repostedPlaylists.update { if (reposted) it - playlist.id else it + playlist.id }
+            }
+            ok
+        }
+
+    suspend fun toggleRepost(track: Track): Boolean = setTrackReposted(track, !isReposted(track.id))
+
+    private suspend fun okHttpRepost(trackId: Long, reposted: Boolean): Boolean =
+        runCatching {
+            val response = if (reposted) api.repostTrack(trackId) else api.unrepostTrack(trackId)
+            response.isSuccessful || (!reposted && response.code() == 404)
+        }.getOrDefault(false)
+
+    /** The smallest JSON string escape; the caption is free text and may hold quotes and newlines. */
+    private fun quote(text: String): String = buildString(text.length + 2) {
+        append('"')
+        text.forEach { character ->
+            when (character) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (character < ' ') append("\\u%04x".format(character.code)) else append(character)
+            }
+        }
+        append('"')
+    }
 
     /**
      * Follow or unfollow, through the bridge for the same reason likes are: the edge refuses writes

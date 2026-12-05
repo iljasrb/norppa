@@ -1,19 +1,11 @@
 package app.norppa.ui.screens
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -21,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -30,40 +21,24 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.norppa.data.model.ArtworkUrls
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.Artwork
+import app.norppa.ui.components.CollectionCard
 import app.norppa.ui.components.countLabel
 import app.norppa.ui.theme.Dimens
-import coil.compose.AsyncImage
-
-/**
- * The Library tab is a hub: your account, then one card per collection. Each card opens its own
- * page, so the lists (and their sort state) live where they are read instead of being stacked into
- * one long scroll.
- */
 @Composable
 fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -82,7 +57,12 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .then(if (state.signedIn) Modifier else Modifier.clickable { actions.openLogin() })
+                    // Your own account is a profile like any other: the header opens it, which is the
+                    // only way to reach your own uploads and reposts. A guest gets the sign-in screen.
+                    .clickable {
+                        val me = state.userId
+                        if (state.signedIn && me != null) actions.openArtist(me) else actions.openLogin()
+                    }
                     .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -96,7 +76,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        if (state.signedIn) "SoundCloud account" else "Browsing as a guest · tap to sign in",
+                        if (state.signedIn) "Your profile · tap to open" else "Browsing as a guest · tap to sign in",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (state.signedIn) MaterialTheme.colorScheme.onSurfaceVariant
                         else MaterialTheme.colorScheme.primary,
@@ -167,131 +147,6 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                 accent = true,
                 onClick = actions.openDownloads,
             )
-        }
-    }
-}
-
-/**
- * One row of the hub: a cover stack, what is inside, and where it goes.
- *
- * Big type, a 28dp corner and a whole finger's worth of card — the expressive side of Material 3,
- * built from what this Compose version actually ships (a tonal surface, a large shape, a press that
- * gives slightly). The count is the loudest thing on the card because it is what you come here to
- * check before opening a list.
- */
-@Composable
-private fun CollectionCard(
-    title: String,
-    subtitle: String,
-    covers: List<String?>,
-    icon: ImageVector,
-    accent: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 900f),
-        label = "card-press",
-    )
-    Card(
-        onClick = onClick,
-        interactionSource = interaction,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = Dimens.screenPadding)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            },
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CoverStack(covers, icon, accent = accent)
-            Spacer(Modifier.width(18.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            Icon(
-                Icons.Filled.ChevronRight,
-                contentDescription = null,
-                modifier = Modifier.size(26.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-/**
- * Up to four covers in a 2×2 tile, the way the official app brands a collection. One cover fills the
- * tile; none falls back to the collection's icon.
- */
-@Composable
-private fun CoverStack(
-    covers: List<String?>,
-    icon: ImageVector,
-    size: Dp = 96.dp,
-    accent: Boolean = false,
-) {
-    val urls = remember(covers) { covers.filterNotNull().distinct().take(4) }
-    val cellPx = with(LocalDensity.current) { (size / 2).toPx().toInt() }
-    when {
-        urls.isEmpty() -> Box(
-            Modifier
-                .size(size)
-                .clip(RoundedCornerShape(22.dp))
-                .background(
-                    if (accent) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHighest
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                modifier = Modifier.size(size * 0.4f),
-                tint = if (accent) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        urls.size == 1 -> Artwork(urls.first(), size, radius = 22.dp, icon = icon)
-        else -> Column(
-            Modifier
-                .size(size)
-                .clip(RoundedCornerShape(22.dp)),
-        ) {
-            repeat(2) { row ->
-                Row(Modifier.weight(1f)) {
-                    repeat(2) { column ->
-                        val index = row * 2 + column
-                        val url = urls.getOrNull(index) ?: urls[index % urls.size]
-                        AsyncImage(
-                            model = ArtworkUrls.at(url, cellPx),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                        )
-                    }
-                }
-            }
         }
     }
 }

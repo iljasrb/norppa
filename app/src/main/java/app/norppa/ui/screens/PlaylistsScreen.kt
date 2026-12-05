@@ -46,7 +46,9 @@ import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.OpenInBrowserButton
 import app.norppa.ui.components.PlaylistRow
+import app.norppa.ui.components.SoundCloudPages
 import app.norppa.ui.components.countLabel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -178,6 +180,8 @@ fun PlaylistsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                // The same list on the site, under your library — where it can also be shared from.
+                OpenInBrowserButton(SoundCloudPages.LIBRARY)
             }
         }
 

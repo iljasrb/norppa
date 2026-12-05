@@ -5,10 +5,13 @@ import app.norppa.data.local.NorppaDb
 import app.norppa.data.local.SampleEntity
 import app.norppa.data.local.TrackEntity
 import app.norppa.data.SettingsStore
+import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Selection
+import app.norppa.data.model.StreamItem
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
+import app.norppa.data.model.WebProfile
 import app.norppa.data.remote.PlayHistoryEntry
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.SessionStore
@@ -229,6 +232,75 @@ class MusicRepository @Inject constructor(
 
     suspend fun userPlaylists(id: Long): List<Playlist> = withContext(Dispatchers.IO) {
         runCatching { api.userPlaylists(id).collection }.getOrDefault(emptyList())
+    }
+
+    /** The albums an account released: playlists with `is_album`, on their own profile tab. */
+    suspend fun userAlbums(id: Long): List<Playlist> = withContext(Dispatchers.IO) {
+        runCatching { api.userAlbums(id).collection }.getOrDefault(emptyList())
+    }
+
+    /**
+     * The playlists an account made, minus the albums. `/playlists` mixes both, so a profile that
+     * draws the two tabs side by side would list every album twice.
+     */
+    suspend fun userPlaylistsOnly(id: Long): List<Playlist> = withContext(Dispatchers.IO) {
+        val answer = runCatching { api.userPlaylistsWithoutAlbums(id) }.getOrNull()
+            ?: return@withContext runCatching { api.userPlaylists(id).collection }
+                .getOrDefault(emptyList())
+                .filterNot { it.isAlbum }
+        answer.collection
+    }
+
+    /** The links an account lists beside its description. Keyed by urn; a bare id is refused. */
+    suspend fun webProfiles(user: User): List<WebProfile> = withContext(Dispatchers.IO) {
+        runCatching { api.webProfiles(user.userUrn) }.getOrDefault(emptyList())
+            .filter { it.url.isNotBlank() }
+            .distinctBy { it.url }
+    }
+
+    /**
+     * What an account reposted, newest first.
+     *
+     * Read out of the activity stream, because api-v2 has no reposts collection: `users/{id}/reposts`
+     * is a 404 and `tracks/{id}/reposts` is one too. The stream mixes uploads with reposts, so a page
+     * is filtered down to `track-repost` and `playlist-repost`, and pages are followed until [limit]
+     * reposts are collected or the account runs out — a profile that uploads a lot buries its reposts
+     * several pages deep, and a page of thirty uploads with two reposts in it is not an answer.
+     */
+    suspend fun userReposts(id: Long, limit: Int = 60): List<StreamItem> = withContext(Dispatchers.IO) {
+        val found = mutableListOf<StreamItem>()
+        var page = runCatching { api.userStream(id, 50) }.getOrNull() ?: return@withContext emptyList()
+        var guard = 0
+        while (true) {
+            found += page.collection.filter { it.isRepost && (it.track != null || it.playlist != null) }
+            val next = page.next_href
+            if (found.size >= limit || next == null || guard++ >= REPOST_PAGES) break
+            page = runCatching { api.nextStream(next) }.getOrNull() ?: break
+        }
+        found.distinctBy { it.track?.id ?: it.playlist?.routeKey ?: it.uuid.orEmpty() }.take(limit)
+    }
+
+    /**
+     * Someone's likes, track by track, in the order they liked them. Works for any account: the
+     * endpoint needs no token, only a `client_id` — which is what makes another profile's Likes tab
+     * readable at all. The page is returned as it came so the cursor can be followed.
+     */
+    suspend fun userLikesPage(
+        id: Long,
+        limit: Int = 100,
+    ): app.norppa.data.model.Collection<LikeItem> = withContext(Dispatchers.IO) {
+        runCatching { api.userLikes(id, limit) }.getOrNull() ?: app.norppa.data.model.Collection()
+    }
+
+    suspend fun userLikesNext(
+        nextHref: String,
+    ): app.norppa.data.model.Collection<LikeItem> = withContext(Dispatchers.IO) {
+        runCatching { api.nextUserLikes(nextHref) }.getOrNull() ?: app.norppa.data.model.Collection()
+    }
+
+    /** The accounts a profile points at as kindred: "fans also like". */
+    suspend fun relatedArtists(id: Long): List<User> = withContext(Dispatchers.IO) {
+        runCatching { api.relatedArtists(id).collection }.getOrDefault(emptyList())
     }
 
     /**
@@ -530,5 +602,8 @@ class MusicRepository @Inject constructor(
 
         /** How long the merged follow feed is reused before the feed tab asks again. */
         const val FEED_TTL_MS = 5 * 60_000L
+
+        /** How many activity pages a profile's reposts are worth before giving up on finding more. */
+        const val REPOST_PAGES = 6
     }
 }

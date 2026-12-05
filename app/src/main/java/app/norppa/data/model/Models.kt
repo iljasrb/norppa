@@ -8,14 +8,22 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class User(
     val id: Long = 0L,
+    val urn: String? = null,
     val username: String = "",
+    val permalink: String? = null,
     val permalink_url: String? = null,
     val avatar_url: String? = null,
     val full_name: String? = null,
+    val first_name: String? = null,
+    val last_name: String? = null,
     val description: String? = null,
     val followers_count: Long = 0L,
     val followings_count: Long = 0L,
     val track_count: Long? = null,
+    val playlist_count: Long? = null,
+    val likes_count: Long? = null,
+    val reposts_count: Long? = null,
+    val comments_count: Long? = null,
     val verified: Boolean = false,
     val city: String? = null,
     val country_code: String? = null,
@@ -23,6 +31,47 @@ data class User(
     val displayName: String get() = full_name?.takeIf { it.isNotBlank() } ?: username
     val avatarBig: String?
         get() = ArtworkUrls.at(avatar_url, 500)
+
+    /**
+     * The address the account is known by on the site, which is not always the permalink api-v2 puts
+     * in [permalink_url]: that one carries the numeric id (`soundcloud.com/users/1234`) for accounts
+     * whose vanity address the API does not hand out.
+     */
+    val pageUrl: String
+        get() = permalink_url ?: permalink?.takeIf { it.isNotBlank() }?.let { "https://soundcloud.com/$it" }
+            ?: "https://soundcloud.com/users/$id"
+
+    /**
+     * `users/{urn}/web-profiles` is keyed by urn and refuses a bare id, so the urn is built from the
+     * id when the payload did not carry one.
+     */
+    val userUrn: String get() = urn?.takeIf { it.isNotBlank() } ?: "soundcloud:users:$id"
+
+    /** Where the account says it is, as one line: "Berlin, DE". */
+    val place: String?
+        get() = listOfNotNull(
+            city?.takeIf { it.isNotBlank() },
+            country_code?.takeIf { it.isNotBlank() }?.uppercase(),
+        ).joinToString(", ").takeIf { it.isNotEmpty() }
+}
+
+/** One link a profile lists beside its description: a Bandcamp, an Instagram, an alt account. */
+@Serializable
+data class WebProfile(
+    val url: String = "",
+    val network: String? = null,
+    val title: String? = null,
+    val username: String? = null,
+) {
+    /** What the link is called: its own title, else the network, else the host. */
+    val label: String
+        get() = title?.takeIf { it.isNotBlank() }
+            ?: network?.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() }
+            ?: url.substringAfter("//").substringBefore('/')
+
+    /** The handle shown after the label, when the link is one. */
+    val handle: String?
+        get() = username?.takeIf { it.isNotBlank() }?.takeIf { it != label }
 }
 
 @Serializable
@@ -109,6 +158,8 @@ data class Playlist(
     val created_at: String? = null,
     val release_date: String? = null,
     val genre: String? = null,
+    /** Set on albums; empty on ordinary playlists. */
+    val label_name: String? = null,
     /** "public" or "private"; owned playlists only. */
     val sharing: String? = null,
 ) {
@@ -209,6 +260,34 @@ data class LikeItem(
     val track: Track? = null,
     val playlist: Playlist? = null,
     val created_at: String? = null,
+)
+
+/**
+ * One entry of an account's activity stream (`stream/users/{id}`): an upload, a repost, or a new
+ * playlist. A repost carries the track or playlist it points at plus the account that reposted it,
+ * and its own `created_at` is the moment the repost happened, not the upload.
+ */
+@Serializable
+data class StreamItem(
+    val type: String = "",
+    val created_at: String? = null,
+    val caption: String? = null,
+    val uuid: String? = null,
+    /** Whoever owns the entry: the uploader for an upload, the reposter for a repost. */
+    val user: User? = null,
+    val track: Track? = null,
+    val playlist: Playlist? = null,
+) {
+    val isTrackRepost: Boolean get() = type == "track-repost"
+    val isPlaylistRepost: Boolean get() = type == "playlist-repost"
+    val isRepost: Boolean get() = isTrackRepost || isPlaylistRepost
+}
+
+/** What the interaction-state endpoints answer with: bare ids or urns, in one page. */
+@Serializable
+data class IdCollection(
+    val collection: List<@Serializable(with = LenientIdSerializer::class) Long> = emptyList(),
+    val next_href: String? = null,
 )
 
 @Serializable

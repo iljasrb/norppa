@@ -28,6 +28,8 @@ import javax.inject.Inject
  */
 data class LibraryUiState(
     val signedIn: Boolean = false,
+    /** The signed-in account's id, so the header can open its profile page. */
+    val userId: Long? = null,
     val username: String? = null,
     val avatarUrl: String? = null,
     val likedCount: Int = 0,
@@ -50,6 +52,7 @@ class LibraryViewModel @Inject constructor(
     private val _state = MutableStateFlow(
         LibraryUiState(
             signedIn = session.accessToken != null,
+            userId = session.userId.value,
             username = session.username,
             avatarUrl = session.avatarUrl,
         )

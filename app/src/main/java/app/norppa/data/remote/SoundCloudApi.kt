@@ -2,12 +2,15 @@ package app.norppa.data.remote
 
 import app.norppa.data.model.Collection
 import app.norppa.data.model.DownloadRedirect
+import app.norppa.data.model.IdCollection
 import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.SelectionCollection
+import app.norppa.data.model.StreamItem
 import app.norppa.data.model.StreamUrlResponse
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
+import app.norppa.data.model.WebProfile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import retrofit2.Response
@@ -141,12 +144,60 @@ interface SoundCloudApi {
         @Query("limit") limit: Int = 10,
     ): Collection<Track>
 
+    /** "Fans also like": the accounts a profile is adjacent to. */
+    @GET("users/{id}/relatedartists")
+    suspend fun relatedArtists(
+        @Path("id") id: Long,
+        @Query("limit") limit: Int = 10,
+    ): Collection<User>
+
     @GET("users/{id}/playlists")
     suspend fun userPlaylists(
         @Path("id") id: Long,
         @Query("limit") limit: Int = 20,
         @Query("offset") offset: Int = 0,
     ): Collection<Playlist>
+
+    /**
+     * Albums are playlists with `is_album`, and they have their own two tabs on a profile: `/albums`
+     * is what the site's Albums tab reads, `playlists_without_albums` is the Playlists one, so a
+     * release is never listed twice.
+     */
+    @GET("users/{id}/albums")
+    suspend fun userAlbums(
+        @Path("id") id: Long,
+        @Query("limit") limit: Int = 20,
+        @Query("offset") offset: Int = 0,
+    ): Collection<Playlist>
+
+    @GET("users/{id}/playlists_without_albums")
+    suspend fun userPlaylistsWithoutAlbums(
+        @Path("id") id: Long,
+        @Query("limit") limit: Int = 20,
+        @Query("offset") offset: Int = 0,
+    ): Collection<Playlist>
+
+    /**
+     * The links an account lists on its page. Keyed by **urn**, not by id: `users/1234/web-profiles`
+     * answers 400 with "Could not parse the 'user urn' param", while the encoded
+     * `soundcloud:users:1234` answers with `{url, network, title, username}`.
+     */
+    @GET("users/{urn}/web-profiles")
+    suspend fun webProfiles(@Path("urn", encoded = true) urn: String): List<WebProfile>
+
+    /**
+     * An account's activity stream: its uploads and its reposts, newest first, cursored by an opaque
+     * `next_href` (an offset shaped like a date, so it has to be followed verbatim). This is the only
+     * way to read what somebody reposted — `users/{id}/reposts` does not exist.
+     */
+    @GET("stream/users/{id}")
+    suspend fun userStream(
+        @Path("id") id: Long,
+        @Query("limit") limit: Int = 50,
+    ): Collection<StreamItem>
+
+    @GET
+    suspend fun nextStream(@Url url: String): Collection<StreamItem>
 
     @GET("users/{id}/likes")
     suspend fun userLikes(
@@ -155,6 +206,10 @@ interface SoundCloudApi {
         @Query("offset") offset: Int = 0,
         @Query("linked_partitioning") linkedPartitioning: Int = 1,
     ): Collection<LikeItem>
+
+    /** Likes again, under the name the newer payloads use; paged by `next_href` like the others. */
+    @GET
+    suspend fun nextUserLikes(@Url url: String): Collection<LikeItem>
 
     @GET("users/{id}/followings")
     suspend fun followings(
@@ -199,6 +254,43 @@ interface SoundCloudApi {
     @DELETE("me/followings/{id}")
     suspend fun unfollow(@Path("id") userId: Long): Response<Unit>
 
+    /*
+     * Reposts. A track is reposted onto the caller's own profile by a `PUT` on
+     * `me/track_reposts/{id}` and taken back by a `DELETE` on the same path; a playlist — and an
+     * album, which is a playlist — goes through `me/playlist_reposts/{id}`. There is no
+     * `me/album_reposts` (404) and no `users/{id}/track_reposts` (404), so the `me/` paths are the
+     * only ones. An anonymous `PUT` answers 403 and the `DELETE` 401, which is why the write itself
+     * goes through [app.norppa.data.remote.WebBridge] and only falls back to these.
+     */
+    @PUT("me/track_reposts/{id}")
+    suspend fun repostTrack(@Path("id") trackId: Long): Response<Unit>
+
+    @DELETE("me/track_reposts/{id}")
+    suspend fun unrepostTrack(@Path("id") trackId: Long): Response<Unit>
+
+    /** An optional line of text above the reposted track, on the reposter's profile. */
+    @PUT("me/track_reposts/{id}/caption")
+    suspend fun repostCaption(
+        @Path("id") trackId: Long,
+        @Body body: RepostCaption,
+    ): Response<Unit>
+
+    @PUT("me/playlist_reposts/{id}")
+    suspend fun repostPlaylist(@Path("id") playlistId: Long): Response<Unit>
+
+    @DELETE("me/playlist_reposts/{id}")
+    suspend fun unrepostPlaylist(@Path("id") playlistId: Long): Response<Unit>
+
+    /**
+     * Every track this account has reposted, as ids, in one call — the repost button's state, the way
+     * `me/track_likes/ids` is the like button's. OAuth required; anonymous gets 401.
+     */
+    @GET("me/track_reposts/ids")
+    suspend fun myRepostedTrackIds(): IdCollection
+
+    @GET
+    suspend fun nextIds(@Url url: String): IdCollection
+
     /**
      * Reports one play to the server's listening history (`me/play-history`), the endpoint the web
      * player POSTs after a track has actually been heard. OAuth required; anonymous gets 401.
@@ -215,3 +307,7 @@ data class PlayHistoryEntry(
     val track_urn: String,
     val context_urn: String? = null,
 )
+
+/** Body of `PUT me/track_reposts/{id}/caption`: the line the reposter adds to the repost. */
+@Serializable
+data class RepostCaption(val caption: String)

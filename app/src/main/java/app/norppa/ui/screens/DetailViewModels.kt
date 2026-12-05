@@ -36,6 +36,8 @@ data class PlaylistUiState(
     val failed: Boolean = false,
     /** The playlist no longer exists on the server; the screen should go back. */
     val deleted: Boolean = false,
+    /** Whether this account reposted the playlist (or album) this page shows. */
+    val reposted: Boolean = false,
 )
 
 @HiltViewModel
@@ -65,6 +67,7 @@ class PlaylistViewModel @Inject constructor(
                 tracks = tracks,
                 // Only your own playlists accept edits; system mixes and someone else's are read-only.
                 owned = playlist != null && playlist.user?.id == session.userId.value,
+                reposted = playlist != null && library.isPlaylistReposted(playlist.id),
             )
             music.cacheTracks(tracks)
         }
@@ -100,6 +103,23 @@ class PlaylistViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Repost the playlist, or take the repost back. Optimistic: the menu label flips on the tap and
+     * flips back with a failure message if SoundCloud refuses it.
+     */
+    fun toggleRepost() {
+        val playlist = _state.value.playlist ?: return
+        if (_state.value.busy) return
+        val target = !_state.value.reposted
+        _state.update { it.copy(busy = true, reposted = target) }
+        viewModelScope.launch {
+            val ok = runCatching { library.setPlaylistReposted(playlist, target) }.getOrDefault(false)
+            // A refused repost reverts the label *and* says so: reverting quietly is what makes a
+            // button look like it does nothing at all.
+            _state.update { it.copy(busy = false, reposted = if (ok) target else !target, failed = !ok) }
+        }
+    }
+
     fun dismissFailure() = _state.update { it.copy(failed = false) }
 
     private val playlistId: Long get() = _state.value.playlist?.id ?: 0L
@@ -113,90 +133,6 @@ class PlaylistViewModel @Inject constructor(
             _state.update { it.copy(busy = false, failed = it.failed || !ok) }
         }
     }
-}
-
-data class ArtistUiState(
-    val loading: Boolean = true,
-    val user: User? = null,
-    val topTracks: List<Track> = emptyList(),
-    val latest: List<Track> = emptyList(),
-    val playlists: List<Playlist> = emptyList(),
-    val following: Boolean = false,
-    /** A follow the server refused, shown once by the screen. */
-    val message: String? = null,
-)
-
-@HiltViewModel
-class ArtistViewModel @Inject constructor(
-    savedStateHandle: SavedStateHandle,
-    private val music: MusicRepository,
-    private val library: LibraryRepository,
-) : ViewModel() {
-
-    private val userId: Long = savedStateHandle.get<String>("artistId")?.toLongOrNull() ?: 0L
-    private val _state = MutableStateFlow(ArtistUiState())
-    val state: StateFlow<ArtistUiState> = _state.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            val user = music.user(userId)
-            val top = music.userTopTracks(userId)
-            val latest = music.userTracks(userId, limit = 30)
-            val playlists = music.userPlaylists(userId)
-            val followings = runCatching { music.followings() }.getOrDefault(emptyList())
-            _state.value = ArtistUiState(
-                loading = false,
-                user = user,
-                topTracks = top,
-                latest = latest,
-                playlists = playlists,
-                following = followings.any { it.id == userId },
-            )
-        }
-    }
-
-    /** One write at a time; a second tap while the first is in flight would fight it. */
-    private var writing = false
-
-    /**
-     * Optimistic, like a like: the label and the count flip on the tap, because the write may have
-     * to wait for the WebView bridge to become usable — seconds, on the first write after a launch —
-     * and a button that sits grey for that long reads as broken. A refusal puts both back and says
-     * why.
-     */
-    fun toggleFollow() {
-        val current = _state.value
-        val user = current.user ?: return
-        if (writing) return
-        val target = !current.following
-        val before = user.followers_count
-        writing = true
-        _state.update {
-            it.copy(
-                following = target,
-                // The number above the button is the artist's follower count, so it moves with the
-                // follow instead of waiting for a reload.
-                user = it.user?.copy(
-                    followers_count = (before + if (target) 1 else -1).coerceAtLeast(0L),
-                ),
-            )
-        }
-        viewModelScope.launch {
-            val ok = runCatching { library.follow(user.id, target) }.getOrDefault(false)
-            writing = false
-            if (!ok) {
-                _state.update {
-                    it.copy(
-                        following = !target,
-                        user = it.user?.copy(followers_count = before),
-                        message = "SoundCloud refused that — try again in a moment",
-                    )
-                }
-            }
-        }
-    }
-
-    fun consumeMessage() = _state.update { it.copy(message = null) }
 }
 
 data class FeedUiState(
