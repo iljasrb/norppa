@@ -193,8 +193,8 @@ internal class TitleParser(
     /**
      * `Song - Slowed` is one song and its version, not an act and a song.
      *
-     * A spaced dash reads as act-before-song, so `Noite De Esmeralda - Slowed` was filed under an act
-     * called "Noite De Esmeralda" and a song called "Slowed": two pages that never existed. The right
+     * A spaced dash reads as act-before-song, so `Song Name - Slowed` was filed under an act called
+     * "Song Name" and a song called "Slowed": two pages that never existed. The right
      * side settles it when the whole of it is a version head, so the dash becomes a version separator,
      * the reading follows as usual, and the version is written where a version belongs.
      *
