@@ -96,7 +96,7 @@ data class HistoryEntity(
  * How the catalogue spells one act, so a later reading of the same act is written the same way.
  *
  * The name the catalogue files an act under is the name every listener's library uses, and it is not
- * always the one the uploader typed: "GoldenEggs" for an account called "Golden Eggs". A per-track
+ * always the one the uploader typed: "MakerA" for an account called "Maker A". A per-track
  * cache settles that once per track, which still lets two uploads of the same act leave with two
  * spellings — and two artist pages for one act, each with half the plays.
  *
@@ -106,8 +106,8 @@ data class HistoryEntity(
  *    upload is, so the spelling is not a guess but the catalogue's own answer about this song. It
  *    applies to every later credit of that act, whoever uploaded it.
  *  - `account:<folded uploader>` — learned when the catalogue respelled the act the *account itself*
- *    is named after, without needing a recording: an upload called "Golden Eggs" by the account
- *    "Golden Eggs" can only be that act, so its spelling belongs to the account.
+ *    is named after, without needing a recording: an upload called "Maker A" by the account
+ *    "Maker A" can only be that act, so its spelling belongs to the account.
  */
 @Entity(tableName = "canonical_artist")
 data class CanonicalArtistEntity(

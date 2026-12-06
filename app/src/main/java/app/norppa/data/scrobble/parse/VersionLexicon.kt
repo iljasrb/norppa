@@ -199,7 +199,7 @@ internal object VersionLexicon {
      * survives as a whole is protected from being split by the vocabulary, not by this pattern.
      *
      * "and" is deliberately not here: it is a word, not a stylised separator, and acts are spelled with
-     * it ("Siouxsie and the Banshees", "Florence and the Machine"). Rewriting it to an ampersand
+     * it ("Maker and Other", "Maker and Other Again"). Rewriting it to an ampersand
      * scrobbles a real name to a page that does not exist.
      */
     val joiners: Regex = Regex(
@@ -257,7 +257,7 @@ internal object VersionLexicon {
      * "prod. by X" credits the producer, who is not the artist and not the version maker.
      *
      * The word boundary is load-bearing: without it "mix(ed) by" matches inside "remixed by", and the
-     * publisher credit "Toby Fox (remixed by Camellia)" was cut to "Toby Fox (re" — a name that belongs
+     * publisher credit "Maker (remixed by Other)" was cut to "Maker (re" — a name that belongs
      * to nobody. A verb has to start a word to be a credit.
      */
     val producerCredit: Regex = Regex(

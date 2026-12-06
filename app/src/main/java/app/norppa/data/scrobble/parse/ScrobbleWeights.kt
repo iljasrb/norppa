@@ -37,7 +37,7 @@ internal data class ScrobbleWeights(
     val titleIsKnownArtist: Double = -1.6,
     /** A promo account, label or channel name. */
     val isChannel: Double = -1.8,
-    /** Shouted titles are common, but plenty of acts are all caps too ("USAO", "RVNS"). */
+    /** Shouted titles are common, but plenty of acts are all caps too ("MAKER", "OTHER"). */
     val allCaps: Double = -0.15,
     /** The publisher credit only repeats the account name, so it is no independent witness. */
     val publisherEchoesUploader: Double = 0.8,

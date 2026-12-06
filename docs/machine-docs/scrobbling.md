@@ -36,15 +36,15 @@ Separators:
 - only a spaced `" - "` is an artist/title dash. `"Maker- Song"` and `"Maker(DJ)"` stay whole;
 - `–`, `—` and `|` separate with or without spaces;
 - `·` and `•` separate only when they are spaced. Without spaces they are part of the word
-  (`Ad·ver·sary`, `P·A·L`);
+  (`A·B·C`, `A·B`);
 - `" / "` separates only when it is spaced. It also joins a credit list, so a medley keeps the
   separator that the uploader typed (`Dissident / Why Go / Deep`);
-- `and` is never a credit separator. Acts use it in their own names (`Florence and the Machine`).
+- `and` is never a credit separator. Acts use it in their own names (`Maker and Other`).
 
 Spacing and punctuation:
 
 - the code joins a piece back with the spacing that the uploader typed. The scanner carries the spacing
-  for each span, and no heuristic invents spaces. `B(if)tek`, `(həd) p.e.` and `「A」~「B」` therefore
+  for each span, and no heuristic invents spaces. `A(b)CD`, `(abc) d.e` and `「A」~「B」` therefore
   survive;
 - a piece in the middle of the title keeps its punctuation. The code tidies only the edges of the
   finished title.
@@ -157,7 +157,7 @@ The code normally never asks about a reading that is already confident. The exce
 witness is the account's own name. The credited name is the uploader's name once folded, and every
 publisher credit names something else (`ScrobbleRules.actIsOnlyTheAccount`). A publisher credit that only
 repeats the account is *not* that second witness. SoundCloud fills `publisher_metadata.artist` from the
-uploader, so an account called "Golden Eggs" carries "Golden Eggs" there on every upload that it makes.
+uploader, so an account called "Maker A" carries "Maker A" there on every upload that it makes.
 Counting the account's echo as corroboration kept that act scrobbling as the account. The case that
 remains gets `resolve(spellingOnly = true)`. That is one artist-name question, no recording search, and no
 chance that an answer nobody asked for replaces the song. It is the difference between fixing a spelling
@@ -165,7 +165,7 @@ and re-identifying a track.
 
 One request asks the artist-name question in more than one spelling (`artistQuery`): the name as written,
 and the same name with its spaces closed up (`askedSpellings`). MusicBrainz matches a quoted phrase as
-written, so `artist:"Golden Eggs"` returns nothing at all for an act that it files as "GoldenEggs". A
+written, so `artist:"Maker A"` returns nothing at all for an act that it files as "MakerA". A
 question that cannot be answered teaches nothing. The code still judges the answer against the name that
 was written: an exact name (or alias) first, then the same letters (`Text.sameLetters`), then resemblance.
 An act that the code finds by its letters is a respelling and never an identification.
@@ -176,8 +176,8 @@ code marks it `MbVerdict.exact`, and it carries the catalogue's spelling as the 
 bracket that the uploader typed. It is worth 0.93 and not the scored confidence.
 
 The code scores a respelling separately. A respelling is an act that comes back with the same letters under
-a different case, spacing or punctuation (`Text.sameLetters`: "Golden Eggs" filed as "GoldenEggs", "Jay-Z"
-as "JAY Z"). It is not an identification and not a guess, so `MbVerdict.foldEqual` marks it and it is worth
+a different case, spacing or punctuation (`Text.sameLetters`: "Maker A" filed as "MakerA", "Maker-Z"
+as "MAKER Z"). It is not an identification and not a guess, so `MbVerdict.foldEqual` marks it and it is worth
 0.92. A spelling that moves letters ("Electonikz" for "Electronikz") keeps the old 0.6 and is only ever a
 per-track correction. The catalogue's own `score` is relative to its result set. It is not absolute, and
 the code never uses it raw.
@@ -241,7 +241,7 @@ what ships. `Naming.kt` is idempotent, and cached answers therefore go through i
   `" & "`. A `feat.` clause keeps its marker, and the code tidies only the text inside it;
 - **punctuation** — curly quotes, en/em dashes, ellipses and the spaces that are not spaces become the
   ASCII that a catalogue matches. A *spaced* `·`, `•` or `~` separates credits and becomes a space.
-  Without spaces it is part of the name (`P·A·L`, `Ad·ver·sary`), which is how the parser already reads
+  Without spaces it is part of the name (`A·B`, `A·B·C`), which is how the parser already reads
   it;
 - **no advertising** — the code cuts a trailing promo group, a trailing promo segment after a separator, a
   leading `(Official Video)` and any bare link from the title. The vocabulary holds only words that cannot

@@ -15,7 +15,7 @@ internal object Text {
      * Separators between acts, flattened so "Maker & Other" and "Maker x Other" are one key.
      *
      * "and" is not one of them: it is how real names are spelled, and folding it away makes
-     * "Florence and the Machine" impossible to match against the catalogue's "Florence + the Machine"
+     * "Maker and Other" impossible to match against the catalogue's "Maker + Other"
      * whichever way the uploader typed it.
      *
      * The single characters ([&×,;+/]) are separators unconditionally; these words only when the whole
@@ -28,11 +28,11 @@ internal object Text {
         RegexOption.IGNORE_CASE,
     )
     /**
-     * The same separators for splitting a *display* string, minus the bare ". " — "Dr. Donk" is one
+     * The same separators for splitting a *display* string, minus the bare ". " — "Dr. Maker" is one
      * act, and a period followed by a space is not a credit separator. "featuring" is not one either:
-     * MusicBrainz files "The Tamperer featuring Maya" as one act's name.
+     * MusicBrainz files "Maker featuring Other" as one act's name.
      *
-     * A "+" splits only when it is spaced: "t+pazolite" is one act with a plus in the name, and it is
+     * A "+" splits only when it is spaced: "Maker+Other" is one act with a plus in the name, and it is
      * an act the catalogue holds, so splitting it sends half a name to every service.
      */
     private val CREDIT_NAME_SPLIT = Regex(
@@ -46,8 +46,8 @@ internal object Text {
     fun stripInvisible(text: String): String = INVISIBLE.replace(text, "")
 
     /**
-     * Letters that look like Latin ones but are not: "VIENCΛ" with a Greek capital lambda, Cyrillic
-     * "А" in "MАKI". Uploaders use them for style, and an unfixed fold makes the same act two acts.
+     * Letters that look like Latin ones but are not: "MAKΛR" with a Greek capital lambda, Cyrillic
+     * "А" in "MАKER". Uploaders use them for style, and an unfixed fold makes the same act two acts.
      */
     private val HOMOGLYPHS: Map<Char, Char> = buildMap {
         // Greek capitals that are drawn like Latin ones.
@@ -338,8 +338,8 @@ internal object Text {
 
     /**
      * Whether two names are the same run of letters and digits, whatever the spacing, case or
-     * punctuation between them: "Golden Eggs" and "GoldenEggs" are one act written two ways, and so
-     * are "Jay-Z" and "JAY Z". A name whose letters differ is a different spelling of the name, which
+     * punctuation between them: "Maker A" and "MakerA" are one act written two ways, and so
+     * are "Maker-Z" and "MAKER Z". A name whose letters differ is a different spelling of the name, which
      * is a claim no spacing can settle.
      */
     fun sameLetters(first: String, second: String): Boolean {

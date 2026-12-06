@@ -651,7 +651,7 @@ private fun artistsLabel(artist: String): String {
 
 /**
  * The version row's label, counted the way the artist row's is: a version credit usually names one
- * maker, and when it names several ("Czyser & SRG Edit") the label says how many rather than leaving
+ * maker, and when it names several ("A & B Edit") the label says how many rather than leaving
  * the reader to count the names in the value.
  */
 private fun versionLabel(artists: List<String>): String {

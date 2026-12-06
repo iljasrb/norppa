@@ -279,13 +279,13 @@ object ScrobbleRules {
      * Whether the act credited is nothing but the account's own name, with no independent witness.
      *
      * The uploader's account name is the weakest source of how an act spells itself: an account called
-     * "Golden Eggs" may be filed by a catalogue as "GoldenEggs", and the difference is not something
+     * "Maker A" may be filed by a catalogue as "MakerA", and the difference is not something
      * any rule about titles can see. A publisher credit naming something *else* is a second witness and
      * rules this out; so does a name that is not the account's.
      *
      * A publisher credit that is the account's own name is not that second witness. SoundCloud fills
-     * `publisher_metadata.artist` from the uploader, so an account called "Golden Eggs" carries
-     * "Golden Eggs" there on every upload it makes: the same source saying the same thing twice is not
+     * `publisher_metadata.artist` from the uploader, so an account called "Maker A" carries
+     * "Maker A" there on every upload it makes: the same source saying the same thing twice is not
      * a corroboration, and counting it as one is what kept that act scrobbling as the account.
      *
      * What it buys is one artist-name question and no recording search — see

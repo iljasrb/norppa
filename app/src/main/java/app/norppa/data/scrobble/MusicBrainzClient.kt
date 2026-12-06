@@ -166,8 +166,8 @@ class MusicBrainzClient @Inject constructor(
      * other names, and the catalogue files the act under its own spelling of it.
      *
      * The question is asked in more than one spelling — see [artistQuery] — because a quoted phrase is
-     * matched as written: `artist:"Golden Eggs"` returns nothing at all for an act the catalogue files
-     * as "GoldenEggs", and a spelling that cannot be found can never be learned.
+     * matched as written: `artist:"Maker A"` returns nothing at all for an act the catalogue files
+     * as "MakerA", and a spelling that cannot be found can never be learned.
      */
     override suspend fun artistNamed(name: String): MbArtistName? {
         val written = name.trim()
@@ -183,7 +183,7 @@ class MusicBrainzClient @Inject constructor(
             .mapNotNull { it.toMbArtistName(written) }
         // An answer that is exactly the name asked about is the answer — including when it arrived as
         // one of the act's aliases. Failing that, the same letters spaced the catalogue's own way
-        // ("Golden Eggs" filed as "GoldenEggs") is still this act and not a guess about which one it
+        // ("Maker A" filed as "MakerA") is still this act and not a guess about which one it
         // is; anything else is a near miss that has to look like the name, or it is the catalogue's
         // nearest popular act sitting in for one it does not hold.
         return found.firstOrNull { it.exact }
@@ -403,8 +403,8 @@ class MusicBrainzClient @Inject constructor(
  * The artist-name question, in every spelling worth asking at once.
  *
  * MusicBrainz matches a quoted name as a phrase, so the account's own spacing can hide an act the
- * catalogue does hold: `artist:"Golden Eggs"` returns nothing at all, because that act is filed as
- * "GoldenEggs". The name as written and the same name with its spaces closed up go into one query, so
+ * catalogue does hold: `artist:"Maker A"` returns nothing at all, because that act is filed as
+ * "MakerA". The name as written and the same name with its spaces closed up go into one query, so
  * the second spelling costs neither a second request nor a second of the rate limit.
  *
  * The answer is still judged against the name that was *written*: an act found this way matches by its

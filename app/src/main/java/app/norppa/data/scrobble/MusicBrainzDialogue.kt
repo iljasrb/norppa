@@ -23,7 +23,7 @@ data class MbVerdict(
     /**
      * The answer only respelled what was asked about: once the name is folded — case, spaces,
      * punctuation and credit separators flattened — it is the same act, spelled the catalogue's way
-     * ("Golden Eggs" filed as "GoldenEggs"). Nothing about which act it is was decided, so this is not
+     * ("Maker A" filed as "MakerA"). Nothing about which act it is was decided, so this is not
      * an identification; but a difference that changes no letters is also not a guess, which is why
      * it rides at high confidence and may be remembered.
      */

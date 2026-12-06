@@ -95,7 +95,7 @@ internal object VersionReader {
         if (cleaned.isEmpty()) return emptyList()
         // "X Remix / Y Edit" is two stages of the same chain.
         val parts = if (CHAIN_SPLIT.containsMatchIn(cleaned)) CHAIN_SPLIT.split(cleaned) else listOf(cleaned)
-        // "Clozee Remix / RVNS Edit": a part with no version head of its own is the maker of the part
+        // "Maker Remix / Other Edit": a part with no version head of its own is the maker of the part
         // that follows it, not a stage that disappears.
         val merged = mutableListOf<String>()
         var carry = ""

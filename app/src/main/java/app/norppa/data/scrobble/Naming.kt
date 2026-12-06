@@ -70,7 +70,7 @@ internal object Naming {
             }
         }
         // A *spaced* tilde, bullet or middot separates two credits, and no service reads it as
-        // anything: it becomes a space. Unspaced it is part of the word — "P·A·L" and "Ad·ver·sary"
+        // anything: it becomes a space. Unspaced it is part of the word — "A·B" and "A·B·C"
         // are somebody's name, which is also how the parser reads them.
         val separated = replaced.replace(Regex("\\s+[~•·]\\s+"), " ")
         return Text.collapse(separated)

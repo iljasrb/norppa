@@ -108,7 +108,7 @@ class TrackNormalizer @Inject constructor(
         val swap = looksSwapped(parsed)
         // An act whose only witness is the account's own name is worth one artist-name question even
         // when the reading itself is confident: the account is a weak source of how an act spells
-        // itself, and that is the whole Golden Eggs / GoldenEggs case.
+        // itself, and that is the whole Maker A / MakerA case.
         val accountOnly = ScrobbleRules.actIsOnlyTheAccount(
             artist = local.artist,
             uploader = track.artist,
@@ -145,7 +145,7 @@ class TrackNormalizer @Inject constructor(
     /**
      * A catalogue answer as it goes out: the spelling memory applied, then the naming rules.
      *
-     * The memory is what keeps one act one act: an answer learned about "Golden Eggs" is written over
+     * The memory is what keeps one act one act: an answer learned about "Maker A" is written over
      * every later reading of it, offline included, so two uploads of the same act do not leave as two
      * artist pages with half the plays each.
      */

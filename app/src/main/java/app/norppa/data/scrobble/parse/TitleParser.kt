@@ -248,7 +248,7 @@ internal class TitleParser(
 
         /**
          * Joins a piece back the way it was written. The spans carry the spacing the uploader typed,
-         * so "B(if)tek" stays one word and "「A」~「B」" keeps its gaps.
+         * so "A(b)CD" stays one word and "「A」~「B」" keeps its gaps.
          */
         fun appendText(part: String, spaceBefore: Boolean = true) {
             if (part.isEmpty()) return
@@ -478,7 +478,7 @@ internal class TitleParser(
             (foldedUploader.isNotEmpty() && (foldedArtist == foldedUploader || credits.contains(foldedUploader)))
         // The side we would keep as a song is itself an act, whole or as one of several credits: the dash
         // is then the other way round. Credits count as well as the whole string, because the model knows
-        // "Dr Donk" and "Invaderz" but not the credit list they are written in.
+        // "Maker" and "Other" but not the credit list they are written in.
         if (!artistKnown && titleText.isNotEmpty() && namesAnAct(titleText)) {
             add("titleIsKnownArtist")
         }
@@ -517,8 +517,8 @@ internal class TitleParser(
      *
      * The vote is withheld for the side the release credit already names. A remixer uploads both
      * "Artist - Song (My Remix)" and "Song - Artist (My Edit)", so where their bracket sits says nothing
-     * once the metadata says which side is the act: "NUMBA 1 - Dr Donk & Invaderz [Czyser x SRG Edit]"
-     * has its bracket after the act, and it is still Dr Donk & Invaderz's record.
+     * once the metadata says which side is the act: a title with the act before the dash and the edit last
+     * has its bracket after the act, and it is still the credit's record.
      */
     private fun bracketNamesUploader(
         hypothesis: Hypothesis,
@@ -671,7 +671,7 @@ internal class TitleParser(
         val releaseAll = publisher?.let { removeCredits(it, last?.makers.orEmpty()) }
             ?.takeIf { it.isNotBlank() }
         // A self-release lists the account among its credits, often spelled the way the label spells
-        // it ("VIENCA") rather than the way the account styles itself ("VIENCΛ").
+        // it ("MAKER") rather than the way the account styles itself ("MAKΛR").
         val selfSpelling = if (releaseAll != null && uploader.isNotEmpty()) {
             VersionLexicon.joiners.split(releaseAll).map { it.trim() }
                 .firstOrNull { it.isNotEmpty() && Text.fold(it) == Text.fold(uploader) }
@@ -700,7 +700,7 @@ internal class TitleParser(
      * Who owns the audio when a version maker does.
      *
      * A release credit that lists several acts and names that maker is the credit: the file is theirs
-     * together ("Dr. Donk & Brainstorm"), and crediting the maker alone would drop an act the label
+     * together ("Maker & Other"), and crediting the maker alone would drop an act the label
      * states. With no such credit the maker is the answer on their own.
      */
     private fun makerOwns(last: VersionCredit, publisher: String?): String {
@@ -730,7 +730,7 @@ internal class TitleParser(
      * credits both acts, rendered "Noisia feat. Foreign Beggars". Only the plain text counts — the
      * brackets are stripped first — because a bracket merely names a guest ("Cardigan (feat. Lil
      * Durk)") and the song keeps it, the way MusicBrainz files such a recording. "featuring" is not a
-     * marker here: "The Tamperer featuring Maya" is one act's name as the catalogue files it.
+     * marker here: "Maker featuring Other" is one act's name as the catalogue files it.
      */
     private fun featuredInActText(actSide: String): List<String> {
         // The scanner already knows where the brackets are, so the plain text is what is left of them.
@@ -949,7 +949,7 @@ internal class TitleParser(
         /** Brackets with nothing in them: packaging the uploader left behind. */
         private val EMPTY_GROUPS = Regex("\\s*\\[\\s*\\]|\\(\\s*\\)")
 
-        /** How an upload introduces the acts it presents: "By Invaderz", "Presented by Dr Donk". */
+        /** How an upload introduces the acts it presents: "By Maker", "Presented by Other". */
         private val PRESENTER = Regex("^(?:by|from|presented\\s+by)\\s+", RegexOption.IGNORE_CASE)
 
         /**

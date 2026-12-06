@@ -51,7 +51,7 @@ internal object SpanScanner {
 
     /**
      * Marks that separate only when they are spaced. An unspaced one is part of the word it sits in —
-     * "Ad·ver·sary", "P·A·L", "アンデュレイション·バレット" — and splitting there invents acts that do
+     * "A·B·C", "A·B" — and splitting there invents acts that do
      * not exist and mangles the song.
      */
     private val SPACED_SEPARATORS = setOf('·', '•')
@@ -64,7 +64,7 @@ internal object SpanScanner {
 
         /**
          * The spacing the uploader typed. A title is joined back together from its spans, and inventing
-         * a space where none was written is how "B(if)tek" became three words and "「A」~「B」" gained
+         * a space where none was written is how "A(b)CD" became three words and "「A」~「B」" gained
          * gaps: the spacing is evidence, so it is kept.
          */
         fun spaceBefore(start: Int) = start == 0 || text[start - 1].isWhitespace()
@@ -79,7 +79,7 @@ internal object SpanScanner {
                     end = until,
                     kind = SpanKind.BARE,
                     // A bare span keeps its own leading space in the raw text, which is the space that
-                    // was typed after the bracket in front of it: "(həd) p.e." is one act.
+                    // was typed after the bracket in front of it: "(abc) d.e" is one act.
                     spaceBefore = spaceBefore(bareStart) || raw.first().isWhitespace(),
                 )
             }
