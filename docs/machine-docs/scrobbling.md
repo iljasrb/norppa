@@ -41,6 +41,24 @@ Separators:
   separator that the uploader typed (`Dissident / Why Go / Deep`);
 - `and` is never a credit separator. Acts use it in their own names (`Maker and Other`).
 
+Version after the dash:
+
+- a dash side that closes on a speed marker is the version of the song beside it, not an act:
+  `Song - Slowed` is `Song (Slowed)`. Only the three speed markers do this — `slowed`, `sped up` and
+  `nightcore` — because nobody uploads under those, while `Mashup`, `Live`, `Demo` and `VIP` are names
+  accounts use, so a dash before one of those stays an artist separator;
+- the words that scale a marker and the words that say what was done to the audio belong to it:
+  `Song - Super Slowed + Reverb` is `Song (Super Slowed & Reverb)`. The scale words are a closed list
+  (`super`, `ultra`, `hyper`, `double`, `deep`, `extra`, `mega`, `turbo`); the rest are the ones uploads
+  actually write (`bass boosted`, `hardstyle`, `hardtekk`, `grave`, `daycore`, `tiktok`, `lofi`, `8d`);
+- a chain of markers is the last one the file was run through: `Song - Sped Up Nightcore` is a nightcore;
+- a word in front of the marker that is not one of those is the maker: `Song - Maker Slowed` and
+  `Song - Slowed by Maker` both become `Song (Maker Slowed)`;
+- the marker has to close the side. A side that only begins with one is a name (`Song - Slowed Sister`),
+  and so is a take word that no marker follows (`Song - Bass Boosted` stays two sides);
+- the shipped vocabulary outranks all of this: a side the model already knows as an act is never read as a
+  version.
+
 Spacing and punctuation:
 
 - the code joins a piece back with the spacing that the uploader typed. The scanner carries the spacing
@@ -274,9 +292,14 @@ what ships. `Naming.kt` is idempotent, and cached answers therefore go through i
 
 - Last.fm and Libre.fm: one artist field, so the **first act** of the credit (`artist[0]`), with
   `track[0]`, `timestamp[0]`, `duration[0]`, `album[0]`, `mbid[0]` and a signed `api_sig`. The credit list
-  is `Text.creditNames` split on the separators that uploaders use. A name that is nothing but a separator
-  (`vs`, `&`) is one credit, itself, because an artist with an empty credit list reaches ListenBrainz as
-  an artist with no name to look up.
+  is `Text.creditNames` split on the separators that uploaders use — `,`, `;`, `&`, a spaced `x`, `×`, a
+  spaced `vs`/`b2b`/`/`/`+` and `feat.`/`ft.` A `/` or a `+` inside a name does not split it, because
+  `AC/DC` and `Maker+Other` are acts, and half of one is an artist page nobody has. A name that is nothing
+  but a separator (`vs`, `&`) is one credit, itself, because an artist with an empty credit list reaches
+  ListenBrainz as an artist with no name to look up.
+  A guest leaves that field too: `A feat. B` is one string in one field, and a play filed under it opens an
+  artist page for `A feat. B`. The guest is cut at the payload and not in the split, which keeps
+  `Maker featuring Other` whole — the catalogue files that as one act's name.
 - ListenBrainz: the joined credit as `artist_name`, `track_name`, `release_name`, and `additional_info`
   with `duration_ms`, `isrc`, `recording_mbid` and `artist_mbids`, which is one id per act in credit order.
   It also receives `listen_type` `single`, `playing_now`, or `import` for a listen that the app hands over
