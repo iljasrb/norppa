@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -169,23 +170,45 @@ class MusicRepository @Inject constructor(
             val missing = stubs.filter { it.title.isBlank() }.map { it.id }.filter { it != 0L }
             if (missing.isEmpty()) return@runCatching playlist
             val fetched = HashMap<Long, Track>(missing.size)
+            // A chunk that fails is asked for once more: a playlist that resolves 44 of its 49 rows
+            // looks like a release with five tracks missing, which is the bug this loop exists to fix.
             missing.chunked(TRACK_IDS_LIMIT).forEach { chunk ->
-                runCatching { api.tracksByIds(chunk.joinToString(",")) }.getOrNull()
-                    ?.forEach { track -> fetched[track.id] = track }
+                for (attempt in 0 until TRACKS_ATTEMPTS) {
+                    val answered = runCatching { api.tracksByIds(chunk.joinToString(",")) }.getOrNull()
+                    if (answered != null) {
+                        answered.forEach { track -> fetched[track.id] = track }
+                        break
+                    }
+                    if (attempt < TRACKS_ATTEMPTS - 1) delay(HOME_RETRY_DELAY_MS)
+                }
             }
             // A track that is gone or private never resolves; leaving a blank row for it would be
             // the same bug in a smaller form.
             val tracks = stubs.mapNotNull { stub ->
                 if (stub.title.isNotBlank()) stub else fetched[stub.id]
             }
-            playlist.copy(tracks = tracks, track_count = tracks.size)
+            // The count stays the release's own. Overwriting it with the number of rows that resolved
+            // made a half-resolved playlist look whole, which is how the missing rows stayed invisible.
+            playlist.copy(tracks = tracks, track_count = maxOf(playlist.track_count, tracks.size))
         }.getOrNull()
     }
 
+    /**
+     * The home feed, which is the screen the app opens on.
+     *
+     * One failed call used to blank it, and a blank home reads as "nothing loaded" with no way to know
+     * whether the account has nothing or the request did not arrive. The feed is asked again once
+     * before the failure is believed, because the first call of a cold start is the one that times out.
+     */
     suspend fun homeSelections(): List<Selection> = withContext(Dispatchers.IO) {
-        runCatching { api.mixedSelections().collection }.onFailure {
-            android.util.Log.w("NorppaHome", "mixed-selections failed", it)
-        }.getOrDefault(emptyList())
+        repeat(HOME_ATTEMPTS) { attempt ->
+            val selections = runCatching { api.mixedSelections().collection }.onFailure {
+                android.util.Log.w("NorppaHome", "mixed-selections failed (attempt ${attempt + 1})", it)
+            }.getOrDefault(emptyList())
+            if (selections.isNotEmpty()) return@withContext selections
+            if (attempt < HOME_ATTEMPTS - 1) delay(HOME_RETRY_DELAY_MS)
+        }
+        emptyList()
     }
 
     suspend fun searchTracks(query: String, offset: Int = 0, limit: Int = 20): List<Track> =
@@ -596,6 +619,13 @@ class MusicRepository @Inject constructor(
 
         /** `GET /tracks?ids=` takes a comma-separated list; more than this is dropped by the server. */
         const val TRACK_IDS_LIMIT = 50
+
+        /** How many times the home feed and a batch of track ids are asked for before giving up. */
+        const val HOME_ATTEMPTS = 2
+        const val TRACKS_ATTEMPTS = 2
+
+        /** The wait between those attempts: one retry, not a backoff curve. */
+        const val HOME_RETRY_DELAY_MS = 400L
 
         /** How long the full followings list is reused; it only changes when you follow someone. */
         const val FOLLOWINGS_TTL_MS = 5 * 60_000L
