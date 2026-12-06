@@ -619,10 +619,10 @@ class ScrobbleParserTest {
     @Test
     fun `a bare version after the dash becomes a version of the song`() {
         assertIdentity(
-            title = "Noite De Esmeralda - Slowed",
-            uploader = "MC LOCKED",
-            artist = "MC LOCKED",
-            song = "Noite De Esmeralda (Slowed)",
+            title = "Some Song - Slowed",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Slowed)",
         )
     }
 
@@ -638,12 +638,150 @@ class ScrobbleParserTest {
     }
 
     @Test
+    fun `a word that scales the version scales the version, not the act`() {
+        // Uploaders write a speed marker as one phrase with a word in front of it ("Super Slowed"), and
+        // only the bare spelling was a version head: the dash stayed a song/artist split, so the song
+        // side became an act called after the song and the version became the song.
+        assertIdentity(
+            title = "Some Song - Super Slowed",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Super Slowed)",
+        )
+        assertIdentity(
+            title = "Some Song - Ultra Slowed",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Ultra Slowed)",
+        )
+        assertIdentity(
+            title = "Some Song - Hyper Sped Up",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Hyper Sped Up)",
+        )
+    }
+
+    @Test
+    fun `a reverb tail behind the scaled version stays in the version`() {
+        assertIdentity(
+            title = "Some Song - Super Slowed + Reverb",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Super Slowed & Reverb)",
+        )
+        assertIdentity(
+            title = "Some Song - Deep Slowed n Reverb",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Deep Slowed n Reverb)",
+        )
+    }
+
+    @Test
+    fun `the release credit carries the act when the dash carries only a version`() {
+        // Nothing on the dash names an act once the version is read and the version names nobody, so
+        // the only name in the upload is the one the release credit states.
+        val result = parse(
+            "Some Song - Super Slowed",
+            uploader = "Some Account",
+            publisher = "Some Account, Other Account",
+        )
+        assertEquals("artist of «Some Song - Super Slowed»", "Some Account & Other Account", result.artist)
+        assertEquals("title of «Some Song - Super Slowed»", "Some Song (Super Slowed)", result.title)
+        assertEquals(VersionType.SLOWED, result.version)
+        assertEquals(emptyList<String>(), result.versionArtists)
+    }
+
+    @Test
+    fun `a scale word inside a version bracket names nobody`() {
+        // The bracket route reaches the same reading: "Super" scales the take instead of being a maker,
+        // which is what the player lists as who made the version.
+        val result = parse("Some Song (Super Slowed)", uploader = "Some Account")
+        assertEquals("Some Account", result.artist)
+        assertEquals("Some Song (Super Slowed)", result.title)
+        assertEquals(emptyList<String>(), result.versionArtists)
+    }
+
+    @Test
+    fun `a take word that is also an act name stays an act after the dash`() {
+        // Only the speed markers turn a dash into a version. "Mashup" and "Live" are names accounts
+        // upload under, and reading one as a version deletes the act from the scrobble.
+        assertIdentity(
+            title = "Some Song - Mashup",
+            uploader = "Some Account",
+            artist = "Some Song",
+            song = "Mashup",
+        )
+        assertIdentity(
+            title = "Some Song - Live",
+            uploader = "Some Account",
+            artist = "Some Song",
+            song = "Live",
+        )
+    }
+
+    @Test
     fun `an em dash before a version reads the same way`() {
         assertIdentity(
-            title = "Noite De Esmeralda – Slowed",
-            uploader = "MC LOCKED",
-            artist = "MC LOCKED",
-            song = "Noite De Esmeralda (Slowed)",
+            title = "Some Song – Slowed",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Slowed)",
+        )
+    }
+
+    @Test
+    fun `a chain of speed markers is the marker the file was run through`() {
+        assertIdentity(
+            title = "Some Song - Sped Up Nightcore",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Sped Up Nightcore)",
+        )
+        assertIdentity(
+            title = "Some Song - Hardstyle Slowed",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Hardstyle Slowed)",
+        )
+    }
+
+    @Test
+    fun `a maker named beside the take keeps the song`() {
+        // The take closes the side, so the words in front of the marker are whoever made it: the song
+        // stays the song and the maker stays in the bracket.
+        val named = parse("Some Song - Some Maker Slowed", uploader = "Some Account")
+        assertEquals("Some Account", named.artist)
+        assertEquals("Some Song (Some Maker Slowed)", named.title)
+        assertEquals(listOf("Some Maker"), named.versionArtists)
+
+        val attributed = parse("Some Song - Slowed by Some Maker", uploader = "Some Account")
+        assertEquals("Some Account", attributed.artist)
+        assertEquals("Some Song (Some Maker Slowed)", attributed.title)
+    }
+
+    @Test
+    fun `a side that only begins with a marker stays a name`() {
+        // A take closes the side or it is not the take: "Slowed Sister" is a name and the song is
+        // theirs. A take word that is not a speed marker is not read as one at all.
+        assertEquals(null, parse("Some Song - Slowed Sister", uploader = "Some Account").version)
+        assertEquals(null, parse("Some Song - Bass Boosted", uploader = "Some Account").version)
+    }
+
+    @Test
+    fun `the slowed spellings uploads invent are one take`() {
+        assertIdentity(
+            title = "Some Song - Slowed to Perfection",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Slowed to Perfection)",
+        )
+        assertIdentity(
+            title = "Some Song - Daycore",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Daycore)",
         )
     }
 

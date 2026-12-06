@@ -160,6 +160,10 @@ internal object VersionReader {
         val makers = splitMakers(makerRaw)
             .map { trimTakeWords(it) }
             .filterIndexed { index, name -> index == 0 || !isOnlyModifierWords(name) }
+            // "Super Slowed" and "Sped Up Nightcore" dress the take: nobody is called "Super" in front of
+            // a speed marker, so the words there name no act. Behind any other head one might ("Super
+            // Remix"), and then it stays a maker.
+            .filterNot { name -> VersionLexicon.dressesSpeed(name, type) }
         val named = makers.any { !isOnlyModifierWords(it) }
         // "Remixed by Maker" and "Maker Remix" are the same credit; the app writes the second.
         val effectiveRaw = if (before.isBlank() && byTail != null) "$byTail $headPhrase" else text

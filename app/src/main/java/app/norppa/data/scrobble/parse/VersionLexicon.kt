@@ -118,12 +118,60 @@ internal object VersionLexicon {
         put(VersionType.VERSION, "version", "ver")
         put(VersionType.MIX, "mix", "mixes", "mixed", "mixdown")
         put(VersionType.SPED_UP, "sped up", "speed up", "sped up version", "spedup")
-        put(VersionType.SLOWED, "slowed", "slowed reverb", "slowed + reverb", "slowed and reverb", "slowed down")
+        // The same take spelled out: "daycore" is its own pitch-down sibling, "slowed to perfection" is a
+        // slowed upload naming its own take, and "slowed n reverb" is the reverb tail with an "n". None
+        // is a name anybody uploads under, so each is a head and none may be read as a maker.
+        put(
+            VersionType.SLOWED, "slowed", "slowed reverb", "slowed + reverb", "slowed and reverb", "slowed down",
+            "slowed n reverb", "slowed to perfection", "daycore",
+        )
         put(VersionType.NIGHTCORE, "nightcore")
     }
 
     /** Longest phrase first, so "vip mix" is never read as "vip" plus a stray word. */
     val headPhrases: List<String> = heads.keys.sortedByDescending { it.length }
+
+    /**
+     * The versions that are only a change of speed, and so are the ones uploaders post as a file of
+     * their own: nobody is called "Slowed", "Sped Up" or "Nightcore", which is why these three are
+     * also the only heads that turn a bare dash into a version separator.
+     */
+    val speedTypes: Set<VersionType> = setOf(VersionType.SLOWED, VersionType.SPED_UP, VersionType.NIGHTCORE)
+
+    /**
+     * The words that scale a speed marker instead of naming anybody: "Super Slowed", "Ultra Sped Up".
+     *
+     * They are not take words in general — an act can be called "Super" or "Deep" — so they name
+     * nobody only in front of one of [speedTypes]. "Super Slowed" is somebody's slowed edit of a
+     * speed marker; "Super Remix" is a remix by an act called Super.
+     */
+    val intensityWords: Set<String> = setOf("super", "ultra", "hyper", "double", "deep", "extra", "mega", "turbo")
+
+    /** The last word of each speed head, and the type that word names on its own. */
+    private val speedMarks: Map<String, VersionType> = linkedMapOf(
+        "slowed" to VersionType.SLOWED,
+        "sped" to VersionType.SPED_UP,
+        "speed" to VersionType.SPED_UP,
+        "spedup" to VersionType.SPED_UP,
+        "nightcore" to VersionType.NIGHTCORE,
+    )
+
+    /**
+     * The words uploaders dress a speed marker in: the one that scales it ("Super Slowed"), what the
+     * file did to the audio ("Slowed Bass Boosted", "Slowed + Reverb") and the marker it was run
+     * through ("Sped Up Nightcore").
+     *
+     * They name nobody only beside a marker, and they are read as dressing only there: on their own
+     * "Reverb" is a song, "Super" is an act and "Daycore" is nobody. The whole set is a closed list,
+     * which is what keeps "Slowed Sister" a name.
+     */
+    private val speedDressing: Set<String> = intensityWords + speedMarks.keys + setOf(
+        // "grave" is the Brazilian funk word for the same thing a bass boost is, and the uploads that
+        // use it write the whole take as "Speed Up + Grave".
+        "hardstyle", "hardtekk", "bass", "boost", "boosted", "grave", "reverb", "reverbed", "reverd",
+        "daycore", "phonk", "tiktok", "tik", "tok", "lofi", "8d", "version",
+        "up", "down", "and", "n", "with", "w", "the",
+    )
 
     /** Words that decorate a version bracket without naming anyone: "(Extended Mix)", "(Original)". */
     val modifierWords: Set<String> = setOf(
@@ -307,6 +355,59 @@ internal object VersionLexicon {
     )
 
     fun typeOf(phrase: String): VersionType? = heads[phrase.lowercase().trim()]
+
+    /**
+     * The type of a phrase that names a take and nobody else: a head with the words that scale it
+     * ("Super Slowed") and the tail that keeps the reverb ("Slowed + Reverb").
+     *
+     * [typeOf] answers for the spellings somebody wrote down; this answers for the ones uploaders
+     * combine themselves, which is why "Super Slowed" reached the artist field as an act. Only speed
+     * markers and the words that dress one ([speedDressing]) may make up the phrase: anything else
+     * means the phrase may name somebody, and then it is not a take.
+     */
+    fun takeTypeOf(phrase: String): VersionType? {
+        val folded = Text.fold(Text.collapse(phrase.trim()))
+        if (folded.isEmpty()) return null
+        typeOf(folded)?.takeIf { it in speedTypes }?.let { return it }
+        // A phrase built only from markers and their dressing is a take: "Super Slowed", "Sped Up
+        // Nightcore", "Hardstyle Slowed". One word from outside both means it may name somebody, and
+        // then it is not a take, so "Slowed Sister" stays a name.
+        val words = Text.words(folded)
+        if (words.none { it in speedMarks }) return null
+        if (words.any { it !in speedMarks && it !in speedDressing }) return null
+        // The file was run through the last marker of the chain: "Sped Up Nightcore" is a nightcore.
+        return words.asReversed().firstNotNullOfOrNull { speedMarks[it] }
+    }
+
+    /**
+     * The take a side names when the take closes it: "Slowed", "Super Slowed", "Slowed n Reverb", and
+     * "Maker Super Slowed", where the words in front of the marker are the maker of the take.
+     *
+     * Only the end of the side is looked at, and only at the last few words: a marker that closes the
+     * side is the version of the song beside it, which is what keeps "Slowed Sister" a name — the
+     * marker is not last there.
+     */
+    fun speedTailOf(phrase: String): VersionType? {
+        val words = Text.words(Text.fold(Text.collapse(phrase.trim())))
+        for (count in minOf(TAIL_WORDS, words.size) downTo 1) {
+            takeTypeOf(words.takeLast(count).joinToString(" "))?.let { return it }
+        }
+        return null
+    }
+
+    /** How many closing words a take may be spelled in: "Super Slowed + Reverb" is three. */
+    private const val TAIL_WORDS = 4
+
+    /**
+     * Whether [name] only says how a speed marker was written: "Super" in "Super Slowed", both words
+     * of "Sped Up" in "Sped Up Nightcore". Behind any other head a word is a maker, because an act
+     * can be called Super or Deep.
+     */
+    fun dressesSpeed(name: String, type: VersionType?): Boolean {
+        if (type !in speedTypes) return false
+        val words = Text.words(Text.fold(name))
+        return words.isNotEmpty() && words.all { it in speedDressing }
+    }
 
     /** The junk reason a bracket carries, or null when it may be part of the identity. */
     fun junkReason(segment: String): String? {

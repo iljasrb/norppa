@@ -33,8 +33,11 @@ internal class TitleParser(
     /** The last dash separator in a title, whose right side may be a bare version head. */
     private val DASH_AFTER = Regex("\\s-\\s|\\s*[–—]\\s*")
 
+    /** The name a take is attributed to after the marker: "Slowed by Maker". */
+    private val BY_TAIL = Regex("\\s+by\\s+\\S.*$", RegexOption.IGNORE_CASE)
+
     /** The version heads that turn a dash into a version separator. Never act names. */
-    private val DASH_VERSION_TYPES = setOf(VersionType.SLOWED, VersionType.SPED_UP, VersionType.NIGHTCORE)
+    private val DASH_VERSION_TYPES = VersionLexicon.speedTypes
     /**
      * Quote marks that wrap a title, and the mark that closes each. Apostrophes are not here: they end
      * real names ("Sick 'o Pussies") and are never packaging.
@@ -204,6 +207,11 @@ internal class TitleParser(
      * the same words the lexicon holds as version types. Slowed, sped up and nightcore are not names
      * anybody uploads under, so those three are the only heads that turn a dash into a version.
      *
+     * The words uploaders put around one of them belong to it: a bare "Super Slowed" or "Slowed +
+     * Reverb" after the dash was a name the artist field took and a song to go with it, so the scale
+     * word and the reverb tail are read with the head. [VersionLexicon.takeTypeOf] is what decides
+     * that; anything else in the phrase still leaves the dash alone.
+     *
      * A word the vocabulary holds as an act is left alone even then: the shipped vocabulary is the
      * only witness that can outrank this rule.
      */
@@ -212,8 +220,13 @@ internal class TitleParser(
             ?.takeIf { it.range.last + 1 < title.length } ?: return title
         val head = title.substring(dash.range.last + 1).trim()
         if (head.isEmpty() || head.any { it in "()[]{}\"'“”«»|/" }) return title
-        if (VersionLexicon.typeOf(head) !in DASH_VERSION_TYPES) return title
         if (Text.fold(head) in model.knownArtists) return title
+        // A maker can stand between the song and the take ("Song - Maker Slowed"), or after it ("Song -
+        // Slowed by Maker"). The take is looked for at the end of the side, and the words around it are
+        // left where they were: the bracket reader is what reads "Slowed by Maker" as a maker's take.
+        val unattributed = BY_TAIL.replace(head, "").trim()
+        val versionAt = if (VersionLexicon.speedTailOf(unattributed) != null) unattributed else head
+        if (VersionLexicon.speedTailOf(versionAt) == null) return title
         val song = title.substring(0, dash.range.first).trim()
         if (song.isEmpty()) return title
         return "$song ($head)"
