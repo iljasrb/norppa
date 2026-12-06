@@ -1,0 +1,57 @@
+== smart scrobble accuracy (479 held-out labels)
+   artist field exact   59.7%
+   artist credit as a set 62.6%
+   title exact          31.3%
+   both exact           21.5%
+   -- today, smart off: artist 10.0%  both 0.2%
+   per version type:
+     remix             255  artist  60.8%  both  22.0%
+     edit              127  artist  65.4%  both  15.0%
+     bootleg            49  artist  49.0%  both  34.7%
+     rework             12  artist  50.0%  both   0.0%
+     dub                10  artist  60.0%  both  40.0%
+     flip               10  artist  70.0%  both  50.0%
+     radio edit          4  artist  25.0%  both   0.0%
+     mashup              3  artist  33.3%  both  33.3%
+     slowed              3  artist   0.0%  both   0.0%
+     extended mix        3  artist  66.7%  both   0.0%
+     sped up             1  artist   0.0%  both   0.0%
+     nightcore           1  artist   0.0%  both   0.0%
+     blend               1  artist 100.0%  both 100.0%
+   what is still wrong:
+     title: version spelled differently    183  38.2%
+     artist: picked the wrong side    115  24.0%
+     artist: took the account     32  6.7%
+     artist: refused the account     24  5.0%
+     artist: lost a credit      16  3.3%
+     artist: took the publisher      6  1.3%
+   worst cases:
+     «Wankelmut & Emma Louise - My Head Is A Jungle (MK Remix)» [remix] want 'Wankelmut' / 'My Head Is a Jungle (MK Remix)' got 'Wankelmut & Emma Louise' / 'My Head Is A Jungle (MK Remix)'
+     «OneRepublic - Counting Stars (Longarms Dubstep Remix)» [remix] want 'OneRepublic' / 'Counting Stars (Longarms Remix)' got 'OneRepublic' / 'Counting Stars (Longarms Dubstep Remix)'
+     «Ruff Dub» [dub] want 'Kapo' / 'RUFF (Dub)' got 'Prozak' / 'Ruff Dub'
+     «Cascada - Everytime We Touch [Fvrwvrd's 700 BPM Speedcore Edit]» [edit] want 'Cascada' / 'Everytime We Touch (Fvrwvrd Edit)' got 'Cascada' / 'Everytime We Touch (Fvrwvrd's 700 BPM Speedcore Edit)'
+     «BATTLE BEAST - Eden (Hugo Florenzo Frenchcore Bootleg)» [bootleg] want 'Hugo Florenzo' / 'Eden (Hugo Florenzo Bootleg)' got 'Hugo Florenzo Frenchcore' / 'Eden (Hugo Florenzo Frenchcore Bootleg)'
+     «Portwave - Shadow Lady ( PHONK REMIX )» [remix] want 'Portwave' / 'Shadow Lady (Remix)' got 'Portwave' / 'Shadow Lady (PHONK Remix)'
+     «Pop Smoke & Fivio Foreign - Showin Off pt. 2 (Remix)» [remix] want 'Pop Smoke' / 'Showin Off, Pt. 2 (Remix)' got 'Pop Smoke & Fivio Foreign' / 'Showin Off pt. 2 (Remix)'
+     «Rihanna - Only girl (NOVA Frenchcore Remix)» [remix] want 'Rihanna' / 'Only Girl (Nova Remix)' got 'Rihanna' / 'Only girl (NOVA Frenchcore Remix)'
+     «Taylor Swift - I Knew You Were Trouble (Demoxx Hardstyle remix) (Massive Rühl Remix/Zyzzcore)» [remix] want 'Massive Rühl & Zyzzcore' / 'I Knew You Were Trouble (Demoxx Remix) (Massive Rühl & Zyzzcore Remix)' got 'Zyzzcore Massive Rühl' / 'I Knew You Were Trouble (Demoxx Hardstyle Remix) (Zyzzcore Massive Rühl Remix)'
+     «My Life Is A Party - Yanno Bootleg» [bootleg] want 'Yanno' / 'My Life Is a Party (Yanno Bootleg)' got 'Yanno Bootleg' / 'My Life Is A Party'
+   a case for every kind:
+     title: version spelled differently    183  «OneRepublic - Counting Stars (Longarms Dubstep Remix)» want 'OneRepublic' / 'Counting Stars (Longarms Remix)' got 'OneRepublic' / 'Counting Stars (Longarms Dubstep Remix)'
+     title: version spelled differently    183  «Cascada - Everytime We Touch [Fvrwvrd's 700 BPM Speedcore Edit]» want 'Cascada' / 'Everytime We Touch (Fvrwvrd Edit)' got 'Cascada' / 'Everytime We Touch (Fvrwvrd's 700 BPM Speedcore Edit)'
+     title: version spelled differently    183  «Portwave - Shadow Lady ( PHONK REMIX )» want 'Portwave' / 'Shadow Lady (Remix)' got 'Portwave' / 'Shadow Lady (PHONK Remix)'
+     artist: picked the wrong side    115  «Wankelmut & Emma Louise - My Head Is A Jungle (MK Remix)» want 'Wankelmut' / 'My Head Is a Jungle (MK Remix)' got 'Wankelmut & Emma Louise' / 'My Head Is A Jungle (MK Remix)'
+     artist: picked the wrong side    115  «Pop Smoke & Fivio Foreign - Showin Off pt. 2 (Remix)» want 'Pop Smoke' / 'Showin Off, Pt. 2 (Remix)' got 'Pop Smoke & Fivio Foreign' / 'Showin Off pt. 2 (Remix)'
+     artist: picked the wrong side    115  «Taylor Swift - I Knew You Were Trouble (Demoxx Hardstyle remix) (Massive Rühl Remix/Zyzzcore)» want 'Massive Rühl & Zyzzcore' / 'I Knew You Were Trouble (Demoxx Remix) (Massive Rühl & Zyzzcore Remix)' got 'Zyzzcore Massive Rühl' / 'I Knew You Were Trouble (Demoxx Hardstyle Remix) (Zyzzcore Massive Rühl Remix)'
+     artist: took the account     32  «Ruff Dub» want 'Kapo' / 'RUFF (Dub)' got 'Prozak' / 'Ruff Dub'
+     artist: took the account     32  «Duke Deuce- Crunk Aint Dead (Guitar Remix) (Slowed To Perfection)» want 'Duke Deuce' / 'Crunk Ain't Dead (Remix) (Slowed)' got '2b2m' / 'Duke Deuce- Crunk Aint Dead (Guitar Remix) (Slowed To Perfection)'
+     artist: took the account     32  «Euphoric Night (Hartrax Remix) [𝐅𝐑𝐄𝐄 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃]» want 'Onlynumbers' / 'Euphoric Night (Hartrax Remix)' got 'Hartraxdj' / 'Euphoric Night [𝐅𝐑𝐄𝐄 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃] (Hartrax Remix)'
+     artist: refused the account     24  «BATTLE BEAST - Eden (Hugo Florenzo Frenchcore Bootleg)» want 'Hugo Florenzo' / 'Eden (Hugo Florenzo Bootleg)' got 'Hugo Florenzo Frenchcore' / 'Eden (Hugo Florenzo Frenchcore Bootleg)'
+     artist: refused the account     24  «My Life Is A Party - Yanno Bootleg» want 'Yanno' / 'My Life Is a Party (Yanno Bootleg)' got 'Yanno Bootleg' / 'My Life Is A Party'
+     artist: refused the account     24  «MAU P - DRUGS FROM AMSTERDAM (G RATED Rawstyle Bootleg)*Free Download*» want 'G-RATED' / 'Drugs From Amsterdam (G-RATED Bootleg)' got 'G RATED Rawstyle' / 'DRUGS FROM AMSTERDAM (G RATED Rawstyle Bootleg)'
+     artist: lost a credit      16  «The Weeknd - Starboy (feat. Daft Punk) [II XII Remix]» want 'The Weeknd feat. Daft Punk' / 'Starboy (II XII Remix)' got 'The Weeknd' / 'Starboy (feat. Daft Punk) (II XII Remix)'
+     artist: lost a credit      16  «Touhou - Nostalgic Blood of the East ～ Old World [Metal Remix by NyxTheShield]» want 'Yuki K' / 'Nostalgic Blood of the East ~ Old World (Metal NyxTheShield Remix)' got 'Touhou' / 'Nostalgic Blood of the East ～ Old World (Metal Remix by NyxTheShield)'
+     artist: lost a credit      16  «That Andy Guy, Shady Monk - GETCHU (ft. r u s s e l b u c k) [Suleiman Remix]» want 'SHADY MONK feat. r u s s e l b u c k' / 'Getchu (Suleiman Remix)' got 'That Andy Guy & Shady Monk' / 'GETCHU (ft. r u s s e l b u c k) (Suleiman Remix)'
+     artist: took the publisher      6  «PART OF ME (Divya Silva Hardstyle Remix)» want 'Katy Perry' / 'Part of Me (Divya Silva Remix)' got 'Divya Silva' / 'PART OF ME (Divya Silva Hardstyle Remix)'
+     artist: took the publisher      6  «74 -75 (R3mast3r3d Frenchcore EDIT)» want 'The Connells' / '’74‐’75 (R3mast3r3d Edit)' got 'R3MAST3R3D & Didac Valls & Jerry' / '74 -75 (R3mast3r3d Frenchcore Edit)'
+     artist: took the publisher      6  «ROTE FLAGGEN (TECHNO REMIX)» want 'Berq' / 'Rote Flaggen (Remix)' got 'Berg & Tiefundton' / 'ROTE FLAGGEN (TECHNO Remix)'

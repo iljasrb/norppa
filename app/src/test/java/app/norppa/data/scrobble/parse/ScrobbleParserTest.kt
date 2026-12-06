@@ -90,6 +90,33 @@ class ScrobbleParserTest {
         )
     }
 
+    /**
+     * A version bracket follows the song it belongs to, so the side it follows is a song even when the
+     * vocabulary happens to know the words: "Vitality" and "Deja Vu" are artist names, but here they
+     * are the records being remixed. MusicBrainz has "Mittsies — Vitality".
+     */
+    @Test
+    fun `a version bracket keeps its side a song`() {
+        assertIdentity(
+            "Mittsies - Vitality (t+pazolite Remix)",
+            uploader = "HIGH DEFINITION AUDIO",
+            artist = "Mittsies",
+            song = "Vitality (t+pazolite Remix)",
+        )
+        assertIdentity(
+            "Initial D - Deja Vu (Geoxor Remix)",
+            uploader = "Geoxor (Alternative)",
+            artist = "Initial D",
+            song = "Deja Vu (Geoxor Remix)",
+        )
+    }
+
+    @Test
+    fun `a trailing act with no version still flips`() {
+        assertIdentity("Poochie - kors k", uploader = "XLev450X", artist = "kors k", song = "Poochie")
+        assertIdentity("Big Daddy - USAO", uploader = "User 691473837", artist = "USAO", song = "Big Daddy")
+    }
+
     @Test
     fun `a guest bracket is part of the song piece`() {
         val result = parse("Don Toliver - Cardigan (feat. Lil Durk)", uploader = "Don Toliver")

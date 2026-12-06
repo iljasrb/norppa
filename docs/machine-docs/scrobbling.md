@@ -102,11 +102,12 @@ distribution that the app sees:
 
 | table | full split, artist / title / both | 479 real SoundCloud uploads, artist / title / both |
 |---|---|---|
-| hand-set (ships) | 98.4 % / 99.2 % / 98.1 % | **59.3 % / 31.1 % / 21.3 %** |
+| hand-set (ships) | 98.6 % / 99.3 % / 98.2 % | **59.7 % / 31.3 % / 21.5 %** |
 | fitted | **98.7 % / 99.5 % / 98.3 %** | 57.2 % / 30.1 % / 20.9 % |
 
-`measurements/eval-v5.txt`, `eval-v4-fixes-fitted.txt`, `eval-silver-hand-set.txt` and
-`eval-silver-fitted.txt` hold those four runs. The fit wins on the catalogue rows. It loses where the
+`measurements/eval-v6.txt` and `silver-v6.txt` hold the hand-set runs. `eval-v4-fixes-fitted.txt` and
+`eval-silver-fitted.txt` hold the fitted ones, on the parser before the version-bracket fix, so the
+comparison is against `eval-v5.txt`'s 98.4 % / 99.2 % / 98.1 % and 59.3 % / 31.1 % / 21.3 %. The fit wins on the catalogue rows. It loses where the
 parser meets uploads. It also inverts a designed prior: `titleIsKnownArtist` goes from -1.6 to +0.17. The
 prior "the side that the parser keeps as a song is itself a known act" then stops arguing that the dash is
 flipped. That argument is the defence against a song title that happens to be an act name ("Vienna",
@@ -342,15 +343,16 @@ Harness knobs:
 - `SCROBBLE_WEIGHTS_IN` scores a fitted table on the same held-out rows as the shipped one.
 
 On the full held-out split of `mb_version.jsonl` (138 605 rows), the shipped parser measures artist field
-exact 98.4 %, credit as a set 98.4 %, title exact 99.2 % and both exact 98.1 %. The same rows with smart
+exact 98.6 %, credit as a set 98.6 %, title exact 99.3 % and both exact 98.2 %. The same rows with smart
 scrobbling off give 50.4 % artist and 3.1 % both. That difference is the worth of the feature. The runs are
-in `measurements/`. `eval-v5.txt` is the current parser. `eval-v4-fixes.txt` is the parser before the
+in `measurements/`. `eval-v6.txt` is the current parser and `eval-v5.txt` is the run before it.
+`silver-v6.txt` is the same parser on the verified uploads. `eval-v4-fixes.txt` is the parser before the
 upload metadata rules were read as rules. `eval-v4-final.txt` is the parser before the
 read-it-as-typed fixes. `eval-v4-fitted.txt` uses the fitted weight table on the older parser. `eval-v1…v3`
 are older passes.
 
 MusicBrainz recordings are a friendlier distribution than a random SoundCloud upload, and the gap is large.
-The same parser scores 59.3 % artist and 21.3 % both on the 479 verified uploads of `silver_sc.jsonl`,
+The same parser scores 59.7 % artist and 21.5 % both on the 479 verified uploads of `silver_sc.jsonl`,
 which is the only real-upload check. Read the catalogue numbers as "how well the parser reads clean
 titles". Read the SoundCloud numbers as "how much of the mess the parser survives".
 

@@ -455,8 +455,15 @@ internal class TitleParser(
         if (publisher != null && Text.fold(publisher) == foldedUploader) {
             add("publisherEchoesUploader")
         }
-        if (model.knownArtists.contains(foldedArtist)) add("knownWhole")
-        else if (credits.any { model.knownArtists.contains(it) }) add("knownCredit")
+        // The name we matched may be a song with its version cut off it: a bracket followed this side,
+        // and a bracket follows the song. The vocabulary then matched something the uploader did not
+        // write as an act, so the hit is worth less than a clean name — and the side it was cut from
+        // pays "titleIsKnownArtist" for the same fact, which would count one observation twice.
+        val bracketOnAct = adjacency(hypothesis, reading) == -1.0
+        val knownAsAct = !bracketOnAct && model.knownArtists.contains(foldedArtist)
+        val knownCreditAsAct = !bracketOnAct && credits.any { model.knownArtists.contains(it) }
+        if (knownAsAct) add("knownWhole")
+        else if (knownCreditAsAct) add("knownCredit")
         if (uploader.isNotEmpty() && uploaderWordsIn(artist, uploader)) {
             add("uploaderWordsInArtist")
         }
@@ -465,8 +472,8 @@ internal class TitleParser(
         val words = Text.words(artist).size
         if (words in 1..3) add("wordCount3")
         if (words >= 6) add("wordCountLong")
-        val artistKnown = model.knownArtists.contains(foldedArtist) ||
-            credits.any { model.knownArtists.contains(it) } ||
+        val artistKnown = knownAsAct ||
+            knownCreditAsAct ||
             sharesCredit(artist, publisher.orEmpty()) ||
             (foldedUploader.isNotEmpty() && (foldedArtist == foldedUploader || credits.contains(foldedUploader)))
         // The side we would keep as a song is itself an act, whole or as one of several credits: the dash

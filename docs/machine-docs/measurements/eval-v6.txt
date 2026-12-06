@@ -1,0 +1,69 @@
+== smart scrobble accuracy (138605 held-out labels)
+   artist field exact   98.6%
+   artist credit as a set 98.6%
+   title exact          99.3%
+   both exact           98.2%
+   -- today, smart off: artist 50.4%  both 3.1%
+   per version type:
+     remix           56655  artist  98.1%  both  97.8%
+     instrumental    15866  artist  99.2%  both  98.4%
+     live            12581  artist  99.3%  both  99.0%
+     radio edit       8284  artist  98.9%  both  98.7%
+     edit             7612  artist  98.4%  both  97.7%
+     extended mix     6631  artist  99.1%  both  98.9%
+     original mix     6358  artist  99.4%  both  99.3%
+     demo             5356  artist  99.4%  both  99.3%
+     dub              3558  artist  98.7%  both  98.4%
+     club mix         3140  artist  98.7%  both  98.4%
+     acoustic         2409  artist  99.7%  both  98.9%
+     remastered       2207  artist  98.9%  both  98.1%
+     cover            1773  artist  98.4%  both  97.1%
+     reprise          1647  artist  98.8%  both  98.5%
+     slowed           1075  artist  97.7%  both  97.6%
+     acapella         1028  artist  98.3%  both  98.0%
+     rework            686  artist  98.4%  both  98.4%
+     vip               560  artist  98.2%  both  98.0%
+     sped up           459  artist  97.4%  both  97.2%
+     bootleg           206  artist  93.7%  both  91.7%
+     flip              126  artist  96.8%  both  96.8%
+     mashup             99  artist  90.9%  both  88.9%
+     nightcore          98  artist  95.9%  both  95.9%
+     refix              97  artist  97.9%  both  97.9%
+     blend              94  artist  94.7%  both  93.6%
+   what is still wrong:
+     artist: took the account   1200  0.9%
+     title: version spelled differently    512  0.4%
+     artist: lost a credit     337  0.2%
+     artist: picked the wrong side    190  0.1%
+     artist: refused the account    160  0.1%
+     artist: took the publisher     37  0.0%
+   worst cases:
+     «You Oughta Know - 2015 (Remastered)» [remastered] want 'Alanis Morissette' / 'You Oughta Know - 2015 (Remastered)' got 'You Oughta Know' / '2015 (Remastered)'
+     «Troy (John Creamer & Stephane K Remix)» [remix] want 'Sinéad O’Connor' / 'Troy (John Creamer & Stephane K Remix)' got 'John Creamer & Stephane K' / 'Troy (John Creamer & Stephane K Remix)'
+     «Shameless (Still Going Instrumental)» [instrumental] want 'Bryan Ferry' / 'Shameless (Still Going Instrumental)' got 'Still Going' / 'Shameless (Still Going Instrumental)'
+     «Livin' la Vida Loca (Pablo Flores English Club Mix)» [club mix] want 'Ricky Martin' / 'Livin' la Vida Loca (Pablo Flores English Club Mix)' got 'Pablo Flores English' / 'Livin' la Vida Loca (Pablo Flores English Club Mix)'
+     «Hydroponic (Live)» [live] want '311' / 'Hydroponic (Live)' got '311 Music' / 'Hydroponic (Live)'
+     «Elevate (Dr. Cool & Babe Remix)» [remix] want 'Papa Roach' / 'Elevate (Dr. Cool & Babe Remix)' got 'Dr. Cool & Babe' / 'Elevate (Dr. Cool & Babe Remix)'
+     «DMX - LORD GIVE ME A SIGN (2024 MIX) (RE-RECORD) (INSTRUMENTAL)» [instrumental] want 'DMX' / 'Lord Give Me A Sign (2024 Mix) (Re-Record) (Instrumental)' got 'DMX' / 'LORD GIVE ME A SIGN (RE-RECORD) (2024 Mix) (Instrumental)'
+     «Make a Move (Radio Edit)» [radio edit] want 'DMX' / 'Make a Move (Radio Edit)' got 'DMX Music' / 'Make a Move (Radio Edit)'
+     «Pure Uncut (Remix)» [remix] want 'DMX' / 'Pure Uncut (Remix)' got 'DMX Music' / 'Pure Uncut (Remix)'
+     «Ain't No Way (Swisha House Remix)» [remix] want 'DMX' / 'Ain't No Way (Swisha House Remix)' got 'Swisha House' / 'Ain't No Way (Swisha House Remix)'
+   a case for every kind:
+     artist: took the account   1200  «Troy (John Creamer & Stephane K Remix)» want 'Sinéad O’Connor' / 'Troy (John Creamer & Stephane K Remix)' got 'John Creamer & Stephane K' / 'Troy (John Creamer & Stephane K Remix)'
+     artist: took the account   1200  «Shameless (Still Going Instrumental)» want 'Bryan Ferry' / 'Shameless (Still Going Instrumental)' got 'Still Going' / 'Shameless (Still Going Instrumental)'
+     artist: took the account   1200  «Livin' la Vida Loca (Pablo Flores English Club Mix)» want 'Ricky Martin' / 'Livin' la Vida Loca (Pablo Flores English Club Mix)' got 'Pablo Flores English' / 'Livin' la Vida Loca (Pablo Flores English Club Mix)'
+     title: version spelled differently    512  «DMX - LORD GIVE ME A SIGN (2024 MIX) (RE-RECORD) (INSTRUMENTAL)» want 'DMX' / 'Lord Give Me A Sign (2024 Mix) (Re-Record) (Instrumental)' got 'DMX' / 'LORD GIVE ME A SIGN (RE-RECORD) (2024 Mix) (Instrumental)'
+     title: version spelled differently    512  «STEREOLAB - REFRACTIONS IN THE PLASTIC PULSE [FEEBATE MIX] - AUTECHRE (REMIX)» want 'Stereolab' / 'Refractions in the Plastic Pulse [Feebate mix] - Autechre (Remix)' got 'STEREOLAB' / 'REFRACTIONS IN THE PLASTIC PULSE - AUTECHRE (FEEBATE Mix) (Remix)'
+     title: version spelled differently    512  «Sepultura - Sarcastic Existence (Mixdown) (Instrumental)» want 'Sepultura' / 'Sarcastic Existence (Mixdown) (Instrumental)' got 'Sepultura' / 'Sarcastic Existence (Mix) (Instrumental)'
+     artist: lost a credit     337  «Blackout (Danny Corten dub Remix) - Milk Inc.» want 'Milk Inc.' / 'Blackout (Danny Corten dub Remix)' got 'Blackout' / 'Milk Inc. (Danny Corten Dub Remix)'
+     artist: lost a credit     337  «Wishing (12″ Remix) - A Flock of Seagulls» want 'A Flock of Seagulls' / 'Wishing (12″ Remix)' got 'Wishing' / 'A Flock of Seagulls (12″ Remix)'
+     artist: lost a credit     337  «The Velvet Underground - Head Held High (early version Remix)» want 'The Velvet Underground' / 'Head Held High (early version Remix)' got 'The Velvet' / 'Head Held High (early Version Remix)'
+     artist: picked the wrong side    190  «ARETHA FRANKLIN - ROLLING IN THE DEEP (THE ARETHA VERSION) (MARIO WINANS REMIX)» want 'Aretha Franklin' / 'Rolling in the Deep (the Aretha version) (Mario Winans Remix)' got 'MARIO WINANS' / 'ROLLING IN THE DEEP (THE ARETHA Version) (MARIO WINANS Remix)'
+     artist: picked the wrong side    190  «Hurricane #1 - Chain Reaction (Lunatic Calm Remix) [FREE DL]» want 'Hurricane #1' / 'Chain Reaction (Lunatic Calm Remix)' got 'Chain Reaction' / 'Hurricane #1 (Lunatic Calm Remix)'
+     artist: picked the wrong side    190  «Getting In Tune (Alternate Mix) (Life House Demo) - The Who» want 'The Who' / 'Getting In Tune (Alternate Mix) (Life House Demo)' got 'Life House' / 'Getting In Tune (Alternate Mix) (Life House Demo)'
+     artist: refused the account    160  «You Oughta Know - 2015 (Remastered)» want 'Alanis Morissette' / 'You Oughta Know - 2015 (Remastered)' got 'You Oughta Know' / '2015 (Remastered)'
+     artist: refused the account    160  «I’m Every Woman / Respect (Eric Kupper Club Mix)» want 'Aretha Franklin' / 'I’m Every Woman / Respect (Eric Kupper Club Mix)' got 'I’m Every Woman' / 'Respect (Eric Kupper Club Mix)'
+     artist: refused the account    160  «I’m Free / Pinball Wizard (Reprise)» want 'The Who' / 'I’m Free / Pinball Wizard (Reprise)' got 'I’m Free' / 'Pinball Wizard (Reprise)'
+     artist: took the publisher     37  «-plane - Flight to Desire (Ravy Club Mix)» want '-plane' / 'Flight to Desire (Ravy Club Mix)' got 'plane' / 'Flight to Desire (Ravy Club Mix)'
+     artist: took the publisher     37  «Let Your Love (Charles Spencer Remix) - Mike "Agent- & " Clark» want 'Mike "Agent- & " Clark' / 'Let Your Love (Charles Spencer Remix)' got 'Mike "Agent & " Clark' / 'Let Your Love (Charles Spencer Remix)'
+     artist: took the publisher     37  «Beautiful Girls (Remix)» want 'George & -Long' / 'Beautiful Girls (Remix)' got 'George & Long' / 'Beautiful Girls (Remix)'
