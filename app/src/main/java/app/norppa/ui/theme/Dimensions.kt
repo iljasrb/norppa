@@ -28,5 +28,5 @@ object Dimens {
     val nowPlayingCorner = 26.dp
     val nowPlayingCover = 48.dp
     val nowPlayingCoverCorner = 16.dp
-    val nowPlayingButton = 40.dp
+    val nowPlayingButton = 48.dp
 }

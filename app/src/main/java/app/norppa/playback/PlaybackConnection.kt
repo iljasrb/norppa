@@ -10,7 +10,6 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.Tracks
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -43,6 +42,7 @@ data class AudioStats(
     val channels: Int? = null,
     val bitrateKbps: Int? = null,
     val protocol: String? = null,
+    val encryption: String? = null,
 )
 
 data class PlaybackUiState(
@@ -58,6 +58,7 @@ data class PlaybackUiState(
     val repeatAll: Boolean = false,
     val message: String? = null,
     val audio: AudioStats? = null,
+    val playWhenReady: Boolean = false,
 ) {
     val current: Track? get() = queue.getOrNull(index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
 }
@@ -161,6 +162,10 @@ class PlaybackConnection @Inject constructor(
             _state.update { it.copy(isPlaying = isPlaying) }
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            _state.update { it.copy(playWhenReady = playWhenReady) }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             _state.update {
                 it.copy(
@@ -171,16 +176,21 @@ class PlaybackConnection @Inject constructor(
             if (playbackState == Player.STATE_ENDED) onQueueEnded()
         }
 
-        override fun onTracksChanged(tracks: Tracks) {
-            _state.update { it.copy(audio = readAudioStats(controller)) }
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (events.containsAny(
+                    Player.EVENT_TRACKS_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_POSITION_DISCONTINUITY,
+                )
+            ) {
+                sync(refreshAudio = events.contains(Player.EVENT_TRACKS_CHANGED))
+            }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            _state.update { it.copy(audio = null) }
             val player = controller ?: return
             val logical = windowStart + player.currentMediaItemIndex
             if (logical in queue.indices) index = logical
-            sync()
             val track = mediaItem?.mediaId?.toLongOrNull()
                 ?.let { id -> queue.firstOrNull { it.id == id } }
             // Scrobbling follows the queue, not the player's window: this is the one place a play
@@ -226,7 +236,7 @@ class PlaybackConnection @Inject constructor(
             bound.onSuccess { c ->
                 controller = c
                 c.addListener(listener)
-                sync()
+                sync(refreshAudio = true)
                 startTicker()
             }
             // A failed bind used to be invisible: the app just never played anything.
@@ -271,9 +281,10 @@ class PlaybackConnection @Inject constructor(
             .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
             ?: player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
             ?: return null
-        val format = (0 until group.length).firstNotNullOfOrNull { group.getTrackFormat(it) }
-            ?: return null
-        val uri = player.currentMediaItem?.localConfiguration?.uri?.toString()
+        val selected = (0 until group.length).firstOrNull(group::isTrackSelected) ?: 0
+        val format = group.getTrackFormat(selected)
+        val media = player.currentMediaItem?.localConfiguration
+        val uri = media?.uri?.toString()
         return AudioStats(
             codec = format.codecs ?: format.sampleMimeType,
             sampleRateHz = format.sampleRate.takeIf { it > 0 },
@@ -284,18 +295,31 @@ class PlaybackConnection @Inject constructor(
                 uri.contains(".m3u8", ignoreCase = true) -> "HLS"
                 else -> "Progressive"
             },
+            encryption = if (media?.drmConfiguration?.scheme == C.WIDEVINE_UUID) {
+                "Widevine"
+            } else {
+                format.drmInitData?.schemeType
+            },
         )
     }
 
-    private fun sync() {
+    private fun sync(refreshAudio: Boolean = false) {
         val c = controller ?: return
+        val track = queue.getOrNull(index)
         _state.update {
+            val audio = when {
+                refreshAudio && c.currentMediaItem?.mediaId == track?.id?.toString() -> readAudioStats(c)
+                it.current?.id == track?.id && it.index == index -> it.audio
+                else -> null
+            }
             it.copy(
                 index = index,
                 queue = queue,
+                audio = audio,
                 positionMs = c.currentPosition.coerceAtLeast(0L),
                 durationMs = c.duration.takeIf { d -> d > 0 } ?: 0L,
                 isPlaying = c.isPlaying,
+                playWhenReady = c.playWhenReady,
                 shuffle = shuffle,
                 repeatAll = repeatAll,
             )
@@ -319,8 +343,10 @@ class PlaybackConnection @Inject constructor(
         mainScope.launch {
             try {
                 var next = resolveAt(index + 1)
+                if (generation != playingUnder) return@launch
                 if (next == null && autoExtend && !recommenderExhausted) {
                     appendRecommendations()
+                    if (generation != playingUnder) return@launch
                     next = resolveAt(index + 1)
                 }
                 if (generation != playingUnder) return@launch
@@ -342,6 +368,7 @@ class PlaybackConnection @Inject constructor(
      * queue the listener sees therefore only holds tracks that will play.
      */
     private suspend fun resolveAt(from: Int): Resolved? {
+        val resolvingUnder = generation
         var at = from
         var scanned = 0
         while (at < queue.size && scanned < MAX_LOOKAHEAD) {
@@ -351,6 +378,7 @@ class PlaybackConnection @Inject constructor(
                 // Go+ locks are a policy flag on the track, not a lookup: those cost nothing.
                 scanned++
                 val stream = music.resolveStream(track)
+                if (generation != resolvingUnder) return null
                 if (stream != null) return Resolved(at, track, stream)
                 // A rate limit is temporary: keep the entry and try again rather than skipping music.
                 if (music.rateLimitedForMs() > 0) return null
@@ -375,8 +403,10 @@ class PlaybackConnection @Inject constructor(
     /** Ask the recommender what follows the playing track and append it. */
     private suspend fun appendRecommendations(): Boolean {
         val seed = queue.getOrNull(index) ?: return false
+        val extendingUnder = generation
         val known = queue.mapTo(mutableSetOf()) { it.id }
         val next = similarCandidates(seed.id, want = 6, exclude = known)
+        if (generation != extendingUnder) return false
         if (next.isEmpty()) {
             recommenderExhausted = true
             return false
@@ -560,14 +590,17 @@ class PlaybackConnection @Inject constructor(
         if (target !in queue.indices) return
         val inWindow = target - windowStart
         if (inWindow in 0 until c.mediaItemCount) {
+            generation++
             index = target
             c.seekToDefaultPosition(inWindow)
             c.play()
             sync()
             return
         }
+        val resolvingUnder = generation
         mainScope.launch {
             val start = resolveAt(target)
+            if (generation != resolvingUnder) return@launch
             if (start == null) {
                 _state.update {
                     it.copy(
@@ -598,9 +631,13 @@ class PlaybackConnection @Inject constructor(
 
     /** One re-resolve for the item that failed; skipping on when even that does not work. */
     private fun refreshItem(track: Track, item: Int) {
+        val refreshingUnder = generation
         mainScope.launch {
             val stream = music.refreshStream(track)
             val c = controller ?: return@launch
+            if (generation != refreshingUnder || item !in 0 until c.mediaItemCount ||
+                c.getMediaItemAt(item).mediaId != track.id.toString()
+            ) return@launch
             if (stream == null) {
                 _state.update { it.copy(message = "“${track.title}” did not play — skipped") }
                 if (index + 1 < queue.size) playLogical(index + 1)
@@ -640,18 +677,11 @@ class PlaybackConnection @Inject constructor(
 
     fun togglePlayPause() {
         val c = controller ?: return
-        if (c.isPlaying) c.pause() else c.play()
+        if (c.playWhenReady) c.pause() else c.play()
     }
 
     fun next() {
-        val c = controller ?: return
-        if (queue.isEmpty()) return
-        if (windowStart + c.currentMediaItemIndex + 1 < c.mediaItemCount) {
-            // Already resolved: let the player advance so the transition stays gapless.
-            c.seekToNextMediaItem()
-            c.play()
-            return
-        }
+        if (controller == null || queue.isEmpty()) return
         if (index + 1 < queue.size) {
             playLogical(index + 1)
         } else if (autoExtend) {
@@ -670,7 +700,12 @@ class PlaybackConnection @Inject constructor(
         if (index > 0) playLogical(index - 1) else c.seekTo(0)
     }
 
-    fun seekTo(positionMs: Long) = controller?.seekTo(positionMs)
+    fun seekTo(positionMs: Long) {
+        val player = controller ?: return
+        if (!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return
+        player.seekTo(positionMs)
+        _state.update { it.copy(positionMs = player.currentPosition.coerceAtLeast(0L)) }
+    }
 
     /**
      * Shuffle reorders the rest of the queue, not the player's playlist: the playlist only holds
@@ -681,6 +716,7 @@ class PlaybackConnection @Inject constructor(
     fun toggleShuffle() {
         val c = controller ?: return
         shuffle = !shuffle
+        generation++
         // Anything already linked after the playing item belongs to the old order.
         val linked = c.mediaItemCount - c.currentMediaItemIndex - 1
         if (linked > 0) c.removeMediaItems(c.currentMediaItemIndex + 1, c.mediaItemCount)

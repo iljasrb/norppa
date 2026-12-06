@@ -10,6 +10,7 @@ import app.norppa.data.repo.MusicRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,41 +67,33 @@ class SearchViewModel @Inject constructor(
     val recent: StateFlow<List<String>> = history.queries
     private var job: Job? = null
 
-    /** Which of the four tabs have been searched for [loadedQuery]; the others load on demand. */
-    private var loadedQuery = ""
+    /** Completed searches for the current query, by category. */
     private val loadedTabs = mutableSetOf<SearchCategory>()
 
     fun onQueryChange(query: String) {
-        _state.update { it.copy(query = query) }
-        job?.cancel()
-        if (query.isBlank()) {
-            _state.update {
-                it.copy(
-                    tracks = emptyList(),
-                    people = emptyList(),
-                    albums = emptyList(),
-                    playlists = emptyList(),
-                    loading = false,
-                )
-            }
+        val clean = query.trim()
+        val previous = _state.value
+        if (clean == previous.query.trim()) {
+            _state.update { it.copy(query = query) }
             return
         }
-        job = viewModelScope.launch {
-            delay(320)
-            run(query)
-        }
+        loadedTabs.clear()
+        _state.value = SearchUiState(
+            query = query,
+            category = previous.category,
+            loading = clean.isNotEmpty(),
+        )
+        search(clean, previous.category, debounce = true)
     }
 
     /** Enter on the keyboard, or a row in the history: search now and remember it. */
     fun submit(query: String = _state.value.query) {
         val clean = query.trim()
         if (clean.isBlank()) return
+        if (clean != _state.value.query.trim()) onQueryChange(clean)
         _state.update { it.copy(query = clean) }
         history.record(clean)
-        job?.cancel()
-        // The debounced search for this very query may already have answered: do not ask twice.
-        if (clean == loadedQuery && _state.value.category in loadedTabs) return
-        job = viewModelScope.launch { run(clean) }
+        search(clean, _state.value.category)
     }
 
     fun removeRecent(query: String) = history.remove(query)
@@ -108,35 +101,29 @@ class SearchViewModel @Inject constructor(
     fun clearRecent() = history.clear()
 
     fun onTabChange(category: SearchCategory) {
-        _state.update { it.copy(category = category) }
         val query = _state.value.query.trim()
-        if (query.isBlank()) return
-        // Only a tab whose results are missing costs a request.
-        if (loadedQuery == query && category in loadedTabs) return
-        job?.cancel()
-        job = viewModelScope.launch { run(query) }
+        _state.update { it.copy(category = category) }
+        search(query, category)
     }
 
-    /**
-     * Search the visible tab only. Tracks, people, albums and playlists each cost a request, and
-     * three of the four were thrown away on every typing pause because one tab is on screen.
-     */
-    private suspend fun run(query: String) {
-        val category = _state.value.category
-        if (query != loadedQuery) {
-            loadedQuery = query
-            loadedTabs.clear()
+    private fun search(query: String, category: SearchCategory, debounce: Boolean = false) {
+        job?.cancel()
+        if (query.isBlank() || category in loadedTabs) {
+            _state.update { it.copy(loading = false) }
+            return
         }
-        loadedTabs += category
         _state.update { it.copy(loading = true) }
-        val results = when (category) {
-            SearchCategory.TRACKS -> SearchResults.Tracks(music.searchTracks(query))
-            SearchCategory.PEOPLE -> SearchResults.People(music.searchUsers(query))
-            SearchCategory.ALBUMS -> SearchResults.Albums(music.searchAlbums(query))
-            SearchCategory.PLAYLISTS -> SearchResults.Playlists(music.searchPlaylists(query))
+        job = viewModelScope.launch {
+            if (debounce) delay(320)
+            val results = when (category) {
+                SearchCategory.TRACKS -> SearchResults.Tracks(music.searchTracks(query))
+                SearchCategory.PEOPLE -> SearchResults.People(music.searchUsers(query))
+                SearchCategory.ALBUMS -> SearchResults.Albums(music.searchAlbums(query))
+                SearchCategory.PLAYLISTS -> SearchResults.Playlists(music.searchPlaylists(query))
+            }
+            ensureActive()
+            loadedTabs += category
+            _state.update { it.withResults(results).copy(loading = false) }
         }
-        // A slower, older query must not overwrite the results of the current one.
-        if (_state.value.query != query.trim()) return
-        _state.update { it.withResults(results).copy(loading = false) }
     }
 }

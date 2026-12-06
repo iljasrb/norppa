@@ -19,6 +19,7 @@ val NorppaShapes = Shapes(
 
 val NorppaTypography = Typography().run {
     copy(
+        headlineSmall = headlineSmall.copy(fontWeight = FontWeight.SemiBold),
         titleLarge = titleLarge.copy(fontWeight = FontWeight.SemiBold),
         titleMedium = titleMedium.copy(fontWeight = FontWeight.SemiBold),
         labelSmall = TextStyle(

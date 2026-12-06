@@ -2,6 +2,7 @@ package app.norppa.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -25,6 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -34,6 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -68,7 +72,7 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Image(
                             painter = painterResource(R.drawable.ic_norppa_logo),
-                            contentDescription = "norppa",
+                            contentDescription = null,
                             modifier = Modifier
                                 .height(30.dp)
                                 .wrapContentWidth(Alignment.Start),
@@ -86,20 +90,26 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
                     IconButton(onClick = { actions.openSettings() }) {
                         Icon(Icons.Filled.Settings, contentDescription = "Settings", modifier = Modifier.size(22.dp))
                     }
-                    IconButton(onClick = viewModel::refresh) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh", modifier = Modifier.size(22.dp))
-                    }
+
                 },
                 scrollBehavior = scrollBehavior,
             )
         },
     ) { innerPadding ->
         PullToRefreshBox(
-            isRefreshing = state.loading,
+            isRefreshing = state.loading && state.shelves.isNotEmpty(),
             onRefresh = viewModel::refresh,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .semantics {
+                    if (state.shelves.isNotEmpty() && !state.loading) {
+                        customActions = listOf(CustomAccessibilityAction("Refresh Home") {
+                            viewModel.refresh()
+                            true
+                        })
+                    }
+                },
         ) {
             LazyColumn(
                 // Without this the top bar's scrollBehavior never sees the scroll and stays put.
@@ -152,7 +162,12 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
                     }
                 }
                 if (!state.loading && state.shelves.isEmpty()) {
-                    item { EmptyState(state.message ?: "Nothing here yet") }
+                    item {
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            EmptyState(state.message ?: "Nothing here yet")
+                            TextButton(onClick = viewModel::refresh) { Text("Retry") }
+                        }
+                    }
                 }
             }
         }

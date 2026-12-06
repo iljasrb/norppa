@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,7 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -82,7 +83,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
             trailingIcon = {
                 if (state.query.isNotEmpty()) {
                     IconButton(onClick = { viewModel.onQueryChange("") }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Clear")
+                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
                     }
                 }
             },
@@ -115,7 +116,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
             return@Column
         }
 
-        TabRow(
+        PrimaryTabRow(
             selectedTabIndex = state.category.ordinal,
             containerColor = Color.Transparent,
             modifier = Modifier.padding(top = 8.dp),
@@ -139,12 +140,12 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                 if (state.tracks.isEmpty()) {
                     item { EmptyState("No tracks found") }
                 }
-                items(state.tracks, key = { it.id }) { track ->
+                itemsIndexed(state.tracks, key = { index, track -> "$index:${track.id}" }) { index, track ->
                     TrackRow(
                         track = track,
                         isCurrent = playbackState.current?.id == track.id,
                         isPlaying = playbackState.isPlaying,
-                        onClick = { actions.play(state.tracks, state.tracks.indexOf(track), true) },
+                        onClick = { actions.play(state.tracks, index, true) },
                     )
                 }
             }
@@ -230,7 +231,7 @@ private fun RecentSearches(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = { onRemove(query) }, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = { onRemove(query) }, modifier = Modifier.size(48.dp)) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = "Remove search",

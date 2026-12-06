@@ -547,6 +547,9 @@ fun BottomSheet(
                             onEnter = { if (!state.isExpanded) cancelFocusChange() }
                             onExit = { if (state.isExpanded) cancelFocusChange() }
                         }.focusGroup()
+                        .semantics {
+                            if (!state.isExpanded) hideFromAccessibility()
+                        }
                         .graphicsLayer {
                             compositingStrategy =
                                 if (state.progress > 0f && state.progress < 1f) CompositingStrategy.Offscreen else CompositingStrategy.Auto

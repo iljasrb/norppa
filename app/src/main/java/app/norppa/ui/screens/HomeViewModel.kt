@@ -10,6 +10,8 @@ import app.norppa.data.SettingsStore
 import app.norppa.data.repo.MusicRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,12 +40,7 @@ class HomeViewModel @Inject constructor(
     private var serverShelves: List<Shelf> = emptyList()
     private var localRecents: List<Track> = emptyList()
 
-    /**
-     * Room emits its (still empty) recents as soon as the screen subscribes, which used to end the
-     * loading state and print "nothing loaded" before the first request had even answered. The
-     * screen stays in its loading state until a fetch has actually finished.
-     */
-    private var fetchedOnce = false
+    private var refreshJob: Job? = null
 
     init {
         refresh()
@@ -60,11 +57,11 @@ class HomeViewModel @Inject constructor(
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            // Always flag loading so the pull-to-refresh indicator spins; the full-screen
-            // spinner stays gated on the shelf list being empty, so content never flashes away.
-            _state.update { it.copy(loading = true) }
+        if (refreshJob?.isActive == true) return
+        _state.update { it.copy(loading = true, message = null) }
+        refreshJob = viewModelScope.launch {
             val selections = runCatching { music.homeSelections() }.getOrDefault(emptyList())
+            ensureActive()
             serverShelves = selections
                 .filter { selection -> keep(selection.urn) }
                 .mapNotNull { selection ->
@@ -88,8 +85,7 @@ class HomeViewModel @Inject constructor(
                         )
                     }
                 }
-            fetchedOnce = true
-            rebuild()
+            rebuild(loading = false)
         }
     }
 
@@ -104,7 +100,7 @@ class HomeViewModel @Inject constructor(
     }
 
     /** Rebuild the shelf list from the server feed plus whichever recents source is selected. */
-    private fun rebuild() {
+    private fun rebuild(loading: Boolean = _state.value.loading) {
         val useDevice = settings.deviceRecents.value
         val shelves = serverShelves
             .filterNot { useDevice && it.key.startsWith(URN_RECENTS) }
@@ -118,10 +114,10 @@ class HomeViewModel @Inject constructor(
         }
         _state.update {
             it.copy(
-                loading = !fetchedOnce,
+                loading = loading,
                 shelves = shelves,
-                message = if (fetchedOnce && shelves.isEmpty()) {
-                    "Nothing loaded — check the connection and try again"
+                message = if (!loading && shelves.isEmpty()) {
+                    "Couldn’t load Home. Check your connection and try again."
                 } else {
                     null
                 },

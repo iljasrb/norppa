@@ -17,6 +17,7 @@ import app.norppa.data.scrobble.ScrobblePreview
 import app.norppa.data.scrobble.Scrobbler
 import app.norppa.playback.PlaybackConnection
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
@@ -108,37 +109,19 @@ class PlayerViewModel @Inject constructor(
     /** Tracks whose stream is still being resolved (spinner between tap and first byte). */
     val pendingDownloads: StateFlow<Set<Long>> = downloads.pending
 
-    /**
-     * What the next scrobble of the current track would say, or null when no service would receive
-     * one. Recomputed when the track changes, when a service is connected or switched off, and when
-     * the smart-scrobbling switch moves — never by talking to the network.
-     */
-    val scrobblePreview: StateFlow<ScrobblePreview?> = combine(
+    /** A preview belongs to the track that was current when the work started. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val scrobblePreview: StateFlow<Pair<Long, ScrobblePreview>?> = combine(
         playback.state.map { it.current }.distinctUntilChanged(),
         accounts.accounts.map { list -> list.any { it.enabled && it.connected } },
         settings.smartScrobble,
         settings.scrobblingEnabled,
-        // Every catalogue answer, and every correction, redraws the sheet: a verdict that arrives
-        // while it is open replaces the reading it was showing.
         scrobbler.answered,
-        // Smart scrobbling on is reason enough to show what it reads: the reasoning is worth seeing
-        // before any account is connected, and the sheet says plainly that nothing is being sent.
-    ) { track, listening, smart, on, _ -> track.takeIf { on && (listening || smart) } }
-        .mapLatest { track -> track?.let { scrobbler.preview(it) } }
+    ) { track, listening, smart, enabled, _ -> track.takeIf { enabled && (listening || smart) } }
+        .mapLatest { track ->
+            track?.let { scrobbler.preview(it)?.let { preview -> track.id to preview } }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-    /**
-     * Whether the sheet should already have a Scrobbling section, before the reading itself has been
-     * worked out. The trace is a database read plus a parse, so it lands a beat after the sheet opens;
-     * reserving the section keeps the details below it from jumping when it arrives.
-     */
-    val scrobbleSection: StateFlow<Boolean> = combine(
-        playback.state.map { it.current },
-        accounts.accounts.map { list -> list.any { it.enabled && it.connected } },
-        settings.smartScrobble,
-        settings.scrobblingEnabled,
-    ) { track, listening, smart, on -> on && track != null && (listening || smart) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** The listener says the artist or title is wrong; typed in the sheet, remembered for good. */
     fun correctScrobble(track: Track, artist: String, title: String) {

@@ -23,12 +23,15 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,44 +56,64 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    // Your own account is a profile like any other: the header opens it, which is the
-                    // only way to reach your own uploads and reposts. A guest gets the sign-in screen.
-                    .clickable {
-                        val me = state.userId
-                        if (state.signedIn && me != null) actions.openArtist(me) else actions.openLogin()
-                    }
-                    .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Text(
+                "Library",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 4.dp)
+                    .semantics { heading() },
+            )
+        }
+
+        item {
+            val userId = state.userId
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
-                Artwork(state.avatarUrl, 56.dp, radius = 50.dp, icon = Icons.Filled.Person)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        state.username ?: "Not signed in",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        if (state.signedIn) "Your profile · tap to open" else "Browsing as a guest · tap to sign in",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (state.signedIn) MaterialTheme.colorScheme.onSurfaceVariant
-                        else MaterialTheme.colorScheme.primary,
-                    )
-                }
-                if (state.signedIn) {
-                    IconButton(onClick = { viewModel.logout { actions.openLogin() } }) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Sign out")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .clickable {
+                                if (state.signedIn && userId != null) {
+                                    actions.openArtist(userId)
+                                } else {
+                                    actions.openLogin()
+                                }
+                            }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Artwork(state.avatarUrl, 48.dp, radius = 24.dp, icon = Icons.Filled.Person)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (state.signedIn) state.username ?: "Your profile" else "Sign in",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!state.signedIn || state.username != null) {
+                                Text(
+                                    if (state.signedIn) "View profile" else "Connect your SoundCloud account",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (!state.signedIn) {
+                            Icon(Icons.Filled.ChevronRight, contentDescription = null)
+                        }
                     }
-                } else {
-                    Icon(
-                        Icons.Filled.ChevronRight,
-                        contentDescription = "Sign in",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (state.signedIn) {
+                        IconButton(
+                            onClick = { viewModel.logout(actions.openLogin) },
+                            modifier = Modifier.padding(end = 4.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Sign out")
+                        }
+                    }
                 }
             }
         }
@@ -105,7 +128,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                 },
                 covers = state.likedCovers,
                 icon = Icons.Filled.Favorite,
-                onClick = { if (state.signedIn) actions.openLiked() else actions.openLogin() },
+                onClick = actions.openLiked,
             )
         }
 
@@ -132,7 +155,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                 },
                 covers = state.playlistCovers,
                 icon = Icons.AutoMirrored.Filled.QueueMusic,
-                onClick = { if (state.signedIn) actions.openPlaylists() else actions.openLogin() },
+                onClick = actions.openPlaylists,
             )
         }
 

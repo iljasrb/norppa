@@ -195,6 +195,7 @@ class CommentsViewModel @Inject constructor(
     /** The track the current list belongs to, and when it was pulled, so reopening is cheap. */
     private var loadedFor = 0L
     private var loadedAt = 0L
+    private var loadGeneration = 0
 
     /** Where the next page starts, kept outside the UI state because only loads use it. */
     private var cursor: String? = null
@@ -204,11 +205,13 @@ class CommentsViewModel @Inject constructor(
      * other people comment too, and a cached list would silently hide them for the whole session.
      */
     fun load(trackId: Long, total: Long) {
-        val fresh = trackId == loadedFor && System.currentTimeMillis() - loadedAt < REFRESH_AFTER_MS
+        val fresh = trackId == loadedFor && !_state.value.failed &&
+            System.currentTimeMillis() - loadedAt < REFRESH_AFTER_MS
         if (fresh) {
             _state.update { it.copy(trackId = trackId, total = maxOf(it.total, total)) }
             return
         }
+        val generation = ++loadGeneration
         loadedFor = trackId
         loadedAt = System.currentTimeMillis()
         cursor = null
@@ -220,15 +223,15 @@ class CommentsViewModel @Inject constructor(
         )
         viewModelScope.launch {
             val page = comments.page(trackId)
+            if (generation != loadGeneration) return@launch
             cursor = page.cursor
             _state.update { current ->
-                // Keep a comment the user posted while this page was in flight; the server list
-                // below predates it and would otherwise make their own post vanish.
-                val posted = current.comments.filter { it.id < 0L }
+                // Keep comments submitted while the first page was in flight, including accepted posts.
+                val posted = current.comments
                 current.copy(
                     loading = false,
                     failed = page.failed,
-                    comments = posted + page.comments,
+                    comments = (posted + page.comments).distinctBy { it.id },
                     total = maxOf(current.total, (posted.size + page.comments.size).toLong()),
                     hasMore = page.hasMore,
                     myUserId = comments.myUserId,
@@ -240,17 +243,18 @@ class CommentsViewModel @Inject constructor(
     fun loadMore() {
         val current = _state.value
         val after = cursor
+        val generation = loadGeneration
         if (current.loadingMore || after == null || current.trackId == 0L) return
         _state.update { it.copy(loadingMore = true) }
         viewModelScope.launch {
             val page = comments.page(current.trackId, after = after)
+            if (generation != loadGeneration) return@launch
             if (page.cursor != null) cursor = page.cursor
             _state.update {
                 it.copy(
                     loadingMore = false,
-                    // A page that comes back empty twice would keep asking; stop instead.
-                    hasMore = page.hasMore && page.comments.isNotEmpty(),
-                    comments = it.comments + page.comments,
+                    hasMore = page.hasMore && page.cursor != after && page.comments.isNotEmpty(),
+                    comments = (it.comments + page.comments).distinctBy { comment -> comment.id },
                 )
             }
         }
@@ -284,6 +288,7 @@ class CommentsViewModel @Inject constructor(
         val current = _state.value
         val body = current.draft.trim()
         if (body.isEmpty() || current.posting || current.trackId == 0L) return
+        val generation = loadGeneration
         val tempId = nextTempId--
         val optimistic = Comment(
             id = tempId,
@@ -304,6 +309,7 @@ class CommentsViewModel @Inject constructor(
         }
         viewModelScope.launch {
             val created = comments.post(current.trackId, body, atMs)
+            if (generation != loadGeneration) return@launch
             loadedAt = System.currentTimeMillis()
             _state.update { state ->
                 if (created == null) {
@@ -311,10 +317,8 @@ class CommentsViewModel @Inject constructor(
                         posting = false,
                         comments = state.comments.filterNot { it.id == tempId },
                         total = (state.total - 1).coerceAtLeast(0),
-                        // The draft comes back exactly as it was sent, mention and all, so the
-                        // composer still knows it was a reply.
-                        draft = current.draft,
-                        replyTo = current.replyTo,
+                        draft = state.draft.ifEmpty { current.draft },
+                        replyTo = if (state.draft.isEmpty()) current.replyTo else state.replyTo,
                         message = "SoundCloud refused that comment — try again in a moment",
                     )
                 } else {
@@ -327,7 +331,7 @@ class CommentsViewModel @Inject constructor(
                     }
                     state.copy(
                         posting = false,
-                        comments = state.comments.map { if (it.id == tempId) posted else it },
+                        comments = state.comments.map { if (it.id == tempId) posted else it }.distinctBy { it.id },
                     )
                 }
             }
@@ -341,10 +345,13 @@ class CommentsViewModel @Inject constructor(
      */
     fun toggleLike(comment: Comment) {
         if (comment.id <= 0L) return
+        val trackId = _state.value.trackId
+        val generation = loadGeneration
         val liked = !comment.liked
         flipLike(comment.id, liked)
         viewModelScope.launch {
-            if (!comments.setLiked(_state.value.trackId, comment, liked)) {
+            val saved = comments.setLiked(trackId, comment, liked)
+            if (!saved && generation == loadGeneration) {
                 flipLike(comment.id, !liked)
                 _state.update { it.copy(message = "Could not save that like") }
             }
@@ -365,6 +372,7 @@ class CommentsViewModel @Inject constructor(
 
     fun delete(comment: Comment) {
         if (comment.id <= 0L) return
+        val generation = loadGeneration
         val index = _state.value.comments.indexOfFirst { it.id == comment.id }
         if (index < 0) return
         _state.update {
@@ -374,7 +382,9 @@ class CommentsViewModel @Inject constructor(
             )
         }
         viewModelScope.launch {
-            if (comments.delete(comment.id)) {
+            val deleted = comments.delete(comment.id)
+            if (generation != loadGeneration) return@launch
+            if (deleted) {
                 loadedAt = System.currentTimeMillis()
             } else {
                 // Restored at its old position instead of from a snapshot: anything posted or

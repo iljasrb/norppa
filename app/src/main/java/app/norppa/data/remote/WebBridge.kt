@@ -107,6 +107,7 @@ class WebBridge @Inject constructor(
             addView(wv, 1, 1)
             alpha = 0.01f
             isFocusable = false
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         (activity.window.decorView as? ViewGroup)?.addView(container, 1, 1)
         container.visibility = android.view.View.VISIBLE

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,6 +55,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -64,6 +66,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -103,7 +110,6 @@ import app.norppa.ui.screens.SearchScreen
 import app.norppa.ui.screens.SettingsScreen
 import app.norppa.ui.theme.Dimens
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
 
 val LocalPlayback = staticCompositionLocalOf<PlaybackConnection> { error("no PlaybackConnection") }
 val LocalSession = staticCompositionLocalOf<SessionStore> { error("no SessionStore") }
@@ -179,21 +185,36 @@ fun AppRoot(
     // surface is a function of it. The state itself is created further down, where the height of the
     // window is known; this holder lets the actions above open the player before that.
     var sheetState by remember { mutableStateOf<BottomSheetState?>(null) }
+    var playerLinkId by remember { mutableStateOf<Long?>(null) }
+    var afterSignIn by rememberSaveable { mutableStateOf<String?>(null) }
+    val session = LocalSession.current
 
-    val actions = remember(nav) {
+    val actions = remember(nav, playback, session) {
+        fun openCollection(target: String) {
+            if (session.loggedIn.value) {
+                nav.navigate(target) { launchSingleTop = true }
+            } else {
+                afterSignIn = target
+                nav.navigate("login") { launchSingleTop = true }
+            }
+        }
+
         AppActions(
             play = { tracks, index, station -> playback.play(tracks, index, station) },
             openPlayer = { sheetState?.expandSoft() },
             openPlaylist = { key -> nav.navigate("playlist/$key") },
             openArtist = { id -> nav.navigate("profile/$id") },
             openProfileSection = { id, section -> nav.navigate("profile/$id/${section.route}") },
-            openLiked = { nav.navigate("liked") },
+            openLiked = { openCollection("liked") },
             openHistory = { nav.navigate("history") },
-            openPlaylists = { nav.navigate("playlists") },
+            openPlaylists = { openCollection("playlists") },
             openDownloads = { nav.navigate("downloads") },
             openSettings = { nav.navigate("settings") },
             openStation = { key -> playback.startStation(key) },
-            openLogin = { nav.navigate("login") },
+            openLogin = {
+                afterSignIn = null
+                nav.navigate("login") { launchSingleTop = true }
+            },
         )
     }
 
@@ -223,13 +244,22 @@ fun AppRoot(
             is LinkTarget.Track -> {
                 // The player is the app's track screen; it is an overlay, so the link opens it over
                 // whatever is underneath, and back closes it the way it always does.
+                playerLinkId = target.track.id
                 playback.play(listOf(target.track), 0)
-                sheetState?.expandSoft()
             }
             is LinkTarget.Artist -> nav.openAsRoot("profile/${target.id}")
             is LinkTarget.Playlist -> nav.openAsRoot("playlist/${target.key}")
         }
         deepLinks.consumeTarget()
+    }
+
+    LaunchedEffect(sheetState, playbackState.current?.id, playerLinkId) {
+        val linkId = playerLinkId ?: return@LaunchedEffect
+        val player = sheetState
+        if (player != null && playbackState.current?.id == linkId) {
+            player.expandSoft()
+            playerLinkId = null
+        }
     }
 
     LaunchedEffect(deepLink.message) {
@@ -266,10 +296,12 @@ fun AppRoot(
                 null
             }
             SideEffect { sheetState = state }
+            val playerExpanded = state?.isExpanded == true
+            val behindPlayer = if (playerExpanded) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
             NavHost(
                 navController = nav,
                 startDestination = start,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(behindPlayer),
                 // Predictive back feeds the live gesture progress into these same transitions, so a
                 // page follows your finger and then settles. Small offsets on purpose: a full-width
                 // push reads as sluggish next to the system's own app-open animation.
@@ -289,11 +321,15 @@ fun AppRoot(
                 composable("login") {
                     LoginScreen(
                         onSignedIn = {
-                            // Whatever route got us here (first launch or the guest panel in
-                            // Library), land on Home with nothing stale underneath.
+                            val destination = afterSignIn
+                            afterSignIn = null
                             nav.navigate("home") {
                                 popUpTo(nav.graph.id) { inclusive = false }
                                 launchSingleTop = true
+                            }
+                            if (destination != null) {
+                                nav.navigate("library") { launchSingleTop = true }
+                                if (!session.guest) nav.navigate(destination) { launchSingleTop = true }
                             }
                         },
                         onShown = onLoginScreenShown,
@@ -321,28 +357,25 @@ fun AppRoot(
                 }
             }
 
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = bottomInset + 8.dp, start = 16.dp, end = 16.dp),
-            )
-
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .then(behindPlayer)
                     .onGloballyPositioned { tabsHeight = with(density) { it.size.height.toDp() } },
             ) {
                 if (showTabs) {
                     BottomTabs(current = route) { target ->
                         if (tabs.none { it.route == route }) {
-                            // A detail page (album, playlist, artist, settings) is not a tab: drop
-                            // back to Home first, then land on the requested tab. Save/restore state
-                            // here would restore the very page we are trying to leave.
-                            nav.popBackStack("home", inclusive = false)
-                            if (target != "home") {
-                                nav.navigate(target) { launchSingleTop = true }
+                            // Return to the requested tab's existing entry when it opened this detail.
+                            if (!nav.popBackStack(target, inclusive = false)) {
+                                if (!nav.popBackStack("home", inclusive = false)) nav.openAsRoot("home")
+                                if (target != "home") {
+                                    nav.navigate(target) {
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
                             }
                         } else {
                             nav.navigate(target) {
@@ -403,6 +436,16 @@ fun AppRoot(
                     },
                 )
             }
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .then(
+                        if (playerExpanded) Modifier.navigationBarsPadding()
+                        else Modifier.padding(bottom = bottomInset),
+                    )
+                    .padding(bottom = 8.dp, start = 16.dp, end = 16.dp),
+            )
         }
         }
     }
@@ -426,7 +469,7 @@ private fun BottomTabs(current: String?, onSelect: (String) -> Unit) {
             NavigationBarItem(
                 selected = current == tab.route,
                 onClick = { if (current != tab.route) onSelect(tab.route) },
-                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                icon = { Icon(tab.icon, contentDescription = null) },
                 label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
             )
         }
@@ -506,7 +549,7 @@ private fun NowPlayingBarContent(
             Spacer(Modifier.width(8.dp))
             BarButton(onClick = onToggle) {
                 AnimatedContent(
-                    targetState = state.isPlaying,
+                    targetState = state.playWhenReady,
                     transitionSpec = { barGlyphMorph() },
                     label = "nowPlayingPlay",
                 ) { playing ->
@@ -531,12 +574,15 @@ private fun NowPlayingBarContent(
             played,
             Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .semantics {
+                    if (state.durationMs > 0) progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                },
         )
     }
 }
 
-/** A round, quiet button for the bar: 40dp, no fill of its own beyond one step up from the card. */
+/** A tonal, circular media control with a full-size touch target. */
 @Composable
 private fun BarButton(onClick: () -> Unit, content: @Composable () -> Unit) {
     val press = remember { MutableInteractionSource() }
@@ -545,26 +591,27 @@ private fun BarButton(onClick: () -> Unit, content: @Composable () -> Unit) {
         press.interactions.collectLatest { interaction ->
             when (interaction) {
                 is PressInteraction.Press ->
-                    scale.animateTo(0.82f, spring(dampingRatio = 0.45f, stiffness = 900f))
+                    scale.animateTo(0.90f, spring(dampingRatio = 0.85f, stiffness = 700f))
                 is PressInteraction.Release, is PressInteraction.Cancel ->
-                    scale.animateTo(1f, spring(dampingRatio = 0.3f, stiffness = 800f))
+                    scale.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 550f))
             }
         }
     }
     Surface(
         onClick = onClick,
         interactionSource = press,
-        modifier = Modifier
-            .size(Dimens.nowPlayingButton)
-            .graphicsLayer {
-                scaleX = scale.value
-                scaleY = scale.value
-            },
+        modifier = Modifier.size(Dimens.nowPlayingButton),
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            },
+            contentAlignment = Alignment.Center,
+        ) { content() }
     }
 }
 
