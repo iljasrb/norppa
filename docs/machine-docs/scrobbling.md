@@ -33,7 +33,8 @@ the per-account model that the parser reads. `Naming.kt` is the last pass over t
 
 Separators:
 
-- only a spaced `" - "` is an artist/title dash. `"Maker- Song"` and `"Maker(DJ)"` stay whole;
+- a spaced `" - "` separates artist and title. A dash with one missing space can separate them
+  when the text to its left matches a known act, the uploader, or the release credit;
 - `–`, `—` and `|` separate with or without spaces;
 - `·` and `•` separate only when they are spaced. Without spaces they are part of the word
   (`A·B·C`, `A·B`);
@@ -152,88 +153,28 @@ to guess. That also saves one catalogue request.
 
 ## The catalogue dialogue
 
-`MusicBrainzDialogue` asks at most ten questions inside twelve seconds. It stops as soon as the answer is
-settled. The two numbers agree on purpose. The service allows one request per second, so a shorter
-deadline does not make the dialogue faster. It only ends the dialogue before the question that would
-answer it.
+`MusicBrainzDialogue` checks the upload within ten requests and twelve seconds. It starts with any
+ISRC and compares the returned recordings with the version in the upload. A version search checks
+both the full title and the catalogue's disambiguation comment. Artist, title, version credit, and
+duration contribute to the decision.
 
-1. an ISRC, which names the recording exactly;
-2. the act and the song;
-3. the reading that the parser rejected, when it lost by a small margin;
-4. the song alone, re-ranked against every reading. The code asks this question *first* when the title
-   named nobody, because the act that the upload was signed with is not a reading of anything;
-5. the act alone, which says whether a dash prefix is a real act;
-6. the upload as typed, for the case when the cleaning was wrong;
-7. the title with its version attached, which is how an edit finds its parent;
-8. the first credit of a credit list, when the uploader typed the list with an `x`. The gate reads the
-   side as typed, not the rendered field: the artist field joins acts with `" & "`, so a list looked like
-   a duo by the time the question was reached and the question was never asked of the uploads it was
-   written for;
-9. **the other way round**. The code asks this question only when the parser's own reading looks inverted:
-   its `titleIsKnownArtist` prior fired, or the mirrored reading scored within 0.6 of the winner. The song
-   side goes through the artist question. The catalogue must know it *exactly*, and the catalogue must
-   never have heard of the side that the parser credited. The code then asks about the flipped reading as
-   a recording. Both conditions must hold, because a self-titled song exists and turning one around is
-   worse than leaving it;
-10. the spelling of each act, which moves only letters, spaces, case or punctuation.
+For an uncorroborated dash split, the catalogue checks both artist and title orderings, including
+when the parser's top score is high. A reversal requires agreement on the artist and song together.
+A title shared by competing artists needs evidence that singles out one of them. The lookup can
+fall back to the title as uploaded, the first member of an `x` credit, or spelling individual artists.
 
-The code normally never asks about a reading that is already confident. The exception is an act whose only
-witness is the account's own name. The credited name is the uploader's name once folded, and every
-publisher credit names something else (`ScrobbleRules.actIsOnlyTheAccount`). A publisher credit that only
-repeats the account is *not* that second witness. SoundCloud fills `publisher_metadata.artist` from the
-uploader, so an account called "Maker A" carries "Maker A" there on every upload that it makes.
-Counting the account's echo as corroboration kept that act scrobbling as the account. The case that
-remains gets `resolve(spellingOnly = true)`. That is one artist-name question, no recording search, and no
-chance that an answer nobody asked for replaces the song. It is the difference between fixing a spelling
-and re-identifying a track.
+A match for the source song can supply its title and artist. The scrobble keeps the uploaded edit
+or remix credit, and keeps the maker as artist for versions the parser credits to the maker. Only
+evidence for the version that played can supply a recording MBID. When a producer uploads their
+own remix with featured acts, a search can also find the official release under its shorter title.
+The lead act, the full guest credit, and duration within one second must agree on one recording.
+Artist spelling can also be learned separately from exact names, aliases, and spelling variants.
 
-One request asks the artist-name question in more than one spelling (`artistQuery`): the name as written,
-and the same name with its spaces closed up (`askedSpellings`). MusicBrainz matches a quoted phrase as
-written, so `artist:"Maker A"` returns nothing at all for an act that it files as "MakerA". A
-question that cannot be answered teaches nothing. The code still judges the answer against the name that
-was written: an exact name (or alias) first, then the same letters (`Text.sameLetters`), then resemblance.
-An act that the code finds by its letters is a respelling and never an identification.
-
-The code accepts a hit only when the local re-rank prefers it by a margin over every alternative. The one
-exception is an **exact** hit: the catalogue returned this very act and song in a folded comparison. The
-code marks it `MbVerdict.exact`, and it carries the catalogue's spelling as the canonical one, including a
-bracket that the uploader typed. It is worth 0.93 and not the scored confidence.
-
-The code scores a respelling separately. A respelling is an act that comes back with the same letters under
-a different case, spacing or punctuation (`Text.sameLetters`: "Maker A" filed as "MakerA", "Maker-Z"
-as "MAKER Z"). It is not an identification and not a guess, so `MbVerdict.foldEqual` marks it and it is worth
-0.92. A spelling that moves letters ("Electonikz" for "Electronikz") keeps the old 0.6 and is only ever a
-per-track correction. The catalogue's own `score` is relative to its result set. It is not absolute, and
-the code never uses it raw.
-
-The code filters candidates before it ranks them. A special-purpose artist (`Various Artists`, `[unknown]`,
-`[anonymous]`, …) is a filing convention and not an act. A karaoke, tribute, "in the style of" or lullaby
-recording is the same song by another act. The code drops either one, unless the upload itself said what
-it was.
-
-The code caches a hit for 90 days and a miss for 7 days, keyed by ISRC or by folded artist and title. A
-wrong verdict therefore sticks, and a recording that is added later waits a week. The code writes a miss
-only when the dialogue `concluded`: it asked every question that it wanted to ask and every question came
-back. A service that was down, or a budget that ran out before the question that would have answered, used
-to arrive as the same empty answer. The code remembered it as "the catalogue has nothing". A cached miss
-short-circuits before the lookup does, so that track could not try again on its next play. An unanswered
-question is therefore one turn fewer and nothing more: `MbCatalogue` throws when it could not ask. That
-keeps "no answer" and "no such recording" apart. Now-playing never looks anything up. It goes out with the
-local reading, so it appears with the track. A wrong verdict outlives the version of the code that made
-it, so Settings → Advanced has one row that throws the cache away
-(`Scrobbler.forgetSmartScrobbleCache`). The row clears the cached verdicts, the remembered spellings, and
-the tracks that this session counted as already asked. A listener's own correction is not a cache, and the
-code keeps it.
-
-`ScrobbleRules.worthAskingCatalogue` decides whether the code asks the catalogue at all. It asks for an
-ISRC, for a reading under 0.88 confidence, for a credit that names several acts, for an orientation that
-the parser doubts, or for a title that named no act at all (`namedNobody`). The last case used to be
-excluded by accident. A reading with no act in it carries a confidence of 1.0, because there is nothing to
-doubt about a decision that was never taken, and every other rule reads 1.0 as certainty. The answer that
-went out was the upload's own signature, and the one question that would have found the act, the song
-alone, was never asked. A confident reading of one act that nobody doubts is still final. The code caches
-the answer once it is bought, but a lookup per play is not what a public service with one request per
-second is for.
+A connected playback session can start the lookup after eight seconds of listening. Now playing
+uses local or cached metadata immediately. The details sheet and scrobble submission use the same
+lookup and cache. Hits last 90 days and completed misses last seven. The cache key includes the
+SoundCloud track ID, the upload metadata, and the resolver version. A timeout or failed request
+leaves the track eligible to retry. Clearing the cache preserves listener corrections.
 
 ## The spelling memory
 
@@ -335,14 +276,9 @@ while the code asks, or `no verdict`. The timeline comes from `ParseResult.chunk
 log tell the same story. Below it there is also a weight graph of every term that the winning reading was
 scored with, as diverging bars from a centre axis.
 
-The sheet is worked out without the network, so it states when the scrobble will ask.
-`ScrobblePreview.pending` covers every reading that the scrobble takes to the catalogue and the sheet did
-not: a credit list, a thin reading, an act whose only witness is the account's own name, and a title that
-named no act. The sheet is the one place where the artist shown is not the artist that gets scrobbled, so
-it states this and does not imply it. The sheet says it only while it is still true. Once an answer is on
-file for this track (the verdict, or a concluded "nothing under this name"), the scrobble will not ask
-again. The note then goes and the timeline keeps its `no verdict`. `ScrobbleTrace.onFile` is that fact, and
-it also stops the sheet from asking about the same track twice, once per session.
+The details sheet starts with local or cached fields and can request catalogue metadata in the
+background. It updates when the lookup finishes. `ScrobbleTrace.onFile` marks a cached decision
+or a completed miss.
 
 ## Measurement
 
@@ -380,16 +316,17 @@ Harness knobs:
 On the full held-out split of `mb_version.jsonl` (138 605 rows), the shipped parser measures artist field
 exact 98.6 %, credit as a set 98.6 %, title exact 99.3 % and both exact 98.2 %. The same rows with smart
 scrobbling off give 50.4 % artist and 3.1 % both. That difference is the worth of the feature. The runs are
-in `measurements/`. `eval-v6.txt` is the current parser and `eval-v5.txt` is the run before it.
+in `measurements/`. `eval-v6.txt` and `eval-v5.txt` are earlier parser runs.
 `silver-v6.txt` is the same parser on the verified uploads. `eval-v4-fixes.txt` is the parser before the
 upload metadata rules were read as rules. `eval-v4-final.txt` is the parser before the
 read-it-as-typed fixes. `eval-v4-fitted.txt` uses the fitted weight table on the older parser. `eval-v1…v3`
 are older passes.
 
-MusicBrainz recordings are a friendlier distribution than a random SoundCloud upload, and the gap is large.
-The same parser scores 59.7 % artist and 21.5 % both on the 479 verified uploads of `silver_sc.jsonl`,
-which is the only real-upload check. Read the catalogue numbers as "how well the parser reads clean
-titles". Read the SoundCloud numbers as "how much of the mess the parser survives".
+The offline parser scores 63.5% exact artist and 21.3% exact artist and title on the 479
+catalogue-verified SoundCloud uploads in `silver_sc.jsonl`. With the same album and genre
+inputs, the earlier parser scores 60.5% and 21.1%. These figures cover the parser on a subset
+selected mostly for edits and remixes. Catalogue lookups are tested separately against scripted
+responses.
 
 ## What the reading costs
 

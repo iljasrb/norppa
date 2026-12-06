@@ -5,8 +5,10 @@ import app.norppa.data.SettingsStore
 import app.norppa.data.model.Track
 import app.norppa.data.scrobble.parse.Text
 import app.norppa.di.ApplicationScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +49,7 @@ class Scrobbler @Inject constructor(
     private var startedAt = 0L
     private var submitted = false
     private var nowPlayingSent = false
+    private var catalogueWarmup: Job? = null
 
     private class Pending(
         val service: ScrobbleService,
@@ -65,6 +68,8 @@ class Scrobbler @Inject constructor(
 
     private fun startNewPlay(track: Track?) {
         if (current != null) finishCurrent()
+        if (!submitted) catalogueWarmup?.cancel()
+        catalogueWarmup = null
         current = track
         playedMs = 0L
         lastPositionMs = 0L
@@ -98,15 +103,34 @@ class Scrobbler @Inject constructor(
         lastPositionMs = positionMs
         if (delta in 1..TICK_MS) playedMs += delta
         // The master switch gates the whole feature: off means nothing is sent at all.
-        if (!settings.scrobblingEnabled.value) return
+        if (!settings.scrobblingEnabled.value) {
+            catalogueWarmup?.cancel()
+            catalogueWarmup = null
+            return
+        }
         if (settings.sendNowPlaying.value && !nowPlayingSent) {
             nowPlayingSent = true
             sendNowPlaying(track)
         }
         val duration = durationOf(track).takeIf { it > 0 } ?: durationMs
-        if (!submitted && duration >= MIN_TRACK_MS && playedMs >= thresholdMs(duration)) {
+        if (submitted || duration < MIN_TRACK_MS) return
+        if (playedMs >= thresholdMs(duration)) {
             submitted = true
             send(track, startedAt)
+        } else if (playedMs >= CATALOGUE_WARMUP_MS && catalogueWarmup == null &&
+            settings.smartScrobble.value && enabledAccounts().isNotEmpty()
+        ) {
+            catalogueWarmup = scope.launch(Dispatchers.IO) {
+                try {
+                    smartScrobble.normalize(track, allowNetwork = true)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failed: Exception) {
+                    Log.d(TAG, "MusicBrainz lookup failed for ${track.id}", failed)
+                } finally {
+                    _answered.update { it + 1 }
+                }
+            }
         }
     }
 
@@ -181,19 +205,10 @@ class Scrobbler @Inject constructor(
      */
     suspend fun preview(track: Track): ScrobblePreview? {
         val audio = payloadFor(track, startedAt = 0, allowNetwork = false) ?: return null
-        val published = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() }
         val smart = settings.smartScrobble.value && settings.scrobblingEnabled.value
         val trace = if (smart) smartScrobble.trace(track) else null
         val asking = trace != null && askQuietly(track, trace)
-        // Every question the scrobble will ask and this sheet did not: a credit list no service can
-        // split from one string, a reading too thin to ship as it stands, an act whose only witness is
-        // the account's own name, and a title that named no act at all. The last two are the ones the
-        // sheet used to stay silent about, and they are exactly the ones where the artist the listener
-        // sees here is not the artist that gets scrobbled.
-        val asks = trace != null && !trace.onFile && (
-            trace.wantsCatalogue ||
-                ScrobbleRules.actIsOnlyTheAccount(audio.artist, track.artist, published)
-            )
+        val asks = trace?.wantsCatalogue == true
         return ScrobblePreview(
             artist = audio.artist,
             title = audio.title,
@@ -287,7 +302,12 @@ class Scrobbler @Inject constructor(
             title = title,
             album = track.publisher_metadata?.album_title?.takeIf { it.isNotBlank() },
             durationSeconds = durationOf(track).coerceAtLeast(0L) / 1000,
-            isrc = track.isrc ?: track.publisher_metadata?.isrc,
+            // Versioned uploads can carry the source song's ISRC. A confirmed version has its own MBID.
+            isrc = if (identity?.version == null && identity?.source != IdentitySource.OVERRIDE) {
+                track.isrc?.takeIf { it.isNotBlank() } ?: track.publisher_metadata?.isrc
+            } else {
+                null
+            },
             mbid = identity?.mbid,
             artistMbids = identity?.artistMbids.orEmpty(),
             startedAt = startedAt.takeIf { it > 0 } ?: System.currentTimeMillis() / 1000,
@@ -398,6 +418,7 @@ class Scrobbler @Inject constructor(
 
         /** Last.fm's floor: a play shorter than this is never a scrobble. */
         const val MIN_TRACK_MS = 30_000L
+        const val CATALOGUE_WARMUP_MS = 8_000L
 
         const val MAX_PENDING = 50
         const val MAX_ATTEMPTS = 6

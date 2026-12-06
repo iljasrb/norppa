@@ -22,6 +22,8 @@ internal data class ParseResult(
      */
     val artistCredits: List<String> = emptyList(),
     val title: String,
+    /** The title before the version credits are appended, including any of its own brackets. */
+    val baseTitle: String = title,
     val version: VersionType? = null,
     val versionArtists: List<String> = emptyList(),
     val source: IdentitySource,

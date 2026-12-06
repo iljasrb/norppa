@@ -545,6 +545,27 @@ class ScrobbleParserTest {
         )
     }
 
+    @Test
+    fun `a release credit can confirm a dash with a missing space`() {
+        assertIdentity("Sample Artist- Sample Song", publisher = "Sample Artist", artist = "Sample Artist", song = "Sample Song")
+    }
+
+    @Test
+    fun `styled promo labels are removed without changing the song text`() {
+        assertIdentity(
+            "Maker - 𝕾𝖔𝖓𝖌 [𝐅𝐑𝐄𝐄 𝐃𝐎𝐖𝐍𝐋𝐎𝐀𝐃]", uploader = "Maker",
+            artist = "Maker", song = "𝕾𝖔𝖓𝖌",
+        )
+    }
+
+    @Test
+    fun `a genre or tempo description does not extend a corroborated maker name`() {
+        val result = parse("Original Artist - Song (Example Maker's 190 BPM Frenchcore Bootleg)", uploader = "Example Maker")
+        assertEquals("Example Maker", result.artist)
+        assertEquals(listOf("Example Maker"), result.versionArtists)
+        assertEquals("Song (Example Maker's 190 BPM Frenchcore Bootleg)", result.title)
+    }
+
     // ---- the genre tag an uploader appends ----
 
     @Test

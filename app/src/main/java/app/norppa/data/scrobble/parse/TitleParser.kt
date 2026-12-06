@@ -54,7 +54,7 @@ internal class TitleParser(
      * first three, which is what makes a wrong answer explainable instead of mysterious.
      */
     fun analyse(input: TitleInput): List<Hypothesis> = ranked(
-        read(input.title),
+        read(input),
         input.uploader.orEmpty(),
         input.publisherArtist,
     )
@@ -72,7 +72,7 @@ internal class TitleParser(
         val uploaderName = input.uploader?.trim().orEmpty()
         val publisher = input.publisherArtist?.trim()?.takeIf { it.isNotEmpty() }
 
-        val reading = read(input.title)
+        val reading = read(input)
         if (reading.sides.isEmpty() && reading.versions.isEmpty()) {
             return raw(input, "nothing to read")
         }
@@ -92,7 +92,7 @@ internal class TitleParser(
     internal fun analyseWithResults(input: TitleInput): List<Pair<Hypothesis, ParseResult>> {
         val uploaderName = input.uploader?.trim().orEmpty()
         val publisher = input.publisherArtist?.trim()?.takeIf { it.isNotEmpty() }
-        val reading = read(input.title)
+        val reading = read(input)
         if (reading.sides.isEmpty() && reading.versions.isEmpty()) return emptyList()
         val hypotheses = ranked(reading, uploaderName, publisher)
         if (hypotheses.isEmpty()) return emptyList()
@@ -114,9 +114,10 @@ internal class TitleParser(
         best.notes.forEach { reasons += it }
 
         // The stages of the version, and who owns the audio because of them.
-        val chain = (reading.versions + bareVersionOf(best.titleRaw, reading).let {
-            if (it == null) emptyList() else listOf(it)
-        }).map { credit -> credit.copy(makers = credit.makers.filterNot { isGenreTag(it, input.genre) }) }
+        val bareVersion = bareVersionOf(best.titleRaw, reading)
+        val chain = (reading.versions + listOfNotNull(bareVersion)).map { credit ->
+            credit.copy(makers = credit.makers.mapNotNull { versionMaker(it, input) })
+        }
         val ownership = ownership(chain, best, uploaderName, publisher, reading.versions.isNotEmpty(), reasons)
 
         val baseArtist = ownership.artist
@@ -124,7 +125,9 @@ internal class TitleParser(
             ?.let { stripGenre(it, input.genre) }
             ?.let { stripDecorations(it, corroborated(it, uploaderName, publisher)) }
             ?.takeIf { it.isNotEmpty() }
-        val baseTitle = cleanTitleText(stripBareVersion(best.titleRaw, chain))
+        val baseTitle = cleanTitleText(
+            if (bareVersion == null) best.titleRaw else stripBareVersion(best.titleRaw, bareVersion),
+        )
         if (baseTitle.isEmpty()) return raw(input, "no title left after cleaning")
 
         val featured = featuredInActText(best.artistRaw)
@@ -142,6 +145,7 @@ internal class TitleParser(
             artist = artist.ifEmpty { null },
             artistCredits = if (artist.isEmpty()) emptyList() else Text.creditNames(artist),
             title = title,
+            baseTitle = baseTitle,
             chunks = chunksOf(reading, best),
             version = chain.lastOrNull()?.type,
             versionArtists = chain.flatMap { it.makers }.filter { it.isNotBlank() },
@@ -272,8 +276,12 @@ internal class TitleParser(
         return take.takeIf { VersionLexicon.takeTypeOf(take.replace(TAKE_JOINERS, " ")) != null }
     }
 
-    private fun read(title: String): Reading {
-        val spans = SpanScanner.scan(dashVersionAsGroup(title))
+    private fun read(input: TitleInput): Reading {
+        val spans = SpanScanner.scan(dashVersionAsGroup(input.title)) { text, dash ->
+            val credit = Text.fold(text.substring(0, dash))
+            credit.length >= 2 && (credit in model.knownArtists ||
+                credit == Text.fold(input.uploader.orEmpty()) || credit == Text.fold(input.publisherArtist.orEmpty()))
+        }
         val sides = mutableListOf<String>()
         val versions = mutableListOf<VersionCredit>()
         val junk = mutableListOf<String>()
@@ -877,9 +885,30 @@ internal class TitleParser(
      * Whether a name is the upload's own genre rather than a person: "[Uptempo Bootleg]" on an Uptempo
      * track names the take, not a maker, and reading it as one files the play under "Uptempo".
      */
-    private fun isGenreTag(name: String, genre: String?): Boolean {
-        val tags = genreTags(genre)
-        return tags.isNotEmpty() && Text.fold(name) in tags
+    private fun versionMaker(name: String, input: TitleInput): String? {
+        fun known(credit: String): Boolean {
+            val folded = Text.fold(credit)
+            return folded.isNotEmpty() && (folded in model.knownArtists ||
+                Text.sameLetters(credit, input.uploader.orEmpty()) ||
+                Text.sameLetters(credit, input.publisherArtist.orEmpty()))
+        }
+        if (known(name)) return name
+        val genre = Text.fold(input.genre.orEmpty())
+        val foldedName = Text.fold(name)
+        if (foldedName.isNotEmpty() && (foldedName == genre || foldedName in genreTags(input.genre))) return null
+
+        // A supported name can be followed by a genre or tempo description in the version credit.
+        // Keep the description in the title to distinguish different edits by the same person.
+        val words = Text.words(name)
+        for (split in words.lastIndex downTo 1) {
+            val descriptor = Text.fold(words.drop(split).joinToString(" "))
+            val audioTag = descriptor == genre || descriptor in VERSION_GENRES || TEMPO_TAG.matches(descriptor)
+            if (!audioTag) continue
+            val maker = words.take(split).joinToString(" ").trimEnd('’', '\'')
+                .let { POSSESSIVE_TAIL.replace(it, "") }
+            if (known(maker)) return maker
+        }
+        return name
     }
 
     private fun stripDecorations(artist: String, corroborated: Boolean): String {
@@ -976,6 +1005,14 @@ internal class TitleParser(
     /** A version head with no brackets: "Artist - Title Maker Remix". */
     private fun bareVersionOf(titleText: String, reading: Reading): VersionCredit? {
         if (reading.versions.isNotEmpty()) return null
+        // A bare version can start immediately after a title bracket, as in "Song (feat. X)Maker Remix".
+        if (titleText.any { it in ")]}】〗」』〉》»”*" }) {
+            val spans = SpanScanner.scan(titleText)
+            if (spans.size >= 3 && spans[spans.lastIndex - 1].isGroup && spans.last().kind == SpanKind.BARE) {
+                val credit = VersionReader.read(spans.last().raw).singleOrNull()
+                if (credit != null && credit.makers.isNotEmpty()) return credit
+            }
+        }
         val words = Text.words(titleText)
         if (words.size < 2) return null
         for (count in 1..minOf(3, words.size - 1)) {
@@ -987,8 +1024,9 @@ internal class TitleParser(
         return null
     }
 
-    private fun stripBareVersion(titleText: String, chain: List<VersionCredit>): String {
-        val bare = chain.lastOrNull { it.raw.isNotBlank() && it.makers.isNotEmpty() } ?: return titleText
+    private fun stripBareVersion(titleText: String, bare: VersionCredit): String {
+        if (bare.makers.isEmpty() || bare.raw.isBlank()) return titleText
+        if (titleText.endsWith(bare.raw, ignoreCase = true)) return titleText.dropLast(bare.raw.length).trimEnd()
         val words = Text.words(titleText)
         val tail = bare.raw
         if (words.size <= Text.words(tail).size) return titleText
@@ -997,6 +1035,12 @@ internal class TitleParser(
     }
 
     private companion object {
+        val POSSESSIVE_TAIL = Regex("(?i)['’]s$")
+        val TEMPO_TAG = Regex("[0-9]{2,3} bpm(?: .+)?")
+        val VERSION_GENRES = setOf(
+            "breakcore", "dnb", "drum and bass", "drumstep", "dubstep", "frenchcore", "hardstyle",
+            "hardtekk", "phonk", "rawstyle", "speedcore", "techno", "tekno", "uptempo",
+        )
         const val BEST_WITHOUT_RIVAL = 3.0
 
         /** Brackets with nothing in them: packaging the uploader left behind. */

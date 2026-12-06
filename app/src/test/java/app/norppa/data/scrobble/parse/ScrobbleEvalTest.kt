@@ -67,6 +67,8 @@ class ScrobbleEvalTest {
             title = input["title"]!!.jsonPrimitive.content,
             uploader = input["uploader"]?.textOrNull(),
             publisher = input["publisher_artist"]?.textOrNull(),
+            album = input["album"]?.textOrNull(),
+            genre = input["genre"]?.textOrNull(),
             artist = gold["artist"]!!.jsonPrimitive.content,
             song = gold["title"]!!.jsonPrimitive.content,
             versionType = gold["version_type"]?.textOrNull().orEmpty(),
@@ -84,6 +86,8 @@ class ScrobbleEvalTest {
         val title: String,
         val uploader: String?,
         val publisher: String?,
+        val album: String?,
+        val genre: String?,
         val artist: String,
         val song: String,
         val versionType: String,
@@ -95,6 +99,8 @@ class ScrobbleEvalTest {
         title = example.title,
         uploader = example.uploader,
         publisherArtist = example.publisher,
+        album = example.album,
+        genre = example.genre,
     )
 
     /**

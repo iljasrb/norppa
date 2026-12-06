@@ -76,14 +76,14 @@ class NamingTest {
     // ---- a catalogue verdict may not swallow a version the uploader typed ----
 
     @Test
-    fun `an exact hit on the song keeps the version the uploader typed`() {
+    fun `a source match supplies the title and keeps the version credit`() {
         assertEquals(
             "Rave Devolution (苔原 KICK Edit)",
             titleAfterVerdict(
-                typed = "Rave Devolution (苔原 KICK Edit)",
-                versionWord = "Edit",
-                verdictTitle = "Rave Devolution",
-                verdictExact = true,
+                typed = "RAVE DEVOLUTION (苔原 KICK Edit)",
+                baseTitle = "RAVE DEVOLUTION",
+                hasVersion = true,
+                verdict = MbVerdict("Example", "Rave Devolution", 0.9, emptyList(), sourceOnly = true),
             ),
         )
     }
@@ -94,9 +94,11 @@ class NamingTest {
             "Rave Devolution (Kick Edit)",
             titleAfterVerdict(
                 typed = "Rave Devolution (苔原 KICK Edit)",
-                versionWord = "Edit",
-                verdictTitle = "Rave Devolution (Kick Edit)",
-                verdictExact = true,
+                baseTitle = "Rave Devolution",
+                hasVersion = true,
+                verdict = MbVerdict(
+                    "Example", "Rave Devolution (Kick Edit)", 0.9, emptyList(), versionConfirmed = true,
+                ),
             ),
         )
     }
@@ -107,9 +109,9 @@ class NamingTest {
             "Rave Devolution",
             titleAfterVerdict(
                 typed = "rave devolution",
-                versionWord = null,
-                verdictTitle = "Rave Devolution",
-                verdictExact = false,
+                baseTitle = "rave devolution",
+                hasVersion = false,
+                verdict = MbVerdict("Example", "Rave Devolution", 0.9, emptyList()),
             ),
         )
     }
@@ -120,9 +122,9 @@ class NamingTest {
             "Rave Devolution (苔原 KICK Edit)",
             titleAfterVerdict(
                 typed = "Rave Devolution (苔原 KICK Edit)",
-                versionWord = "Edit",
-                verdictTitle = "Rave Devolution",
-                verdictExact = false,
+                baseTitle = "Rave Devolution",
+                hasVersion = true,
+                verdict = MbVerdict("Example", "Rave Devolution", 0.7, emptyList()),
             ),
         )
     }

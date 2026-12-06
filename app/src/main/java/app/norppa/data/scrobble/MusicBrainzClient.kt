@@ -35,7 +35,7 @@ import okhttp3.Response
  * things, and only the first may be remembered.
  */
 interface MbCatalogue {
-    suspend fun byIsrc(isrc: String): MbTrack?
+    suspend fun byIsrc(isrc: String): List<MbTrack>
     suspend fun searchRecordings(query: String, limit: Int = 10): List<MbTrack>
     suspend fun artistNamed(name: String): MbArtistName?
 }
@@ -122,16 +122,14 @@ class MusicBrainzClient @Inject constructor(
     /** When the next request may start. Set from the *start* of the previous one. */
     private var nextAllowedAt = 0L
 
-    /** Look a recording up by ISRC: no fuzzy matching, so the answer is exact when it exists. */
-    override suspend fun byIsrc(isrc: String): MbTrack? {
+    /** Return all recordings filed under the ISRC so the caller can check the version. */
+    override suspend fun byIsrc(isrc: String): List<MbTrack> {
         val url = HOST.toHttpUrl().newBuilder()
             .addPathSegments("ws/2/isrc/${isrc.trim()}")
             .addQueryParameter("fmt", "json")
             .addQueryParameter("inc", "artist-credits")
             .build()
-        // An ISRC legitimately maps to several recordings (the same recording re-released); the first
-        // is the one the service lists first, and any of them is exact.
-        return fetch(url.toString()).recordings.firstNotNullOfOrNull { it.toMbTrack() }
+        return fetch(url.toString()).recordings.mapNotNull { it.toMbTrack() }
     }
 
     /**

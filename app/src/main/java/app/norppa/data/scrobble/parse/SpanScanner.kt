@@ -56,7 +56,7 @@ internal object SpanScanner {
      */
     private val SPACED_SEPARATORS = setOf('·', '•')
 
-    fun scan(title: String): List<Span> {
+    fun scan(title: String, confirmsDash: ((String, Int) -> Boolean)? = null): List<Span> {
         val text = Text.stripInvisible(title)
         val spans = mutableListOf<Span>()
         var bareStart = -1
@@ -121,11 +121,12 @@ internal object SpanScanner {
                 }
             }
             if (char == '-') {
-                // " - " splits; "Maker- Song" and "Maker(DJ)" do not.
+                // A dash with one missing space needs evidence from the artist credit.
                 val before = text.getOrNull(index - 1)
                 val after = text.getOrNull(index + 1)
                 val spaced = before == ' ' && after == ' '
-                if (spaced) {
+                val halfSpaced = before != null && after != null && (before.isWhitespace() != after.isWhitespace())
+                if (spaced || (halfSpaced && confirmsDash?.invoke(text, index) == true)) {
                     flushBare(index)
                     spans += Span(char.toString(), index, index + 1, SpanKind.DASH)
                     index += 1

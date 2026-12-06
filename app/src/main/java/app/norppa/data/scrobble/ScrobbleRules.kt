@@ -272,7 +272,8 @@ object ScrobbleRules {
         artist: String,
         swapSuspected: Boolean = false,
         namedNobody: Boolean = false,
-    ): Boolean = isrc != null || namedNobody || confidence < THIN_ENOUGH ||
+        hasVersion: Boolean = false,
+    ): Boolean = isrc != null || hasVersion || namedNobody || confidence < THIN_ENOUGH ||
         listsSeveralActs(artist) || swapSuspected
 
     /**

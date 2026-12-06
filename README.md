@@ -33,8 +33,9 @@ formatting, or no formatting at all. The algorithm repairs that formatting.
 The algorithm uses parsing and weights to find the correct title and the correct artist. It sends the
 advanced data fields to services that accept them, such as ListenBrainz.
 
-The algorithm was benchmarked offline on 138k real upload titles. The hit rate is about 98%. norppa
-does not use user data to train the model. An opt-in for training may come in the future.
+The offline parser matches artist and title on 98.2% of held-out MusicBrainz titles and 21.3% of
+479 catalogue-verified SoundCloud uploads, mostly remixes and edits. norppa does not use user data
+to train the model. An opt-in for training may come in the future.
 
 The feature is experimental and it uses the MusicBrainz API. Enabling it is still recommended.
 

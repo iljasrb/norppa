@@ -1,5 +1,7 @@
 package app.norppa.data.scrobble.parse
 
+import java.text.Normalizer
+
 /**
  * What a version bracket can say.
  *
@@ -414,6 +416,11 @@ internal object VersionLexicon {
         if (emoji.containsMatchIn(segment)) return "emoji"
         if (numberTag.matches(segment)) return "number"
         if (sourceCredit.containsMatchIn(segment)) return "source"
-        return if (junk.containsMatchIn(segment)) "promo" else null
+        if (junk.containsMatchIn(segment)) return "promo"
+        // Uploaders often spell promo labels in mathematical alphabets or full-width Latin.
+        if (segment.any { it.isHighSurrogate() || it in '\uFF01'..'\uFF5E' } &&
+            junk.containsMatchIn(Normalizer.normalize(segment, Normalizer.Form.NFKC))
+        ) return "promo"
+        return null
     }
 }

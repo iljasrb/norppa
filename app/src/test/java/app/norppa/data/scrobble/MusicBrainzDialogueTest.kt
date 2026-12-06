@@ -1,5 +1,8 @@
 package app.norppa.data.scrobble
 
+import app.norppa.data.scrobble.parse.TitleInput
+import app.norppa.data.scrobble.parse.TitleParser
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -25,13 +28,14 @@ class MusicBrainzDialogueTest {
     private class Scripted(
         private val answer: (String) -> List<MbTrack> = { emptyList() },
         private val isrc: MbTrack? = null,
+        private val otherIsrcRecordings: List<MbTrack> = emptyList(),
         private val spelling: (String) -> MbArtistName? = { null },
     ) : MbCatalogue {
         val queries = mutableListOf<String>()
 
-        override suspend fun byIsrc(isrc: String): MbTrack? {
+        override suspend fun byIsrc(isrc: String): List<MbTrack> {
             queries += "isrc:$isrc"
-            return this.isrc
+            return listOfNotNull(this.isrc) + otherIsrcRecordings
         }
 
         override suspend fun searchRecordings(query: String, limit: Int): List<MbTrack> {
@@ -70,6 +74,8 @@ class MusicBrainzDialogueTest {
         spellingOnly: Boolean = false,
         namedNobody: Boolean = false,
         typedArtist: String = "",
+        durationMs: Long = 0L,
+        selfVersionArtist: String? = null,
     ): MbVerdict? = runBlocking {
         talk.resolve(
             isrc = isrc,
@@ -85,6 +91,8 @@ class MusicBrainzDialogueTest {
             spellingOnly = spellingOnly,
             namedNobody = namedNobody,
             typedArtist = typedArtist,
+            durationMs = durationMs,
+            selfVersionArtist = selfVersionArtist,
         )
     }
 
@@ -263,6 +271,98 @@ class MusicBrainzDialogueTest {
     }
 
     @Test
+    fun `the source ISRC cannot label a remix even when the source credit is exact`() {
+        val source = MbTrack("ABBA", "Lovers", 100, mbid = "original")
+        val catalogue = Scripted(isrc = source, answer = { query ->
+            if (query.startsWith("recording:\"Lovers\"")) listOf(source) else emptyList()
+        })
+        val verdict = resolve(
+            dialogue(catalogue, deadlineMs = 10_000L),
+            artist = "ABBA",
+            title = "Lovers (Polar Remix)",
+            baseTitle = "Lovers",
+            isrc = "GBAYE0000001",
+            version = "Remix",
+            versionArtists = listOf("Polar"),
+        )
+        assertEquals("ABBA", verdict?.artist)
+        assertTrue(verdict!!.sourceOnly)
+        assertNull(verdict.mbid)
+        assertFalse(verdict.exact)
+    }
+
+    @Test
+    fun `all ISRC results are checked for the version being played`() {
+        val source = MbTrack("ABBA", "Lovers", 100, mbid = "original")
+        val remix = source.copy(title = "Lovers (Polar Remix)", mbid = "remix")
+        val catalogue = Scripted(isrc = source, otherIsrcRecordings = listOf(remix))
+        val verdict = resolve(
+            dialogue(catalogue),
+            artist = "ABBA",
+            title = "Lovers (Polar Remix)",
+            baseTitle = "Lovers",
+            isrc = "GBAYE0000001",
+            version = "Remix",
+            versionArtists = listOf("Polar"),
+        )
+        assertEquals(listOf("isrc:GBAYE0000001"), catalogue.queries)
+        assertEquals("remix", verdict?.mbid)
+    }
+
+    @Test
+    fun `an exact version found by its comment wins before the source search`() {
+        val source = MbTrack("ABBA", "Lovers", 100, mbid = "original")
+        val remix = source.copy(comment = "Polar Remix", mbid = "remix")
+        val differentRemix = source.copy(comment = "Another Remix", mbid = "different-remix")
+        val catalogue = Scripted(answer = { listOf(source, differentRemix, remix) })
+        val verdict = resolve(
+            dialogue(catalogue),
+            artist = "ABBA",
+            title = "Lovers (Polar Remix)",
+            baseTitle = "Lovers",
+            version = "Remix",
+            versionArtists = listOf("Polar"),
+        )
+        assertEquals(
+            listOf("recording:\"Lovers (Polar Remix)\" OR (recording:\"Lovers\" AND comment:\"Polar Remix\")"),
+            catalogue.queries,
+        )
+        assertEquals("Lovers (Polar Remix)", verdict?.title)
+        assertEquals("remix", verdict?.mbid)
+        assertTrue(verdict!!.versionConfirmed)
+    }
+
+    @Test
+    fun `a title shared by competing artists settles neither credit nor recording`() {
+        val catalogue = Scripted(answer = {
+            listOf(
+                MbTrack("First Artist", "Same Title", 100, mbid = "first"),
+                MbTrack("Second Artist", "Same Title", 100, mbid = "second"),
+            )
+        })
+        assertNull(resolve(
+            dialogue(catalogue),
+            artist = "Uploader",
+            title = "Same Title",
+            baseTitle = "Same Title",
+            namedNobody = true,
+        ))
+    }
+
+    @Test
+    fun `matching artist and title alone do not pick between two otherwise identical recordings`() {
+        val catalogue = Scripted(answer = {
+            listOf(
+                MbTrack("ABBA", "Lovers", 100, mbid = "first"),
+                MbTrack("ABBA", "Lovers", 100, mbid = "second"),
+            )
+        })
+        val verdict = resolve(dialogue(catalogue), artist = "ABBA", title = "Lovers", baseTitle = "Lovers")
+        assertEquals("ABBA", verdict?.artist)
+        assertNull(verdict?.mbid)
+    }
+
+    @Test
     fun `a reading the parser rejected can win when the catalogue is sure`() {
         // "Shameless - Bryan Ferry" read the wrong way round: the catalogue holds no act called
         // Shameless, and holds Bryan Ferry with the song.
@@ -286,6 +386,107 @@ class MusicBrainzDialogueTest {
             "the disagreement is part of the answer",
             verdict!!.reasons.any { it.contains("rejected") },
         )
+    }
+
+    @Test
+    fun `MusicBrainz recovers Bellini from the NØRA upload and keeps its edit credit`() {
+        val upload = "Samba De Janeiro - Bellini  (NØRA HARD EDIT)"
+        val model = ScrobbleRules.fromBundled(File("src/main/assets/scrobble_model.json").readText())
+        val parsed = TitleParser(model).parse(TitleInput(upload, uploader = "NØRA"))
+        val song = "Samba de Janeiro"
+        val rightWay = "recording:\"Samba De Janeiro\" AND artist:\"Bellini\""
+        val catalogue = Scripted(answer = { query ->
+            if (query.equals(rightWay, ignoreCase = true)) {
+                listOf(
+                    MbTrack("Bellini", song, 100, comment = "DJ-mixed: Dancemania", mbid = "dj-mix"),
+                    MbTrack("Bellini", song, 100, mbid = "original"),
+                )
+            } else {
+                emptyList()
+            }
+        })
+        val verdict = resolve(
+            dialogue(catalogue, deadlineMs = 10_000L),
+            artist = parsed.artist.orEmpty(),
+            title = parsed.title,
+            baseTitle = parsed.baseTitle,
+            version = parsed.version?.canonical,
+            versionArtists = parsed.versionArtists,
+            alternatives = catalogueAlternatives(parsed),
+        )
+        assertTrue(catalogue.queries.any { it.equals(rightWay, ignoreCase = true) })
+        assertEquals("Bellini", verdict?.artist)
+        assertEquals("Samba de Janeiro (NØRA HARD Edit)", titleAfterVerdict(
+            parsed.title, parsed.baseTitle, hasVersion = true, verdict = checkNotNull(verdict),
+        ))
+        assertNull(verdict.mbid)
+    }
+
+    @Test
+    fun `a fuzzy hit for the reverse order cannot swap the artist and title`() {
+        val catalogue = Scripted(answer = { query ->
+            if (query == "recording:\"Shameless\" AND artist:\"Bryan Ferry\"") {
+                listOf(MbTrack("Bryan Ferry", "Shameless Love", 100, mbid = "other-song"))
+            } else {
+                emptyList()
+            }
+        })
+        assertNull(resolve(
+            dialogue(catalogue),
+            artist = "Shameless",
+            title = "Bryan Ferry",
+            baseTitle = "Bryan Ferry",
+            alternatives = listOf(MbReading("Bryan Ferry", "Shameless")),
+        ))
+    }
+
+    @Test
+    fun `a self released remix can match the catalogue title and structured guest credit`() {
+        val input = TitleInput(
+            "Beyond the way (feat. 初音ミク + 鏡音リン・レン)GoldenEggs remix",
+            uploader = "Golden Eggs",
+            publisherArtist = "Golden Eggs",
+            genre = "Uptempo",
+        )
+        val parsed = TitleParser(ScrobbleModel()).parse(input)
+        val selfArtist = selfVersionArtist(input, parsed)
+        assertEquals("Golden Eggs", selfArtist)
+        assertEquals("Beyond the way (feat. 初音ミク + 鏡音リン・レン)", parsed.baseTitle)
+        assertEquals(listOf("GoldenEggs"), parsed.versionArtists)
+        val released = MbTrack(
+            "GoldenEggs feat. 初音ミク + 鏡音リン・レン", "Beyond the way", 95,
+            lengthMs = 199_203L, mbid = "42ae1bf4-3df8-445d-b00f-7e7084fc4ca9",
+        )
+        val query = "recording:\"Beyond the way\" AND (artistname:\"Golden Eggs\" OR artistname:\"GoldenEggs\")"
+        val catalogue = Scripted(answer = {
+            if (it == query) {
+                listOf(
+                    released.copy(artist = "Giga feat. 初音ミク + 鏡音リン・レン", score = 100, mbid = "original"),
+                    released.copy(lengthMs = 190_000L, mbid = "different-edit"),
+                    released.copy(artist = "GoldenEggs feat. 初音ミク", mbid = "missing-guest"),
+                    released,
+                )
+            } else {
+                emptyList()
+            }
+        })
+        val verdict = resolve(
+            dialogue(catalogue, deadlineMs = 10_000L),
+            artist = parsed.artist.orEmpty(),
+            title = parsed.title,
+            baseTitle = parsed.baseTitle,
+            version = parsed.version?.canonical,
+            versionArtists = parsed.versionArtists,
+            namedNobody = true,
+            durationMs = 199_236L,
+            selfVersionArtist = selfArtist,
+        )
+        assertTrue(query in catalogue.queries)
+        assertEquals(released.artist, verdict?.artist)
+        assertEquals(released.mbid, verdict?.mbid)
+        assertEquals("Beyond the way", titleAfterVerdict(
+            parsed.title, parsed.baseTitle, hasVersion = true, verdict = checkNotNull(verdict),
+        ))
     }
 
     @Test

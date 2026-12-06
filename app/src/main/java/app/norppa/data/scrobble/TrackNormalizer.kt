@@ -7,12 +7,16 @@ import app.norppa.data.local.FixEntity
 import app.norppa.data.local.LookupEntity
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Track
+import app.norppa.data.scrobble.parse.Hypothesis
 import app.norppa.data.scrobble.parse.ParseResult
 import app.norppa.data.scrobble.parse.ScrobbleWeights
 import app.norppa.data.scrobble.parse.Text
 import app.norppa.data.scrobble.parse.TitleInput
 import app.norppa.data.scrobble.parse.TitleParser
+import app.norppa.data.scrobble.parse.VersionType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -35,6 +39,10 @@ class TrackNormalizer @Inject constructor(
 
     @Volatile private var bundled: ScrobbleModel? = null
     @Volatile private var samplesSinceBuild = 0
+    // Playback and the details sheet can ask for the same track at the same time.
+    private val lookupLocks = Array(32) { Mutex() }
+    private val cacheWrites = Mutex()
+    @Volatile private var cacheGeneration = 0L
 
     /** The parser and the model it reads with, built once and rebuilt when the corpus moves. */
     private val parsers = ParserCache(
@@ -58,9 +66,12 @@ class TrackNormalizer @Inject constructor(
      * correction: that is not a cache of anything.
      */
     suspend fun forgetLearned() = withContext(Dispatchers.IO) {
-        db.clearLookups()
-        db.clearCanonicalArtists()
-        spellings = null
+        cacheWrites.withLock {
+            cacheGeneration++
+            db.clearLookups()
+            db.clearCanonicalArtists()
+            spellings = null
+        }
     }
 
 
@@ -78,23 +89,15 @@ class TrackNormalizer @Inject constructor(
     suspend fun normalize(track: Track, allowNetwork: Boolean): ScrobbleIdentity {
         // A listener's own answer is the answer, and it outranks the parser, the catalogue and the
         // cache alike: it was typed by a person who could hear the track.
-        fixed(track.id)?.let { fix ->
-            return ScrobbleIdentity(
-                artist = fix.artist,
-                artistCredits = Text.creditNames(fix.artist),
-                title = fix.title,
-                source = IdentitySource.OVERRIDE,
-                confidence = 1.0,
-                reasons = listOf("corrected in the player"),
-            )
-        }
+        fixedIdentity(track.id)?.let { return it }
         val uploadedArtist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
         val input = inputOf(track)
         val parsed = parser().parse(input)
         val local = spelledTheRememberedWay(local(parsed, uploadedArtist), track.artist)
-        val isrc = (track.isrc ?: track.publisher_metadata?.isrc)?.trim()?.takeIf { it.isNotEmpty() }
-        val key = keyFor(isrc, local.artist, local.title)
-        when (val cached = cached(key)) {
+        val isrc = isrcOf(track)
+        val duration = (track.full_duration ?: track.duration).coerceAtLeast(0L)
+        val key = keyFor(track.id, input, isrc, duration)
+        when (val cached = cached(key, local)) {
             // A verdict on file is a verdict, and the memory outranks it: an act learned to be spelled
             // another way since that row was written is written the newly learned way here too, or two
             // uploads of one act leave as two artist pages, which is the whole reason the memory exists.
@@ -105,41 +108,33 @@ class TrackNormalizer @Inject constructor(
         // Now-playing has no time to wait for a lookup, and a reading with nothing to gain from one
         // keeps its own answer.
         if (!allowNetwork) return local
-        val swap = looksSwapped(parsed)
-        // An act whose only witness is the account's own name is worth one artist-name question even
-        // when the reading itself is confident: the account is a weak source of how an act spells
-        // itself, and that is the whole Maker A / MakerA case.
-        val accountOnly = ScrobbleRules.actIsOnlyTheAccount(
-            artist = local.artist,
-            uploader = track.artist,
-            publisherArtist = input.publisherArtist,
-        )
-        // A title that named no act is the case the song-alone question exists for: the artist field
-        // then holds nothing but the upload's own signature. Unless that signature is the account's own
-        // name — there the act is not in doubt, only how it is spelled, and a recording search would
-        // answer a different question ("which record was this cut from") with a different act.
-        val namedNobody = parsed.artist.isNullOrBlank() && !accountOnly
-        val worth = ScrobbleRules.worthAskingCatalogue(
-            isrc = isrc,
-            confidence = local.confidence,
-            artist = local.artist,
-            swapSuspected = swap,
-            namedNobody = namedNobody,
-        )
-        if (!worth && !accountOnly) return local
-
-        val spoken = dialogue(
-            input, parsed, local, isrc, (track.full_duration ?: track.duration).coerceAtLeast(0L), swap,
-            spellingOnly = !worth,
-            namedNobody = namedNobody,
-        )
-        // A verdict is an answer and is kept. A miss is only an answer when the catalogue actually
-        // heard every question: a service that was down, or a budget that ran out first, used to be
-        // remembered as "nothing there" for a week — and, worse, the cached miss short-circuits above,
-        // so the track could not even try again on the next play.
-        if (spoken.identity != null || spoken.concluded) remember(key, spoken.identity)
-        spoken.identity?.let { log(track, it) }
-        return spoken.identity?.let { spelledTheRememberedWay(named(it), track.artist) } ?: local
+        val lookup = lookupPlan(input, parsed, local, isrc) ?: return local
+        return lookupLocks[key.hashCode().mod(lookupLocks.size)].withLock {
+            fixedIdentity(track.id)?.let { return@withLock it }
+            when (val cached = cached(key, local)) {
+                is Cached.Hit -> return@withLock spelledTheRememberedWay(cached.identity, track.artist)
+                Cached.Miss -> return@withLock local
+                Cached.Absent -> Unit
+            }
+            val generation = cacheGeneration
+            val spoken = dialogue(input, parsed, local, isrc, duration, lookup)
+            fixedIdentity(track.id)?.let { return@withLock it }
+            val stillCurrent = cacheWrites.withLock {
+                if (generation != cacheGeneration) {
+                    false
+                } else {
+                    spoken.spelling?.let { learn(it, typed = local.artist, uploader = track.artist) }
+                    // A miss is worth remembering only after all the planned requests came back.
+                    if (spoken.identity != null || spoken.concluded) remember(key, spoken.identity)
+                    true
+                }
+            }
+            if (!stillCurrent) return@withLock local
+            spoken.identity?.let {
+                log(track, it)
+                spelledTheRememberedWay(it, track.artist)
+            } ?: local
+        }
     }
 
     /**
@@ -187,12 +182,13 @@ class TrackNormalizer @Inject constructor(
         fixed(track.id)?.let { fix -> return traceOfFix(fix) }
         val input = inputOf(track)
         val parsed = parser().parse(input)
-        val isrc = (track.isrc ?: track.publisher_metadata?.isrc)?.trim()?.takeIf { it.isNotEmpty() }
+        val isrc = isrcOf(track)
         val local = spelledTheRememberedWay(
-            local(parsed, track.publisher_metadata?.artist ?: track.artist),
+            local(parsed, input.publisherArtist?.takeIf { it.isNotBlank() } ?: track.artist),
             track.artist,
         )
-        val onFile = cached(keyFor(isrc, local.artist, local.title))
+        val duration = (track.full_duration ?: track.duration).coerceAtLeast(0L)
+        val onFile = cached(keyFor(track.id, input, isrc, duration), local)
         val cachedHit = onFile as? Cached.Hit
 
         // Every weight the winning reading was scored on, heaviest first. The feature map carries the
@@ -228,20 +224,7 @@ class TrackNormalizer @Inject constructor(
             // An answer is on file — the verdict, or a concluded "nothing under this name" — so the
             // scrobble will not ask again and neither should the sheet.
             onFile = onFile != Cached.Absent,
-            // Unfiled, and worth one bounded conversation: the sheet turns the wave for it. The same
-            // precedence the scrobble uses — a title that named nobody buys the song-alone question
-            // unless the account's own name is what stands in for the act.
-            wantsCatalogue = onFile == Cached.Absent && ScrobbleRules.worthAskingCatalogue(
-                isrc = isrc,
-                confidence = parsed.confidence,
-                artist = local.artist,
-                swapSuspected = looksSwapped(parsed),
-                namedNobody = parsed.artist.isNullOrBlank() && !ScrobbleRules.actIsOnlyTheAccount(
-                    artist = local.artist,
-                    uploader = track.artist,
-                    publisherArtist = track.publisher_metadata?.artist,
-                ),
-            ),
+            wantsCatalogue = onFile == Cached.Absent && lookupPlan(input, parsed, local, isrc) != null,
         )
     }
 
@@ -267,8 +250,22 @@ class TrackNormalizer @Inject constructor(
         genre = track.genre,
     )
 
+    private fun isrcOf(track: Track): String? =
+        track.isrc?.trim()?.takeIf { it.isNotEmpty() }
+            ?: track.publisher_metadata?.isrc?.trim()?.takeIf { it.isNotEmpty() }
+
     /** The listener's own answer for a track, if there is one. */
     private suspend fun fixed(trackId: Long): FixEntity? = withContext(Dispatchers.IO) { db.fix(trackId) }
+
+    private suspend fun fixedIdentity(trackId: Long): ScrobbleIdentity? = fixed(trackId)?.let { fix ->
+        ScrobbleIdentity(
+            artist = fix.artist,
+            artistCredits = Text.creditNames(fix.artist),
+            title = fix.title,
+            source = IdentitySource.OVERRIDE,
+            reasons = listOf("corrected in the player"),
+        )
+    }
 
     /** What each scored feature is called when a listener reads it. */
     private fun evidenceLabel(name: String): String = when (name) {
@@ -314,70 +311,103 @@ class TrackNormalizer @Inject constructor(
      * The bounded MusicBrainz dialogue, as it comes back: what it settled, and whether it settled
      * anything at all rather than being cut short.
      */
-    private class Spoken(val identity: ScrobbleIdentity?, val concluded: Boolean)
+    private class Spoken(
+        val identity: ScrobbleIdentity?,
+        val concluded: Boolean,
+        val spelling: MbVerdict? = null,
+    )
 
-    /**
-     * The bounded MusicBrainz dialogue.
-     *
-     * One reading of the title is already in hand, so the questions are asked in the order that
-     * settles identity fastest: an exact ISRC, then the artist the parser named, then the reading it
-     * rejected, then the song title alone, then the title as the uploader spelled it. MusicBrainz wins
-     * on identity; the version credit the uploader typed stays in the title, because a catalogue
-     * usually holds no edit at all.
-     */
+    private class LookupPlan(
+        val artist: String,
+        val publisher: String?,
+        val swap: Boolean,
+        val spellingOnly: Boolean,
+        val namedNobody: Boolean,
+    )
+
+    private fun lookupPlan(
+        input: TitleInput,
+        parsed: ParseResult,
+        local: ScrobbleIdentity,
+        isrc: String?,
+    ): LookupPlan? {
+        val accountOnly = ScrobbleRules.actIsOnlyTheAccount(
+            local.artist, input.uploader.orEmpty(), input.publisherArtist,
+        )
+        val hasVersion = parsed.version != null
+        val typedArtist = parsed.hypotheses.firstOrNull()?.artistRaw.orEmpty()
+        val publisher = input.publisherArtist?.takeIf { credit ->
+            credit.isNotBlank() && !Text.sameLetters(credit, input.uploader.orEmpty()) &&
+                (!hasVersion || !Text.creditNames(credit).all { artist ->
+                    parsed.versionArtists.any { Text.sameLetters(artist, it) }
+                })
+        }
+        val namedNobody = if (hasVersion) {
+            typedArtist.isBlank() && publisher == null
+        } else {
+            parsed.artist.isNullOrBlank() && !accountOnly
+        }
+        val sourceArtist = if (local.source == IdentitySource.BOOTLEG || local.source == IdentitySource.VERSION_MAKER) {
+            Naming.credit(typedArtist).ifBlank { publisher ?: local.artist }
+        } else {
+            local.artist
+        }
+        val mirror = parsed.mirroredHypothesis()
+        val swap = looksSwapped(parsed, mirror)
+        // A plausible dash order can score highly from its shape alone. Verify both orders when
+        // neither the account nor the release metadata confirms the selected credit.
+        val uncheckedOrder = mirror != null && !Text.sameLetters(typedArtist, input.uploader.orEmpty()) &&
+            !Text.sameLetters(typedArtist, publisher.orEmpty())
+        val worth = ScrobbleRules.worthAskingCatalogue(
+            isrc, local.confidence, sourceArtist, swap || uncheckedOrder, namedNobody, hasVersion,
+        )
+        return if (worth || accountOnly) LookupPlan(sourceArtist, publisher, swap, !worth, namedNobody) else null
+    }
+
     private suspend fun dialogue(
         input: TitleInput,
         parsed: ParseResult,
         local: ScrobbleIdentity,
         isrc: String?,
         durationMs: Long,
-        swapSuspected: Boolean,
-        spellingOnly: Boolean = false,
-        namedNobody: Boolean = false,
+        lookup: LookupPlan,
     ): Spoken {
         val talk = MusicBrainzDialogue(musicBrainz)
-        val baseTitle = local.title.substringBefore(" (").trim()
-        // The readings the parser weighed and rejected, so the catalogue can arbitrate the orientation
-        // instead of only confirming it. Each one costs a request, so only the top two are offered.
-        val alternatives = parsed.hypotheses
-            .drop(1)
-            .filter { it.artistRaw.isNotBlank() && it.titleRaw.isNotBlank() }
-            .map { MbReading(it.artistRaw.trim(), it.titleRaw.substringBefore(" (").trim()) }
-            .distinct()
+        val baseTitle = Naming.title(parsed.baseTitle).ifEmpty { parsed.baseTitle }
+        val title = if (parsed.version == null) {
+            local.title
+        } else {
+            baseTitle + parsed.title.removePrefix(parsed.baseTitle)
+        }
         val verdict = talk.resolve(
             isrc = isrc,
-            artist = local.artist,
-            title = local.title,
+            artist = lookup.artist,
+            title = title,
             baseTitle = baseTitle,
             uploadTitle = input.title,
-            publisherArtist = input.publisherArtist,
+            publisherArtist = lookup.publisher,
             versionArtists = local.versionArtists,
             version = local.version?.canonical,
-            alternatives = alternatives,
+            alternatives = catalogueAlternatives(parsed),
             durationMs = durationMs,
-            swapSuspected = swapSuspected,
-            spellingOnly = spellingOnly,
-            namedNobody = namedNobody,
+            swapSuspected = lookup.swap,
+            spellingOnly = lookup.spellingOnly,
+            namedNobody = lookup.namedNobody,
             typedArtist = parsed.hypotheses.firstOrNull()?.artistRaw.orEmpty(),
+            selfVersionArtist = selfVersionArtist(input, parsed),
         ) ?: return Spoken(null, talk.concluded)
-        // MusicBrainz wins on who the act is, and on how the song is written when it holds this very
-        // recording. What it does not get to do is drop a version credit the uploader typed: a catalogue
-        // usually holds no edit at all, and losing the bracket would lose what the audio is.
-        val title = titleFrom(local, verdict)
-        // What the catalogue taught about this act is kept before the answer is dressed for the
-        // services: the memory is about names, and the naming pass is about how a name is written.
-        learn(verdict, typed = local.artist, uploader = input.uploader.orEmpty())
+        val keepMakerCredit = (local.source == IdentitySource.BOOTLEG || local.source == IdentitySource.VERSION_MAKER) &&
+            !Text.sameLetters(local.artist, verdict.artist)
+        val artist = if (keepMakerCredit) local.artist else verdict.artist
         return Spoken(
             named(
-                ScrobbleIdentity(
-                    artist = verdict.artist,
-                    artistCredits = Text.creditNames(verdict.artist),
-                    title = title,
+                local.copy(
+                    artist = artist,
+                    artistCredits = Text.creditNames(artist),
+                    title = titleAfterVerdict(title, baseTitle, local.version != null, verdict),
                     source = IdentitySource.MUSICBRAINZ,
-                    version = local.version,
-                    versionArtists = local.versionArtists,
                     mbid = verdict.mbid,
-                    artistMbids = verdict.artistMbids,
+                    artistMbids = if (keepMakerCredit) emptyList() else verdict.artistMbids,
                     confidence = verdict.confidence,
                     reasons = local.reasons + verdict.reasons,
                     exactMatch = verdict.exact,
@@ -385,20 +415,9 @@ class TrackNormalizer @Inject constructor(
                 )
             ),
             talk.concluded,
+            spelling = verdict.takeUnless { keepMakerCredit },
         )
     }
-
-    /**
-     * The title the scrobble will carry.
-     *
-     * The catalogue writes the song the way the world files it, and that spelling is half of what it
-     * was asked for. A version credit the uploader typed is the other half: a catalogue usually holds
-     * no edit at all, so its title may have no bracket to keep. The bracket stays unless the catalogue
-     * named this very recording — in which case its writing of it, bracket included, is the canonical
-     * one.
-     */
-    private fun titleFrom(local: ScrobbleIdentity, verdict: MbVerdict): String =
-        titleAfterVerdict(local.title, local.version?.canonical, verdict.title, verdict.exact)
 
     /**
      * Whether the parser's own reading may be the two halves the wrong way round.
@@ -414,13 +433,8 @@ class TrackNormalizer @Inject constructor(
      * set when one of those holds. It is deliberately *not* set for every dash title: a convention that
      * is usually right does not need a catalogue to confirm it.
      */
-    private fun looksSwapped(parsed: ParseResult): Boolean {
+    private fun looksSwapped(parsed: ParseResult, mirrored: Hypothesis?): Boolean {
         val best = parsed.hypotheses.firstOrNull() ?: return false
-        val winner = best.artistSide
-        val mirrored = parsed.hypotheses.drop(1).firstOrNull { other ->
-            winner != null && other.artistSide != null &&
-                other.artistSide in best.titleSides && winner in other.titleSides
-        }
         if (mirrored != null && best.score - mirrored.score < SWAP_MARGIN) return true
         return (best.features[SWAP_FEATURE] ?: 0.0) > 0.0
     }
@@ -447,7 +461,7 @@ class TrackNormalizer @Inject constructor(
         }
     }.getOrDefault(ScrobbleModel()).also { bundled = it }
 
-    private suspend fun cached(key: String): Cached = withContext(Dispatchers.IO) {
+    private suspend fun cached(key: String, local: ScrobbleIdentity): Cached = withContext(Dispatchers.IO) {
         val row = db.lookup(key) ?: return@withContext Cached.Absent
         val age = System.currentTimeMillis() - row.fetchedAt
         // A miss is remembered for a week only: MusicBrainz gains recordings, and a title that was
@@ -457,13 +471,14 @@ class TrackNormalizer @Inject constructor(
             !fresh -> Cached.Absent
             row.artist.isBlank() -> Cached.Miss
             else -> Cached.Hit(
-                ScrobbleIdentity(
+                local.copy(
                     artist = row.artist,
                     artistCredits = Text.creditNames(row.artist),
                     title = row.title,
                     source = IdentitySource.MUSICBRAINZ,
                     mbid = row.mbid.takeIf { it.isNotBlank() },
                     artistMbids = row.artistMbids.split(',').filter { it.isNotBlank() },
+                    confidence = row.score / 100.0,
                 )
             )
         }
@@ -485,9 +500,13 @@ class TrackNormalizer @Inject constructor(
         db.pruneLookups(now - HIT_TTL_MS)
     }
 
-    private fun keyFor(isrc: String?, artist: String, title: String): String =
-        if (isrc != null) "isrc:$isrc"
-        else "q:${ScrobbleRules.fold(artist)}|${ScrobbleRules.fold(title)}"
+    // Verdicts depend on the upload and its evidence. The prefix also expires results from older resolvers.
+    private fun keyFor(trackId: Long, input: TitleInput, isrc: String?, duration: Long): String =
+        listOf(input.title, input.uploader, input.publisherArtist, input.album, input.genre, isrc)
+            .joinToString(separator = "", prefix = "recording-v3:$trackId:$duration:") {
+                val value = it.orEmpty()
+                "${value.length}:$value"
+            }
 
     private fun log(track: Track, identity: ScrobbleIdentity) {
         if (!BuildConfig.DEBUG) return
@@ -630,27 +649,45 @@ class TrackNormalizer @Inject constructor(
     }
 }
 
-/**
- * The title a scrobble carries, given what the catalogue said.
- *
- * The catalogue writes the song the way the world files it, and that spelling is half of what it was
- * asked for. A version credit the uploader typed is the other half, and the catalogue usually holds
- * the record rather than the edit cut from it: `Rave Devolution(苔原 KICK Edit)` is one upload of a
- * recording the catalogue files as `Rave Devolution`, and taking its title would send the edit out as
- * the original.
- *
- * So a typed version survives unless the verdict itself carries it — its title contains the version's
- * own word — or unless the upload typed no version at all. A title the catalogue spells the same way
- * as the reading is always worth taking, because that is a spelling and not a version decision.
- */
+private fun ParseResult.mirroredHypothesis(): Hypothesis? {
+    val best = hypotheses.firstOrNull() ?: return null
+    val artistSide = best.artistSide ?: return null
+    return hypotheses.drop(1).firstOrNull { other ->
+        other.artistSide != null && other.artistSide in best.titleSides && artistSide in other.titleSides
+    }
+}
+
+internal fun catalogueAlternatives(parsed: ParseResult): List<MbReading> =
+    (listOfNotNull(parsed.mirroredHypothesis()) + parsed.hypotheses.drop(1))
+        .filter { it.artistRaw.isNotBlank() && it.titleRaw.isNotBlank() }
+        .map { MbReading(Naming.credit(it.artistRaw), Naming.title(it.titleRaw)) }
+        .distinct()
+
+internal fun selfVersionArtist(input: TitleInput, parsed: ParseResult): String? {
+    if (parsed.version != VersionType.REMIX && parsed.version != VersionType.EDIT &&
+        parsed.version != VersionType.REWORK
+    ) return null
+    val uploader = input.uploader?.takeIf { it.isNotBlank() } ?: return null
+    val maker = parsed.versionArtists.singleOrNull() ?: return null
+    if (!Text.sameLetters(uploader, maker)) return null
+    val typedArtist = parsed.hypotheses.firstOrNull()?.artistRaw.orEmpty()
+    val publisher = input.publisherArtist.orEmpty()
+    return uploader.takeIf {
+        (typedArtist.isBlank() || Text.sameLetters(it, typedArtist)) &&
+            (publisher.isBlank() || Text.sameLetters(it, publisher))
+    }
+}
+
+/** A source match can replace the base title while preserving the upload's version credit. */
 internal fun titleAfterVerdict(
     typed: String,
-    versionWord: String?,
-    verdictTitle: String,
-    verdictExact: Boolean,
+    baseTitle: String,
+    hasVersion: Boolean,
+    verdict: MbVerdict,
 ): String {
-    if (versionWord == null) return verdictTitle
-    if (Text.fold(verdictTitle) == Text.fold(typed)) return verdictTitle
-    if (!verdictExact) return typed
-    return if (Text.fold(verdictTitle).contains(Text.fold(versionWord))) verdictTitle else typed
+    if (!hasVersion || verdict.versionConfirmed) return verdict.title
+    if (verdict.sourceOnly && typed.startsWith(baseTitle)) {
+        return verdict.title + typed.removePrefix(baseTitle)
+    }
+    return typed
 }
