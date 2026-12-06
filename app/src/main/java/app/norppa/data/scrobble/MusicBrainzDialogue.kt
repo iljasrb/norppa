@@ -2,6 +2,7 @@ package app.norppa.data.scrobble
 
 import app.norppa.data.scrobble.parse.Text
 import app.norppa.data.scrobble.parse.VersionReader
+import kotlinx.coroutines.CancellationException
 
 /** What the catalogue settled, and why. */
 data class MbVerdict(
@@ -75,6 +76,26 @@ class MusicBrainzDialogue(
 
     private var asked = 0
 
+    /**
+     * A question this conversation wanted to ask and could not: the budget refused it, the deadline
+     * passed, or the request never came back.
+     *
+     * It matters because "no verdict" and "no such recording" are not the same sentence, and only the
+     * second is worth remembering — see [concluded].
+     */
+    private var inconclusive = false
+
+    /**
+     * Whether the conversation actually finished its questions and heard every answer.
+     *
+     * A caller may remember a *miss* only when this is true. A service that was down, or a budget that
+     * ran out before the question that would have answered, says nothing at all about whether the
+     * catalogue holds the recording, and caching it as "nothing there" is what kept a track filed under
+     * the uploader's own words for a week after one dropped connection.
+     */
+    var concluded = false
+        private set
+
     /** Null until the first question, so a clock that starts at zero is not mistaken for "unset". */
     private var startedAt: Long? = null
 
@@ -93,10 +114,34 @@ class MusicBrainzDialogue(
         return now - start < deadlineMs
     }
 
+    /**
+     * Whether a question may still be asked. A refusal is not an answer, so the conversation is no
+     * longer one that concluded anything — and a caller that remembers it as "nothing there" would be
+     * remembering the budget rather than the catalogue.
+     */
+    private fun askable(): Boolean {
+        if (canAsk()) return true
+        inconclusive = true
+        return false
+    }
+
+    /**
+     * One question, and its answer when there was one.
+     *
+     * Nothing here throws: a request that failed is one turn fewer, and the conversation marks itself
+     * inconclusive instead, so its silence is not mistaken for a negative answer.
+     */
     private suspend fun <T> ask(block: suspend () -> T?): T? {
-        if (!canAsk()) return null
+        if (!askable()) return null
         asked++
-        return runCatching { block() }.getOrNull()
+        return try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failed: Throwable) {
+            inconclusive = true
+            null
+        }
     }
 
     /**
@@ -110,7 +155,7 @@ class MusicBrainzDialogue(
         val key = Text.fold(name)
         if (key.isEmpty()) return null
         if (spellings.containsKey(key)) return spellings[key]
-        if (!canAsk()) return null
+        if (!askable()) return null
         val answer = ask { catalogue.artistNamed(name) }
         spellings[key] = answer
         return answer
@@ -135,6 +180,9 @@ class MusicBrainzDialogue(
      * @param swapSuspected whether the parser's own reading may be the two halves the wrong way round,
      *   which is what buys the orientation question at step 9. Nothing else does: the question is
      *   worth two requests only when the local reading is already known to be a coin toss.
+     * @param namedNobody whether the title named no act at all, so [artist] is only what the upload was
+     *   signed with. The song-alone question is then the first one asked, because a recording credited
+     *   to an account nobody claims to be is not a reading of anything.
      */
     suspend fun resolve(
         isrc: String?,
@@ -149,17 +197,22 @@ class MusicBrainzDialogue(
         durationMs: Long = 0L,
         swapSuspected: Boolean = false,
         spellingOnly: Boolean = false,
-    ): MbVerdict? {
+        namedNobody: Boolean = false,
+    ): MbVerdict? = try {
         // The reading is already the confident one; all that is in doubt is how the catalogue spells
         // an act whose only witness is the account's own name. Asking for recordings here would be
         // asking a question nobody asked and risking a new answer to it, so one artist-name question
         // is the whole conversation.
-        if (spellingOnly) return spell(artist, title)
-        settle(
-            isrc, artist, title, baseTitle, uploadTitle, publisherArtist, versionArtists, version,
-            alternatives, durationMs, swapSuspected,
-        )?.let { return it }
-        return spell(artist, title)
+        if (spellingOnly) {
+            spell(artist, title)
+        } else {
+            settle(
+                isrc, artist, title, baseTitle, uploadTitle, publisherArtist, versionArtists, version,
+                alternatives, durationMs, swapSuspected, namedNobody,
+            ) ?: spell(artist, title)
+        }
+    } finally {
+        concluded = !inconclusive
     }
 
     /** The catalogue's spelling of the credit, and nothing else. */
@@ -190,6 +243,7 @@ class MusicBrainzDialogue(
         alternatives: List<MbReading> = emptyList(),
         durationMs: Long = 0L,
         swapSuspected: Boolean = false,
+        namedNobody: Boolean = false,
     ): MbVerdict? {
         val reasons = mutableListOf<String>()
 
@@ -209,7 +263,10 @@ class MusicBrainzDialogue(
             }
         }
 
-        val our = MbReading(artist, baseTitle)
+        // An act the title never named is not a reading of the title: it is what the upload was signed
+        // with. Blanking it here is what makes the song alone the first question asked, instead of
+        // spending a request to be told the catalogue holds no such recording by that account.
+        val our = MbReading(if (namedNobody) "" else artist, baseTitle)
         val readings = (listOf(our) + alternatives)
             .filter { it.artist.isNotBlank() && it.title.isNotBlank() }
             .distinctBy { Text.fold(it.artist) + "|" + Text.fold(it.title) }

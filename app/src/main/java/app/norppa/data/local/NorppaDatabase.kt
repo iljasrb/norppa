@@ -213,6 +213,17 @@ interface NorppaDb {
     suspend fun putCanonicalArtists(rows: List<CanonicalArtistEntity>)
 
     /**
+     * Everything the catalogue has answered, forgotten: the per-track verdicts and the spellings
+     * remembered per act. Both are caches of what a public service said, so clearing them costs
+     * request time and nothing else — the next play asks again, which is the point of the setting.
+     */
+    @Query("DELETE FROM scrobble_lookup")
+    suspend fun clearLookups()
+
+    @Query("DELETE FROM canonical_artist")
+    suspend fun clearCanonicalArtists()
+
+    /**
      * Everything the app has seen that is not already in the liked set — those are learned from as
      * tracks, with their full publisher metadata, so they are left out here rather than counted twice.
      */

@@ -99,8 +99,10 @@ data class ScrobblePreview(
     /** The experimental switch is on, so the parser was asked for these names. */
     val smart: Boolean,
     /**
-     * The upload credits several acts at once, so the scrobble itself will ask MusicBrainz what the
-     * recording is filed under. The names above are the rules' answer until that comes back.
+     * The scrobble of this track will ask MusicBrainz, and this preview neither waited for that nor
+     * asked it itself: the upload credits several acts at once, the reading is too thin to ship as it
+     * stands, the act is the account's own name, or the title named no act at all — and nothing is on
+     * file for the track yet. The names above are the rules' answer until that comes back.
      */
     val pending: Boolean = false,
     /** How the answer was reached, for the player's info tab. Null when nothing was parsed. */
@@ -141,8 +143,15 @@ data class ScrobbleTrace(
     /** True while the catalogue is being asked about this very track. */
     val asking: Boolean = false,
     /**
-     * The local reading is thin enough that asking the catalogue is worth a request. The player shows
-     * the wave turning for as long as [asking] lasts; this is what starts it.
+     * An answer about this track is already on file — the catalogue's verdict, or a concluded "it holds
+     * nothing under this name". Either way the scrobble will not ask again, which is what the sheet
+     * needs to know before promising that it will.
+     */
+    val onFile: Boolean = false,
+    /**
+     * The local reading is thin enough that asking the catalogue is worth a request, and nothing is on
+     * file for it yet. The player shows the wave turning for as long as [asking] lasts; this is what
+     * starts it.
      */
     val wantsCatalogue: Boolean = false,
     /** The listener corrected this track, so nothing below was consulted. */

@@ -1,14 +1,20 @@
 package app.norppa.ui.screens
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import app.norppa.data.SettingsStore
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.repo.StreamQuota
 import app.norppa.data.repo.StreamUsage
 import app.norppa.data.scrobble.ScrobbleAccount
 import app.norppa.data.scrobble.ScrobbleAccountStore
+import app.norppa.data.scrobble.Scrobbler
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltViewModel
@@ -16,6 +22,7 @@ class SettingsViewModel @Inject constructor(
     private val settings: SettingsStore,
     accounts: ScrobbleAccountStore,
     music: MusicRepository,
+    private val scrobbler: Scrobbler,
 ) : ViewModel() {
     val stationMode: StateFlow<Boolean> = settings.stationMode
     val continueAfterQueue: StateFlow<Boolean> = settings.continueAfterQueue
@@ -36,6 +43,13 @@ class SettingsViewModel @Inject constructor(
     val scrobblePercent: StateFlow<Int> = settings.scrobblePercent
     val scrobbleCapMinutes: StateFlow<Int> = settings.scrobbleCapMinutes
 
+    /**
+     * How many times the catalogue's answers have been thrown away this session, so the advanced
+     * section can say it happened without a transient snackbar the rest of the screen does not use.
+     */
+    private val _cleared = MutableStateFlow(0)
+    val cleared: StateFlow<Int> = _cleared.asStateFlow()
+
     fun setStationMode(enabled: Boolean) = settings.setStationMode(enabled)
     fun setContinueAfterQueue(enabled: Boolean) = settings.setContinueAfterQueue(enabled)
     fun setDeviceRecents(enabled: Boolean) = settings.setDeviceRecents(enabled)
@@ -45,4 +59,12 @@ class SettingsViewModel @Inject constructor(
     fun setSmartScrobble(enabled: Boolean) = settings.setSmartScrobble(enabled)
     fun setScrobblePercent(percent: Int) = settings.setScrobblePercent(percent)
     fun setScrobbleCapMinutes(minutes: Int) = settings.setScrobbleCapMinutes(minutes)
+
+    /** Throw away what the catalogue answered: cached verdicts and remembered spellings alike. */
+    fun clearSmartScrobbleCache() {
+        viewModelScope.launch {
+            scrobbler.forgetSmartScrobbleCache()
+            _cleared.update { it + 1 }
+        }
+    }
 }

@@ -1,7 +1,9 @@
 package app.norppa.data.scrobble
 
+import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,7 +15,9 @@ import org.junit.Test
  * What is pinned here is the behaviour that took the most care: the version maker is never accepted as
  * the act, a different take is not accepted for the version that is playing, a reading the parser
  * rejected can still win when the catalogue is sure, the acts of a credit are respelled without
- * changing how many there are, and the budget and the deadline really do bound the conversation.
+ * changing how many there are, and the budget and the deadline really do bound the conversation. Also
+ * whether the conversation concluded at all: a song-only title is asked about the song alone, and a
+ * request that never came back is not the same answer as "the catalogue has nothing".
  */
 class MusicBrainzDialogueTest {
 
@@ -64,6 +68,7 @@ class MusicBrainzDialogueTest {
         alternatives: List<MbReading> = emptyList(),
         swapSuspected: Boolean = false,
         spellingOnly: Boolean = false,
+        namedNobody: Boolean = false,
     ): MbVerdict? = runBlocking {
         talk.resolve(
             isrc = isrc,
@@ -77,6 +82,7 @@ class MusicBrainzDialogueTest {
             alternatives = alternatives,
             swapSuspected = swapSuspected,
             spellingOnly = spellingOnly,
+            namedNobody = namedNobody,
         )
     }
 
@@ -101,6 +107,66 @@ class MusicBrainzDialogueTest {
         val verdict = resolve(dialogue(catalogue))
         assertEquals("Dr Donk & Invaderz", verdict?.artist)
         assertEquals("NUMBA 1", verdict?.title)
+    }
+
+    @Test
+    fun `a title that named nobody asks the song alone, and takes the act it finds`() {
+        // The upload is signed with an account name and says nothing about who the act is. Asking
+        // "recording:X AND artist:<account>" costs a request to be told no, so the song alone is the
+        // first question — and the act it comes back with is the answer.
+        val catalogue = Scripted(answer = { query ->
+            if (query.contains("recording:\"Beyond the way\"")) {
+                listOf(MbTrack("GoldenEggs", "Beyond the way", 100))
+            } else {
+                emptyList()
+            }
+        })
+        val talk = dialogue(catalogue)
+        val verdict = resolve(
+            talk,
+            artist = "Golden Eggs",
+            title = "Beyond the way",
+            baseTitle = "Beyond the way",
+            namedNobody = true,
+        )
+        assertEquals(1, catalogue.queries.size)
+        assertTrue(
+            "the account's name is not a credit to search with: ${catalogue.queries}",
+            catalogue.queries.none { it.contains("artist:") },
+        )
+        assertEquals("GoldenEggs", verdict?.artist)
+        assertTrue(talk.concluded)
+    }
+
+    @Test
+    fun `an answer that found nothing concludes`() {
+        // Enough budget and time for the whole conversation to run: every question was asked, every
+        // answer was "no", and that is a miss worth remembering.
+        val talk = dialogue(Scripted(), requests = 10, deadlineMs = 60_000L)
+        assertNull(resolve(talk))
+        assertTrue(
+            "the catalogue answered every question, and holds nothing",
+            talk.concluded,
+        )
+    }
+
+    @Test
+    fun `a request that never came back is not a conclusion`() {
+        // A service that was down says nothing about what it holds. The answer is still null, but the
+        // caller is told so it does not remember a week of "nothing there" from a dropped connection.
+        val talk = dialogue(Scripted(answer = { throw IOException("MusicBrainz did not answer") }))
+        assertNull(resolve(talk))
+        assertFalse("a failed request is not an answer", talk.concluded)
+    }
+
+    @Test
+    fun `a budget that runs out is not a conclusion either`() {
+        // One request is allowed and the first question spends it, so the questions that would have
+        // answered are refused rather than answered "no".
+        val catalogue = Scripted(answer = { emptyList() })
+        val talk = dialogue(catalogue, requests = 1)
+        assertNull(resolve(talk))
+        assertFalse("nothing to say about a catalogue that was never asked", talk.concluded)
     }
 
     @Test

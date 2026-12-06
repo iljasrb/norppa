@@ -134,10 +134,12 @@ val LocalAppActions = staticCompositionLocalOf<AppActions> { error("no AppAction
 /**
  * The bar sits on the navigation bar, edge to edge, with only its top corners rounded — the shape a
  * sheet takes when it is docked rather than floating. It is drawn by the sheet, not beside it, so the
- * radius, the colour and the elevation are the same object before and after the panel opens.
+ * radius and the colour are the same object before and after the panel opens.
+ *
+ * It carries no elevation: a docked strip is part of the screen it is docked onto, and the shadow it
+ * used to cast fell on nothing but the tab bar underneath it.
  */
 private val BarCorner = Dimens.nowPlayingCorner
-private val BarElevation = 8.dp
 
 private data class Tab(val route: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
 
@@ -382,7 +384,7 @@ fun AppRoot(
                                 cornerRadius = BarCorner,
                                 bottomCornerRadius = 0.dp,
                                 expressive = true,
-                                elevation = BarElevation,
+                                elevation = 0.dp,
                                 onClick = { state.expandSoft() },
                             ) {
                                 NowPlayingBarContent(

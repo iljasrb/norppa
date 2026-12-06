@@ -245,11 +245,22 @@ object ScrobbleRules {
     /**
      * Whether the catalogue is worth a request for this upload, given the answer we would send.
      *
-     * Four things make it worth one: an ISRC, which names the recording exactly and is what lets a
+     * Five things make it worth one: an ISRC, which names the recording exactly and is what lets a
      * service file the play against it; a reading too thin to stand on its own; a credit that lists
      * several acts at once — "A & B", "A X B" is a string no artist page answers to, so only a
-     * catalogue can split it; and an orientation the parser itself is unsure of, because only a
-     * catalogue can say whether the two halves are the wrong way round.
+     * catalogue can split it; an orientation the parser itself is unsure of, because only a catalogue
+     * can say whether the two halves are the wrong way round; and a title that named no act at all,
+     * which is the one case where the catalogue is not confirming a reading but supplying it.
+     *
+     * That last one used to be excluded by accident: a reading with no act in it carries a confidence
+     * of 1.0, because there is nothing to doubt about a decision that was never taken, and 1.0 reads
+     * as "certain" to every other test here. The answer that went out was the upload's own signature,
+     * while the question that would have found the act — the song alone — was never asked.
+     *
+     * An act that is only the account's own name is the one reading [namedNobody] must not speak for:
+     * there the act is not in doubt, only its spelling, so the caller passes the flag only when the
+     * artist field holds something other than a signature. `TrackNormalizer` is where that precedence
+     * lives, for the scrobble and for the info sheet alike.
      *
      * A confident reading of a single act that nobody doubts is still taken as final: the answer is
      * cached for months once it is bought, but a lookup for every track a listener plays is not what a
@@ -260,25 +271,33 @@ object ScrobbleRules {
         confidence: Double,
         artist: String,
         swapSuspected: Boolean = false,
-    ): Boolean = isrc != null || confidence < THIN_ENOUGH || listsSeveralActs(artist) || swapSuspected
+        namedNobody: Boolean = false,
+    ): Boolean = isrc != null || namedNobody || confidence < THIN_ENOUGH ||
+        listsSeveralActs(artist) || swapSuspected
 
     /**
      * Whether the act credited is nothing but the account's own name, with no independent witness.
      *
      * The uploader's account name is the weakest source of how an act spells itself: an account called
      * "Golden Eggs" may be filed by a catalogue as "GoldenEggs", and the difference is not something
-     * any rule about titles can see. A publisher credit is an independent witness and rules this out;
-     * so does a name that is not the account's.
+     * any rule about titles can see. A publisher credit naming something *else* is a second witness and
+     * rules this out; so does a name that is not the account's.
+     *
+     * A publisher credit that is the account's own name is not that second witness. SoundCloud fills
+     * `publisher_metadata.artist` from the uploader, so an account called "Golden Eggs" carries
+     * "Golden Eggs" there on every upload it makes: the same source saying the same thing twice is not
+     * a corroboration, and counting it as one is what kept that act scrobbling as the account.
      *
      * What it buys is one artist-name question and no recording search — see
      * [MusicBrainzDialogue.resolve]'s `spellingOnly`. The reading itself is not in doubt, so nothing
      * here is allowed to change who the act is.
      */
     fun actIsOnlyTheAccount(artist: String, uploader: String, publisherArtist: String?): Boolean {
-        if (publisherArtist != null && publisherArtist.isNotBlank()) return false
         val act = fold(artist)
         val account = fold(uploader)
         if (act.isEmpty() || account.isEmpty()) return false
+        val publisher = fold(publisherArtist.orEmpty())
+        if (publisher.isNotEmpty() && publisher != account) return false
         return act == account
     }
 

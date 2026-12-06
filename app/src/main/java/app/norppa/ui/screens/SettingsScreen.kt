@@ -108,12 +108,77 @@ fun SettingsScreen(
         Spacer(Modifier.height(8.dp))
         ScrobbleSection(viewModel, onOpenScrobbling = onScrobbling)
 
+        AdvancedSection(viewModel)
+
         // Debug builds only: what is left of the request budget is a development aid, and a
         // release should not advertise it. BuildConfig.DEBUG is a constant there, so R8 drops this
         // branch, the section and what it pulls in.
         if (BuildConfig.DEBUG) StreamQuotaSection(viewModel)
 
         AboutSection()
+    }
+}
+
+/**
+ * Housekeeping for what smart scrobbling learned from the catalogue.
+ *
+ * A verdict is cached for ninety days and a miss for a week, which is the right trade for an answer
+ * that was right and the wrong one for an answer that was not: a reading can outlive the version of
+ * the code that produced it, and there has to be a way to say "ask again". It is a cache of what a
+ * public service said, so clearing it costs request time and nothing else; the listener's own
+ * corrections are not a cache and are left alone.
+ */
+@Composable
+private fun AdvancedSection(viewModel: SettingsViewModel) {
+    val cleared by viewModel.cleared.collectAsStateWithLifecycle()
+    var confirming by remember { mutableStateOf(false) }
+
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text("Clear smart scrobble cache?") },
+            text = {
+                Text(
+                    "Forgets every title and artist the catalogue answered for, and every spelling it " +
+                        "taught, so the next play asks again. Corrections you typed in the player are kept.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirming = false
+                        viewModel.clearSmartScrobbleCache()
+                    },
+                ) { Text("Clear") }
+            },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+        )
+    }
+
+    Text(
+        "ADVANCED",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = Dimens.screenPadding, top = 24.dp, bottom = 4.dp),
+    )
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable { confirming = true }
+            .padding(horizontal = Dimens.screenPadding, vertical = 12.dp),
+    ) {
+        Text("Clear smart scrobble cache", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            if (cleared > 0) {
+                "Cleared — the next play asks the catalogue again."
+            } else {
+                "Forget what MusicBrainz said about your titles and artists, so the next play asks again."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp),
+        )
     }
 }
 

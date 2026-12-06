@@ -78,7 +78,7 @@ fun ScrobbleThinking(
         DetailRow("Title", preview.title)
         DetailRow(artistsLabel(preview.artist), preview.artist)
         trace?.version?.let { version ->
-            DetailRow("Version", versionValue(version, trace.versionArtists))
+            DetailRow(versionLabel(trace.versionArtists), versionValue(version, trace.versionArtists))
         }
         // The last row of the table is the listener's own word on it: the same row shape as the
         // fields above, so a correction is something you edit, not something you hunt for.
@@ -627,7 +627,7 @@ private fun statusOf(preview: ScrobblePreview): String? = when {
         "Your correction is remembered — this is what will be scrobbled."
     !preview.connected -> "No service connected — this is the reading that would be sent."
     !preview.smart -> "Sent as uploaded — smart scrobbling is off."
-    preview.pending -> "Several credits — MusicBrainz names this when it is scrobbled."
+    preview.pending -> "MusicBrainz settles this when it is scrobbled — the sheet cannot wait for it."
     else -> null
 }
 
@@ -647,6 +647,16 @@ private fun versionValue(version: String, artists: List<String>): String =
 private fun artistsLabel(artist: String): String {
     val count = artist.split(CREDITS).count { it.isNotBlank() }
     return if (count > 1) "Artists ($count)" else "Artist"
+}
+
+/**
+ * The version row's label, counted the way the artist row's is: a version credit usually names one
+ * maker, and when it names several ("Czyser & SRG Edit") the label says how many rather than leaving
+ * the reader to count the names in the value.
+ */
+private fun versionLabel(artists: List<String>): String {
+    val count = artists.count { it.isNotBlank() }
+    return if (count > 1) "Version artists ($count)" else "Version"
 }
 
 /** A decision is written for a log ("dash: …"); on the rail it starts like a sentence. */

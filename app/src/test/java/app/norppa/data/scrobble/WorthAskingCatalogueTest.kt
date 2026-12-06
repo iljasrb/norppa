@@ -54,6 +54,27 @@ class WorthAskingCatalogueTest {
      * credit. The reading is confident — the account is the act — but the account name is the weakest
      * witness of how the act spells itself, so one artist-name question is worth spending.
      */
+    /**
+     * A title that named no act at all. The artist field then holds only the upload's own signature, and
+     * the reading's confidence is 1.0 because there was no decision to be unsure about — which every
+     * other rule here reads as certainty, so the song-alone question that would have found the act was
+     * never asked.
+     */
+    @Test
+    fun `a title that named nobody is worth asking`() {
+        assertTrue(
+            ScrobbleRules.worthAskingCatalogue(
+                isrc = null,
+                confidence = 1.0,
+                artist = "Some Account",
+                namedNobody = true,
+            ),
+        )
+        // Without that flag a confident reading of one act is still final: the flag is about what the
+        // artist field holds, not about lowering the bar for every account.
+        assertFalse(ScrobbleRules.worthAskingCatalogue(null, 1.0, artist = "Some Account"))
+    }
+
     @Test
     fun `an act that is only the account name is worth one question`() {
         assertTrue(
@@ -92,5 +113,30 @@ class WorthAskingCatalogueTest {
             ),
         )
         assertFalse(ScrobbleRules.actIsOnlyTheAccount("", "", null))
+    }
+
+    /**
+     * The case that made the fix not work: SoundCloud fills `publisher_metadata.artist` from the
+     * uploader, so every upload by "Golden Eggs" carried "Golden Eggs" there. Counting that as an
+     * independent witness meant the account's own name was corroborated by the account, the
+     * artist-name question was never asked, and the act kept scrobbling as the account spelled it.
+     */
+    @Test
+    fun `a publisher credit that only repeats the account is not a witness`() {
+        assertTrue(
+            ScrobbleRules.actIsOnlyTheAccount(
+                artist = "Golden Eggs",
+                uploader = "Golden Eggs",
+                publisherArtist = "Golden Eggs",
+            ),
+        )
+        // Case and spacing are folded, so the echo is recognised however it is typed.
+        assertTrue(
+            ScrobbleRules.actIsOnlyTheAccount(
+                artist = "Golden Eggs",
+                uploader = "Golden Eggs",
+                publisherArtist = "golden  eggs",
+            ),
+        )
     }
 }

@@ -185,13 +185,23 @@ class Scrobbler @Inject constructor(
         val smart = settings.smartScrobble.value && settings.scrobblingEnabled.value
         val trace = if (smart) smartScrobble.trace(track) else null
         val asking = trace != null && askQuietly(track, trace)
+        // Every question the scrobble will ask and this sheet did not: a credit list no service can
+        // split from one string, a reading too thin to ship as it stands, an act whose only witness is
+        // the account's own name, and a title that named no act at all. The last two are the ones the
+        // sheet used to stay silent about, and they are exactly the ones where the artist the listener
+        // sees here is not the artist that gets scrobbled.
+        val asks = trace != null && !trace.onFile && (
+            trace.wantsCatalogue ||
+                ScrobbleRules.actIsOnlyTheAccount(audio.artist, track.artist, published)
+            )
         return ScrobblePreview(
             artist = audio.artist,
             title = audio.title,
             smart = smart,
-            // The sheet has no time for a lookup, but the scrobble will make one for a credit list.
-            pending = smart && published != null &&
-                ScrobbleRules.isXSeparated(published),
+            // Only while nothing has been heard yet: once this sheet has asked about this track — the
+            // wave turned and the answer, verdict or no verdict, is on file — the note would be saying
+            // something is still coming when it has already come.
+            pending = smart && asks && !asking && track.id !in asked,
             trace = trace?.copy(asking = asking),
             connected = accounts.accounts.value.any { it.enabled && it.connected },
         )
@@ -237,6 +247,19 @@ class Scrobbler @Inject constructor(
     suspend fun forgetCorrection(trackId: Long) {
         smartScrobble.forgetFix(trackId)
         asked.remove(trackId)
+        _answered.update { it + 1 }
+    }
+
+    /**
+     * Forget what the catalogue said: every cached verdict and every remembered spelling, plus the
+     * tracks this session considered already asked. The next play starts the conversation again.
+     *
+     * A listener's own correction is not a cached answer and survives this.
+     */
+    suspend fun forgetSmartScrobbleCache() {
+        smartScrobble.forgetLearned()
+        asked.clear()
+        askingFor = null
         _answered.update { it + 1 }
     }
 

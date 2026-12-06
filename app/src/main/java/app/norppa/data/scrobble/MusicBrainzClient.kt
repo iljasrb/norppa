@@ -29,6 +29,10 @@ import okhttp3.Response
  *
  * Extracted from [MusicBrainzClient] so the dialogue's steps and its re-ranker can be run against a
  * scripted catalogue in a unit test, with no network and no clock of its own.
+ *
+ * The contract that matters to the caller: an *answer* is a value — an empty list, or `null` for "no
+ * act of this name" — and a question that could not be asked at all throws. The two mean different
+ * things, and only the first may be remembered.
  */
 interface MbCatalogue {
     suspend fun byIsrc(isrc: String): MbTrack?
@@ -88,6 +92,9 @@ data class MbTrack(
  *    and retries at most [RETRIES] times with a growing delay.
  *  - **give up** — a malformed query (400, 500), a bad User-Agent (403) and a missing entity (404) are
  *    final. Retrying an identical query that the search server could not parse fails identically.
+ *  - **say so** — a question that went unanswered throws, so the caller can tell "the catalogue did not
+ *    answer" from "the catalogue has nothing": the two used to arrive as the same empty answer, and a
+ *    week of cached nothing was remembered from a dropped connection.
  *  - **stop when cancelled** — the call is enqueued, not executed, so a dialogue that runs out of time
  *    or is thrown away cancels the socket instead of leaving it to finish.
  *
@@ -124,7 +131,7 @@ class MusicBrainzClient @Inject constructor(
             .build()
         // An ISRC legitimately maps to several recordings (the same recording re-released); the first
         // is the one the service lists first, and any of them is exact.
-        return fetch(url.toString())?.recordings?.firstNotNullOfOrNull { it.toMbTrack() }
+        return fetch(url.toString()).recordings.firstNotNullOfOrNull { it.toMbTrack() }
     }
 
     /**
@@ -142,7 +149,7 @@ class MusicBrainzClient @Inject constructor(
             .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
             .addQueryParameter("inc", "artist-credits")
             .build()
-        return fetch(url.toString())?.recordings?.mapNotNull { it.toMbTrack() }.orEmpty()
+        return fetch(url.toString()).recordings.mapNotNull { it.toMbTrack() }
     }
 
     /**
@@ -157,24 +164,30 @@ class MusicBrainzClient @Inject constructor(
      *
      * Both `artist:` and `alias:` are asked: an uploader's name for an act is often one of the act's
      * other names, and the catalogue files the act under its own spelling of it.
+     *
+     * The question is asked in more than one spelling — see [artistQuery] — because a quoted phrase is
+     * matched as written: `artist:"Golden Eggs"` returns nothing at all for an act the catalogue files
+     * as "GoldenEggs", and a spelling that cannot be found can never be learned.
      */
     override suspend fun artistNamed(name: String): MbArtistName? {
         val written = name.trim()
         if (written.isEmpty()) return null
-        val escaped = written.escapeQuery()
         val url = HOST.toHttpUrl().newBuilder()
             .addPathSegments("ws/2/artist")
-            .addQueryParameter("query", "artist:\"$escaped\" OR alias:\"$escaped\"")
+            .addQueryParameter("query", artistQuery(written))
             .addQueryParameter("fmt", "json")
             .addQueryParameter("limit", ARTIST_CANDIDATES.toString())
             .build()
-        val found = fetch(url.toString())?.artists.orEmpty()
+        val found = fetch(url.toString()).artists
             .filter { it.score >= ARTIST_SCORE }
             .mapNotNull { it.toMbArtistName(written) }
         // An answer that is exactly the name asked about is the answer — including when it arrived as
-        // one of the act's aliases. Anything else is a near miss that still has to look like the name,
-        // or it is the catalogue's nearest popular act sitting in for one it does not hold.
+        // one of the act's aliases. Failing that, the same letters spaced the catalogue's own way
+        // ("Golden Eggs" filed as "GoldenEggs") is still this act and not a guess about which one it
+        // is; anything else is a near miss that has to look like the name, or it is the catalogue's
+        // nearest popular act sitting in for one it does not hold.
         return found.firstOrNull { it.exact }
+            ?: found.firstOrNull { Text.sameLetters(it.name, written) }
             ?: found.firstOrNull { Text.similarity(it.name, written) >= ARTIST_LOOKS_ALIKE }
     }
 
@@ -193,13 +206,17 @@ class MusicBrainzClient @Inject constructor(
     /**
      * One question, paced, retried while the service says the failure was its own, and cancelled with
      * the coroutine that asked.
+     *
+     * A question that never got an answer throws instead of returning nothing: an empty answer is a
+     * fact about the catalogue ("it holds no such recording") and a failed one is a fact about the
+     * network, and the dialogue caches the first for a week and must not cache the second at all.
      */
-    private suspend fun fetch(url: String): MbResponse? {
+    private suspend fun fetch(url: String): MbResponse {
         var attempt = 0
         while (true) {
             val answer = call(url)
             answer.body?.let { return it }
-            if (!answer.retryable || attempt >= RETRIES) return null
+            if (!answer.retryable || attempt >= RETRIES) throw IOException("MusicBrainz did not answer")
             attempt++
             // The service's own number when it gave one, and a growing guess when it did not.
             val backoff = maxOf(answer.retryAfterMs, BACKOFF_MS shl (attempt - 1))
@@ -265,14 +282,6 @@ class MusicBrainzClient @Inject constructor(
     // ---------------------------------------------------------------------------------------------
     // The payload
     // ---------------------------------------------------------------------------------------------
-
-    /** Quotes and backslashes would break the Lucene query MusicBrainz parses. */
-    private fun String.escapeQuery(): String = buildString(length) {
-        this@escapeQuery.forEach { character ->
-            if (character in LUCENE_SPECIAL) append('\\')
-            append(character)
-        }
-    }
 
     private fun MbRecording.toMbTrack(): MbTrack? {
         val artist = artistCredit.joinToString(separator = "") { it.name + it.joinphrase }.trim()
@@ -382,9 +391,6 @@ class MusicBrainzClient @Inject constructor(
 
         val MBID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
-        /** Lucene's own special characters: they are syntax unless they are escaped. */
-        val LUCENE_SPECIAL = "+-&|!(){}[]^\"~*?:\\/".toSet()
-
         /**
          * MusicBrainz asks for a real client string with somewhere to complain. A request without one
          * is answered with 403, which is a bug in the client and not something to retry.
@@ -392,3 +398,38 @@ class MusicBrainzClient @Inject constructor(
         val USER_AGENT = "norppa/${BuildConfig.VERSION_NAME} ( https://github.com/iljasrb/norppa )"
     }
 }
+
+/**
+ * The artist-name question, in every spelling worth asking at once.
+ *
+ * MusicBrainz matches a quoted name as a phrase, so the account's own spacing can hide an act the
+ * catalogue does hold: `artist:"Golden Eggs"` returns nothing at all, because that act is filed as
+ * "GoldenEggs". The name as written and the same name with its spaces closed up go into one query, so
+ * the second spelling costs neither a second request nor a second of the rate limit.
+ *
+ * The answer is still judged against the name that was *written*: an act found this way matches by its
+ * letters, which is a respelling (`Text.sameLetters`) and never an identification of a different act.
+ */
+internal fun artistQuery(written: String): String = askedSpellings(written)
+    .joinToString(" OR ") { spelling ->
+        val escaped = spelling.escapeQuery()
+        "artist:\"$escaped\" OR alias:\"$escaped\""
+    }
+
+/** The spellings of a name worth asking about: as written, and with its spaces closed up. */
+internal fun askedSpellings(written: String): List<String> {
+    val closed = written.filterNot { it.isWhitespace() }
+    if (closed.isEmpty() || closed == written) return listOf(written)
+    return listOf(written, closed)
+}
+
+/** Quotes and backslashes would break the Lucene query MusicBrainz parses. */
+internal fun String.escapeQuery(): String = buildString(length) {
+    this@escapeQuery.forEach { character ->
+        if (character in LUCENE_SPECIAL) append('\\')
+        append(character)
+    }
+}
+
+/** Lucene's own special characters: they are syntax unless they are escaped. */
+private val LUCENE_SPECIAL = "+-&|!(){}[]^\"~*?:\\/".toSet()

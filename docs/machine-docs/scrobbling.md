@@ -130,7 +130,8 @@ answered it.
 1. an ISRC, which names the recording exactly;
 2. the act and the song;
 3. the reading the parser rejected, when it lost by a whisker;
-4. the song alone, re-ranked against every reading;
+4. the song alone, re-ranked against every reading — and asked *first* when the title named nobody,
+   because an act the upload was signed with is not a reading of anything;
 5. the act alone, which says whether a dash prefix is a real act;
 6. the upload as typed, for when the cleaning was wrong;
 7. the title with its version attached, which is how an edit finds its parent;
@@ -143,11 +144,22 @@ answered it.
 10. the spelling of each act, which only moves letters, spaces, case or punctuation.
 
 A reading that is already confident is normally never asked about. The exception is an act whose only
-witness is the account's own name — no publisher credit, and the credited name is the uploader's once
-folded (`ScrobbleRules.actIsOnlyTheAccount`). An account called "Golden Eggs" may be filed as
-"GoldenEggs", and no rule about titles can see that. That case gets `resolve(spellingOnly = true)`: one
-artist-name question, no recording search, and no chance of the song being replaced by an answer nobody
-asked for. It is the difference between fixing a spelling and re-identifying a track.
+witness is the account's own name — the credited name is the uploader's once folded, and any publisher
+credit names something else (`ScrobbleRules.actIsOnlyTheAccount`). A publisher credit that only repeats
+the account is *not* that second witness: SoundCloud fills `publisher_metadata.artist` from the
+uploader, so an account called "Golden Eggs" carries "Golden Eggs" there on every upload it makes, and
+counting the account's echo as corroboration kept that act scrobbling as the account. The case that is
+left gets `resolve(spellingOnly = true)`: one artist-name question, no recording search, and no chance
+of the song being replaced by an answer nobody asked for. It is the difference between fixing a
+spelling and re-identifying a track.
+
+The artist-name question is asked in more than one spelling in a single request
+(`artistQuery`): the name as written, and the same name with its spaces closed up
+(`askedSpellings`). MusicBrainz matches a quoted phrase as written, so `artist:"Golden Eggs"` returns
+nothing at all for an act it files as "GoldenEggs" — a question that cannot be answered teaches nothing.
+What comes back is still judged against the name that was written: an exact name (or alias) first, then
+the same letters (`Text.sameLetters`), then resemblance. An act found by its letters is a respelling and
+never an identification.
 
 A hit is accepted only when the local re-rank prefers it by a margin over every alternative. The one
 exception is an **exact** hit — the catalogue returned this very act and song, folded comparison — which
@@ -167,12 +179,25 @@ style of" or lullaby recording is the same song by somebody else. Either is drop
 itself said what it was.
 
 A hit is cached for 90 days and a miss for 7, keyed by ISRC or folded artist and title, so a wrong
-verdict sticks and a recording added later waits a week. Now-playing never looks anything up: it goes
-out with the local reading so it appears with the track.
+verdict sticks and a recording added later waits a week. A miss is only written when the dialogue
+`concluded`: every question it wanted to ask was asked and every one came back. A service that was down,
+or a budget spent before the question that would have answered, used to arrive as the same empty answer
+and be remembered as "the catalogue has nothing" — and because a cached miss short-circuits before the
+lookup does, that track could not even try again on its next play. So an unanswered question is a turn
+fewer and nothing more: `MbCatalogue` throws when it could not ask, which is what keeps "no answer" and
+"no such recording" apart. Now-playing never looks anything up: it goes out with the local reading so it
+appears with the track. Because a wrong verdict outlives the version of
+the code that made it, Settings → Advanced has one row that throws the cache away
+(`Scrobbler.forgetSmartScrobbleCache`: the cached verdicts, the remembered spellings, and the tracks
+this session counted as already asked). A listener's own correction is not a cache and is kept.
 
 Whether the catalogue is asked at all is `ScrobbleRules.worthAskingCatalogue`: an ISRC, a reading under
-0.88 confidence, a credit naming several acts, or an orientation the parser doubts. A confident reading
-of one act that nobody doubts is final — the answer is cached once bought, but a lookup per play is not
+0.88 confidence, a credit naming several acts, an orientation the parser doubts, or a title that named
+no act at all (`namedNobody`). That last one used to be excluded by accident: a reading with no act in it
+carries a confidence of 1.0, because there is nothing to doubt about a decision that was never taken, and
+1.0 reads as certainty to every other rule. The answer that went out was the upload's own signature while
+the one question that would have found the act — the song alone — was never asked. A confident reading of
+one act that nobody doubts is still final: the answer is cached once bought, but a lookup per play is not
 what a one-request-per-second public service is for.
 
 ## The spelling memory
@@ -190,7 +215,10 @@ Nothing else is remembered: a low-confidence spelling (`SPELLING_CONFIDENCE`) ch
 teaches nothing, because it is a correction and not a fact. `TrackNormalizer.applyMemory` writes a
 remembered name over a reading only when the names are the same letters (`Text.sameLetters`), so a
 stale row can never rename a different act. The memory is read once per process, extended as answers
-arrive, and applies offline: a track played with no network still leaves with the known spelling.
+arrive, and applies offline: a track played with no network still leaves with the known spelling. It
+applies to a cached verdict as well as to a fresh reading — a verdict on file outlives the row that
+taught the spelling, and a cached hit that skipped the memory would put one act back under the spelling
+the catalogue has since corrected.
 
 ## How an artist and a title are written
 
@@ -259,6 +287,15 @@ through one step per piece of the title the parser used to `MusicBrainz` (the re
 while it is being asked, or `no verdict`), taken from `ParseResult.chunks` so the player and the log
 tell the same story; and a weight graph of every term the winning reading was scored with, as diverging
 bars from a centre axis.
+
+The sheet is worked out without the network, so it says so when the scrobble will ask:
+`ScrobblePreview.pending` covers every reading the scrobble takes to the catalogue and the sheet did not —
+a credit list, a thin reading, an act whose only witness is the account's own name, and a title that named
+no act. It is the one place where the artist shown here is not the artist that gets scrobbled, so it is
+stated rather than implied. It is only said while it is still true: once an answer is on file for this
+track — the verdict, or a concluded "nothing under this name" — the scrobble will not ask again, so the
+note goes and the timeline keeps its `no verdict`. `ScrobbleTrace.onFile` is that fact, and it is also
+what stops the sheet from asking the same track twice, once per session.
 
 ## Measurement
 

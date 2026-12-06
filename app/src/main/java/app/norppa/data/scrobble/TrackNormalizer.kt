@@ -48,6 +48,21 @@ class TrackNormalizer @Inject constructor(
         samplesSinceBuild = 0
     }
 
+    /**
+     * Forget every answer the catalogue gave: the verdict cached per track, and the spelling
+     * remembered per act.
+     *
+     * A verdict is kept for ninety days and a miss for seven, which is the right trade for an answer
+     * that was right and the wrong one for an answer that was not — a wrong reading would otherwise
+     * outlive the version of the code that made it. What is not touched is the listener's own
+     * correction: that is not a cache of anything.
+     */
+    suspend fun forgetLearned() = withContext(Dispatchers.IO) {
+        db.clearLookups()
+        db.clearCanonicalArtists()
+        spellings = null
+    }
+
 
     /**
      * [count] more tracks were seen — a mix opened, a station extended, the feed refreshed — so the
@@ -80,7 +95,10 @@ class TrackNormalizer @Inject constructor(
         val isrc = (track.isrc ?: track.publisher_metadata?.isrc)?.trim()?.takeIf { it.isNotEmpty() }
         val key = keyFor(isrc, local.artist, local.title)
         when (val cached = cached(key)) {
-            is Cached.Hit -> return named(cached.identity)
+            // A verdict on file is a verdict, and the memory outranks it: an act learned to be spelled
+            // another way since that row was written is written the newly learned way here too, or two
+            // uploads of one act leave as two artist pages, which is the whole reason the memory exists.
+            is Cached.Hit -> return spelledTheRememberedWay(cached.identity, track.artist)
             Cached.Miss -> return local
             Cached.Absent -> Unit
         }
@@ -88,7 +106,6 @@ class TrackNormalizer @Inject constructor(
         // keeps its own answer.
         if (!allowNetwork) return local
         val swap = looksSwapped(parsed)
-        val worth = ScrobbleRules.worthAskingCatalogue(isrc, local.confidence, local.artist, swap)
         // An act whose only witness is the account's own name is worth one artist-name question even
         // when the reading itself is confident: the account is a weak source of how an act spells
         // itself, and that is the whole Golden Eggs / GoldenEggs case.
@@ -97,15 +114,32 @@ class TrackNormalizer @Inject constructor(
             uploader = track.artist,
             publisherArtist = input.publisherArtist,
         )
+        // A title that named no act is the case the song-alone question exists for: the artist field
+        // then holds nothing but the upload's own signature. Unless that signature is the account's own
+        // name — there the act is not in doubt, only how it is spelled, and a recording search would
+        // answer a different question ("which record was this cut from") with a different act.
+        val namedNobody = parsed.artist.isNullOrBlank() && !accountOnly
+        val worth = ScrobbleRules.worthAskingCatalogue(
+            isrc = isrc,
+            confidence = local.confidence,
+            artist = local.artist,
+            swapSuspected = swap,
+            namedNobody = namedNobody,
+        )
         if (!worth && !accountOnly) return local
 
-        val found = dialogue(
+        val spoken = dialogue(
             input, parsed, local, isrc, (track.full_duration ?: track.duration).coerceAtLeast(0L), swap,
             spellingOnly = !worth,
+            namedNobody = namedNobody,
         )
-        remember(key, found)
-        found?.let { log(track, it) }
-        return found?.let { spelledTheRememberedWay(named(it), track.artist) } ?: local
+        // A verdict is an answer and is kept. A miss is only an answer when the catalogue actually
+        // heard every question: a service that was down, or a budget that ran out first, used to be
+        // remembered as "nothing there" for a week — and, worse, the cached miss short-circuits above,
+        // so the track could not even try again on the next play.
+        if (spoken.identity != null || spoken.concluded) remember(key, spoken.identity)
+        spoken.identity?.let { log(track, it) }
+        return spoken.identity?.let { spelledTheRememberedWay(named(it), track.artist) } ?: local
     }
 
     /**
@@ -158,7 +192,8 @@ class TrackNormalizer @Inject constructor(
             local(parsed, track.publisher_metadata?.artist ?: track.artist),
             track.artist,
         )
-        val cachedHit = cached(keyFor(isrc, local.artist, local.title)) as? Cached.Hit
+        val onFile = cached(keyFor(isrc, local.artist, local.title))
+        val cachedHit = onFile as? Cached.Hit
 
         // Every weight the winning reading was scored on, heaviest first. The feature map carries the
         // raw indicator; the weight it was read with is what turns it into the contribution the sheet
@@ -190,12 +225,22 @@ class TrackNormalizer @Inject constructor(
             versionArtists = parsed.versionArtists,
             stages = stages,
             reasons = parsed.reasons,
-            // Unfiled, and worth one bounded conversation: the sheet turns the wave for it.
-            wantsCatalogue = cachedHit == null && ScrobbleRules.worthAskingCatalogue(
+            // An answer is on file — the verdict, or a concluded "nothing under this name" — so the
+            // scrobble will not ask again and neither should the sheet.
+            onFile = onFile != Cached.Absent,
+            // Unfiled, and worth one bounded conversation: the sheet turns the wave for it. The same
+            // precedence the scrobble uses — a title that named nobody buys the song-alone question
+            // unless the account's own name is what stands in for the act.
+            wantsCatalogue = onFile == Cached.Absent && ScrobbleRules.worthAskingCatalogue(
                 isrc = isrc,
                 confidence = parsed.confidence,
                 artist = local.artist,
                 swapSuspected = looksSwapped(parsed),
+                namedNobody = parsed.artist.isNullOrBlank() && !ScrobbleRules.actIsOnlyTheAccount(
+                    artist = local.artist,
+                    uploader = track.artist,
+                    publisherArtist = track.publisher_metadata?.artist,
+                ),
             ),
         )
     }
@@ -266,6 +311,12 @@ class TrackNormalizer @Inject constructor(
     }
 
     /**
+     * The bounded MusicBrainz dialogue, as it comes back: what it settled, and whether it settled
+     * anything at all rather than being cut short.
+     */
+    private class Spoken(val identity: ScrobbleIdentity?, val concluded: Boolean)
+
+    /**
      * The bounded MusicBrainz dialogue.
      *
      * One reading of the title is already in hand, so the questions are asked in the order that
@@ -282,7 +333,8 @@ class TrackNormalizer @Inject constructor(
         durationMs: Long,
         swapSuspected: Boolean,
         spellingOnly: Boolean = false,
-    ): ScrobbleIdentity? {
+        namedNobody: Boolean = false,
+    ): Spoken {
         val talk = MusicBrainzDialogue(musicBrainz)
         val baseTitle = local.title.substringBefore(" (").trim()
         // The readings the parser weighed and rejected, so the catalogue can arbitrate the orientation
@@ -305,7 +357,8 @@ class TrackNormalizer @Inject constructor(
             durationMs = durationMs,
             swapSuspected = swapSuspected,
             spellingOnly = spellingOnly,
-        ) ?: return null
+            namedNobody = namedNobody,
+        ) ?: return Spoken(null, talk.concluded)
         // MusicBrainz wins on who the act is, and on how the song is written when it holds this very
         // recording. What it does not get to do is drop a version credit the uploader typed: a catalogue
         // usually holds no edit at all, and losing the bracket would lose what the audio is.
@@ -313,21 +366,24 @@ class TrackNormalizer @Inject constructor(
         // What the catalogue taught about this act is kept before the answer is dressed for the
         // services: the memory is about names, and the naming pass is about how a name is written.
         learn(verdict, typed = local.artist, uploader = input.uploader.orEmpty())
-        return named(
-            ScrobbleIdentity(
-                artist = verdict.artist,
-                artistCredits = Text.creditNames(verdict.artist),
-                title = title,
-                source = IdentitySource.MUSICBRAINZ,
-                version = local.version,
-                versionArtists = local.versionArtists,
-                mbid = verdict.mbid,
-                artistMbids = verdict.artistMbids,
-                confidence = verdict.confidence,
-                reasons = local.reasons + verdict.reasons,
-                exactMatch = verdict.exact,
-                foldEqual = verdict.foldEqual,
-            )
+        return Spoken(
+            named(
+                ScrobbleIdentity(
+                    artist = verdict.artist,
+                    artistCredits = Text.creditNames(verdict.artist),
+                    title = title,
+                    source = IdentitySource.MUSICBRAINZ,
+                    version = local.version,
+                    versionArtists = local.versionArtists,
+                    mbid = verdict.mbid,
+                    artistMbids = verdict.artistMbids,
+                    confidence = verdict.confidence,
+                    reasons = local.reasons + verdict.reasons,
+                    exactMatch = verdict.exact,
+                    foldEqual = verdict.foldEqual,
+                )
+            ),
+            talk.concluded,
         )
     }
 
