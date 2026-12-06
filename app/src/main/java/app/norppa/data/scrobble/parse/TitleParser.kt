@@ -29,6 +29,12 @@ internal class TitleParser(
         RegexOption.IGNORE_CASE,
     )
     private val leadingNumber = Regex("^\\s*(?:\\d{1,2}[.)]\\s*)+")
+
+    /** The last dash separator in a title, whose right side may be a bare version head. */
+    private val DASH_AFTER = Regex("\\s-\\s|\\s*[–—]\\s*")
+
+    /** The version heads that turn a dash into a version separator. Never act names. */
+    private val DASH_VERSION_TYPES = setOf(VersionType.SLOWED, VersionType.SPED_UP, VersionType.NIGHTCORE)
     /**
      * Quote marks that wrap a title, and the mark that closes each. Apostrophes are not here: they end
      * real names ("Sick 'o Pussies") and are never packaging.
@@ -102,9 +108,9 @@ internal class TitleParser(
         best.notes.forEach { reasons += it }
 
         // The stages of the version, and who owns the audio because of them.
-        val chain = reading.versions + bareVersionOf(best.titleRaw, reading).let {
+        val chain = (reading.versions + bareVersionOf(best.titleRaw, reading).let {
             if (it == null) emptyList() else listOf(it)
-        }
+        }).map { credit -> credit.copy(makers = credit.makers.filterNot { isGenreTag(it, input.genre) }) }
         val ownership = ownership(chain, best, uploaderName, publisher, reading.versions.isNotEmpty(), reasons)
 
         val baseArtist = ownership.artist
@@ -184,8 +190,37 @@ internal class TitleParser(
         enum class Kind { TEXT, VERSION, JUNK }
     }
 
+    /**
+     * `Song - Slowed` is one song and its version, not an act and a song.
+     *
+     * A spaced dash reads as act-before-song, so `Noite De Esmeralda - Slowed` was filed under an act
+     * called "Noite De Esmeralda" and a song called "Slowed": two pages that never existed. The right
+     * side settles it when the whole of it is a version head, so the dash becomes a version separator,
+     * the reading follows as usual, and the version is written where a version belongs.
+     *
+     * Only the speed markers are read this way, and the label set is why. Of the titles there that put
+     * a bare version word after a dash, most mean it as the act: `Karmasutra (Punk Funk Dub) - Mashup`
+     * is an act called "Mashup", and so are "Version", "Demo", "Live", "Original", "VIP" and "Ext" —
+     * the same words the lexicon holds as version types. Slowed, sped up and nightcore are not names
+     * anybody uploads under, so those three are the only heads that turn a dash into a version.
+     *
+     * A word the vocabulary holds as an act is left alone even then: the shipped vocabulary is the
+     * only witness that can outrank this rule.
+     */
+    private fun dashVersionAsGroup(title: String): String {
+        val dash = DASH_AFTER.findAll(title).lastOrNull()
+            ?.takeIf { it.range.last + 1 < title.length } ?: return title
+        val head = title.substring(dash.range.last + 1).trim()
+        if (head.isEmpty() || head.any { it in "()[]{}\"'“”«»|/" }) return title
+        if (VersionLexicon.typeOf(head) !in DASH_VERSION_TYPES) return title
+        if (Text.fold(head) in model.knownArtists) return title
+        val song = title.substring(0, dash.range.first).trim()
+        if (song.isEmpty()) return title
+        return "$song ($head)"
+    }
+
     private fun read(title: String): Reading {
-        val spans = SpanScanner.scan(title)
+        val spans = SpanScanner.scan(dashVersionAsGroup(title))
         val sides = mutableListOf<String>()
         val versions = mutableListOf<VersionCredit>()
         val junk = mutableListOf<String>()
@@ -755,7 +790,7 @@ internal class TitleParser(
      */
     fun normaliseCredit(artist: String): String {
         if (model.knownArtists.contains(Text.fold(artist))) return Text.collapse(artist).trim()
-        val cleaned = VersionLexicon.producerCredit.split(artist).first()
+        val cleaned = VersionLexicon.producerCredit.split(VersionLexicon.versionTail.replace(artist, " ")).first()
         val split = VersionLexicon.joiners.split(cleaned)
         if (split.size <= 1) return Text.collapse(cleaned).trim(' ', ',', ';', '-', '–', '—')
         return split.map { it.trim(' ', ',', ';', '-', '–', '—') }
@@ -771,6 +806,22 @@ internal class TitleParser(
      *   are cut and the mined list is left alone: it holds words like "underground" and "records" that
      *   do end real acts ("The Velvet Underground").
      */
+    /**
+     * The words of the upload's genre that can be a tag: anything shorter than three characters is left
+     * alone, because it would match initials.
+     */
+    private fun genreTags(genre: String?): Set<String> =
+        Text.fold(genre.orEmpty()).split(' ').filter { it.length >= 3 }.toSet()
+
+    /**
+     * Whether a name is the upload's own genre rather than a person: "[Uptempo Bootleg]" on an Uptempo
+     * track names the take, not a maker, and reading it as one files the play under "Uptempo".
+     */
+    private fun isGenreTag(name: String, genre: String?): Boolean {
+        val tags = genreTags(genre)
+        return tags.isNotEmpty() && Text.fold(name) in tags
+    }
+
     private fun stripDecorations(artist: String, corroborated: Boolean): String {
         val parts = VersionLexicon.joiners.split(artist).map { it.trim() }.filter { it.isNotEmpty() }
         val trimmed = parts.map { part ->
@@ -796,12 +847,19 @@ internal class TitleParser(
      * because it would match initials. The title keeps its words: the tag was added to the credit.
      */
     private fun stripGenre(artist: String, genre: String?): String {
-        val tags = Text.fold(genre.orEmpty()).split(' ').filter { it.length >= 3 }.toSet()
+        val tags = genreTags(genre)
         if (tags.isEmpty()) return artist
         val parts = VersionLexicon.joiners.split(artist).map { it.trim() }.filter { it.isNotEmpty() }
         val kept = parts.map { part ->
             val words = Text.words(part)
-            if (words.size > 1 && Text.fold(words.last()) in tags) words.dropLast(1).joinToString(" ") else part
+            // "Panda Eyes" on an upload whose genre field says "Panda Eyes" is the act, not a tag: every
+            // word of it is a genre word, so there is no tagged name left underneath to strip down to.
+            val isGenreItself = words.all { Text.fold(it) in tags }
+            if (!isGenreItself && words.size > 1 && Text.fold(words.last()) in tags) {
+                words.dropLast(1).joinToString(" ")
+            } else {
+                part
+            }
         }
         return kept.joinToString(" & ")
     }

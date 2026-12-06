@@ -586,4 +586,109 @@ class ScrobbleParserTest {
         val greek = parser.parse(TitleInput("Track", "VIENCΛ", "VIENCA"))
         assertEquals(latin.artist, greek.artist)
     }
+
+    // ---- a version word after the dash is a version, not a song ----
+
+    @Test
+    fun `a bare version after the dash becomes a version of the song`() {
+        assertIdentity(
+            title = "Noite De Esmeralda - Slowed",
+            uploader = "MC LOCKED",
+            artist = "MC LOCKED",
+            song = "Noite De Esmeralda (Slowed)",
+        )
+    }
+
+    @Test
+    fun `the version after the dash carries its type`() {
+        val sped = parse("Some Song - Sped Up", uploader = "Some Account")
+        assertEquals("Some Song (Sped Up)", sped.title)
+        assertEquals(VersionType.SPED_UP, sped.version)
+
+        val reverb = parse("Some Song - Slowed + Reverb", uploader = "Some Account")
+        assertEquals("Some Song (Slowed & Reverb)", reverb.title)
+        assertEquals(VersionType.SLOWED, reverb.version)
+    }
+
+    @Test
+    fun `an em dash before a version reads the same way`() {
+        assertIdentity(
+            title = "Noite De Esmeralda – Slowed",
+            uploader = "MC LOCKED",
+            artist = "MC LOCKED",
+            song = "Noite De Esmeralda (Slowed)",
+        )
+    }
+
+    @Test
+    fun `a dash before a real act name is still an act`() {
+        assertIdentity(
+            title = "Spring - Mr. Polska",
+            uploader = "Mr. Polska",
+            artist = "Mr. Polska",
+            song = "Spring",
+        )
+    }
+
+    // ---- a plus glued into a name is not a credit separator ----
+
+    @Test
+    fun `a plus with no spaces is part of the act name`() {
+        assertEquals(listOf("t+pazolite"), Text.creditNames("t+pazolite"))
+        assertEquals(listOf("t", "pazolite"), Text.creditNames("t + pazolite"))
+    }
+
+    @Test
+    fun `an act whose name holds a plus stays one credit`() {
+        val r = parse(
+            "t+pazolite - Rave Devolution(苔原 KICK Edit)",
+            uploader = "苔原",
+            publisher = "苔原",
+        )
+        assertEquals("t+pazolite", r.artist)
+        assertEquals(listOf("t+pazolite"), r.artistCredits)
+        assertEquals("Rave Devolution (苔原 KICK Edit)", r.title)
+        assertEquals(VersionType.EDIT, r.version)
+    }
+
+    // ---- the upload's own metadata is not part of a name ----
+
+    @Test
+    fun `a remix line inside a publisher credit does not cut the act name`() {
+        val r = parse(
+            "Spider Dance (Camellia Remix)",
+            uploader = "FPSK",
+            publisher = "Toby Fox (remixed by Camellia)",
+            genre = "Drumstep",
+        )
+        assertEquals("Toby Fox", r.artist)
+        assertEquals("Spider Dance (Camellia Remix)", r.title)
+        assertEquals(VersionType.REMIX, r.version)
+    }
+
+    @Test
+    fun `a genre that is the whole act does not shorten it`() {
+        val r = parse(
+            "Panda Eyes x Teminite - Highscore",
+            uploader = "Panda Eyes",
+            publisher = "Panda Eyes, Teminite",
+            genre = "Panda Eyes",
+        )
+        assertEquals("Panda Eyes & Teminite", r.artist)
+        assertEquals(listOf("Panda Eyes", "Teminite"), r.artistCredits)
+        assertEquals("Highscore", r.title)
+    }
+
+    @Test
+    fun `the genre inside a version bracket is not a maker`() {
+        val r = parse(
+            "NIMDA - RENEGADE BXSTARD [Uptempo Bootleg]",
+            uploader = "NIMDA",
+            genre = "Uptempo",
+        )
+        assertEquals("NIMDA", r.artist)
+        assertEquals("RENEGADE BXSTARD (Uptempo Bootleg)", r.title)
+        assertEquals(VersionType.BOOTLEG, r.version)
+        assertEquals(emptyList<String>(), r.versionArtists)
+    }
 }

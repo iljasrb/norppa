@@ -102,10 +102,10 @@ distribution that the app sees:
 
 | table | full split, artist / title / both | 479 real SoundCloud uploads, artist / title / both |
 |---|---|---|
-| hand-set (ships) | 98.4 % / 99.2 % / 98.0 % | **59.3 % / 31.1 % / 21.3 %** |
+| hand-set (ships) | 98.4 % / 99.2 % / 98.1 % | **59.3 % / 31.1 % / 21.3 %** |
 | fitted | **98.7 % / 99.5 % / 98.3 %** | 57.2 % / 30.1 % / 20.9 % |
 
-`measurements/eval-v4-fixes.txt`, `eval-v4-fixes-fitted.txt`, `eval-silver-hand-set.txt` and
+`measurements/eval-v5.txt`, `eval-v4-fixes-fitted.txt`, `eval-silver-hand-set.txt` and
 `eval-silver-fitted.txt` hold those four runs. The fit wins on the catalogue rows. It loses where the
 parser meets uploads. It also inverts a designed prior: `titleIsKnownArtist` goes from -1.6 to +0.17. The
 prior "the side that the parser keeps as a song is itself a known act" then stops arguing that the dash is
@@ -342,9 +342,10 @@ Harness knobs:
 - `SCROBBLE_WEIGHTS_IN` scores a fitted table on the same held-out rows as the shipped one.
 
 On the full held-out split of `mb_version.jsonl` (138 605 rows), the shipped parser measures artist field
-exact 98.4 %, credit as a set 98.4 %, title exact 99.2 % and both exact 98.0 %. The same rows with smart
+exact 98.4 %, credit as a set 98.4 %, title exact 99.2 % and both exact 98.1 %. The same rows with smart
 scrobbling off give 50.4 % artist and 3.1 % both. That difference is the worth of the feature. The runs are
-in `measurements/`. `eval-v4-fixes.txt` is the current parser. `eval-v4-final.txt` is the parser before the
+in `measurements/`. `eval-v5.txt` is the current parser. `eval-v4-fixes.txt` is the parser before the
+upload metadata rules were read as rules. `eval-v4-final.txt` is the parser before the
 read-it-as-typed fixes. `eval-v4-fitted.txt` uses the fitted weight table on the older parser. `eval-v1…v3`
 are older passes.
 

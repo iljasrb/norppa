@@ -396,11 +396,8 @@ class TrackNormalizer @Inject constructor(
      * named this very recording — in which case its writing of it, bracket included, is the canonical
      * one.
      */
-    private fun titleFrom(local: ScrobbleIdentity, verdict: MbVerdict): String {
-        if (local.version == null || verdict.exact) return verdict.title
-        if (Text.fold(verdict.title) == Text.fold(local.title)) return verdict.title
-        return local.title
-    }
+    private fun titleFrom(local: ScrobbleIdentity, verdict: MbVerdict): String =
+        titleAfterVerdict(local.title, local.version?.canonical, verdict.title, verdict.exact)
 
     /**
      * Whether the parser's own reading may be the two halves the wrong way round.
@@ -630,4 +627,29 @@ class TrackNormalizer @Inject constructor(
          */
         private const val SWAP_MARGIN = 0.6
     }
+}
+
+/**
+ * The title a scrobble carries, given what the catalogue said.
+ *
+ * The catalogue writes the song the way the world files it, and that spelling is half of what it was
+ * asked for. A version credit the uploader typed is the other half, and the catalogue usually holds
+ * the record rather than the edit cut from it: `Rave Devolution(苔原 KICK Edit)` is one upload of a
+ * recording the catalogue files as `Rave Devolution`, and taking its title would send the edit out as
+ * the original.
+ *
+ * So a typed version survives unless the verdict itself carries it — its title contains the version's
+ * own word — or unless the upload typed no version at all. A title the catalogue spells the same way
+ * as the reading is always worth taking, because that is a spelling and not a version decision.
+ */
+internal fun titleAfterVerdict(
+    typed: String,
+    versionWord: String?,
+    verdictTitle: String,
+    verdictExact: Boolean,
+): String {
+    if (versionWord == null) return verdictTitle
+    if (Text.fold(verdictTitle) == Text.fold(typed)) return verdictTitle
+    if (!verdictExact) return typed
+    return if (Text.fold(verdictTitle).contains(Text.fold(versionWord))) verdictTitle else typed
 }

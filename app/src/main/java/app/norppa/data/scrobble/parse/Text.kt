@@ -31,9 +31,12 @@ internal object Text {
      * The same separators for splitting a *display* string, minus the bare ". " — "Dr. Donk" is one
      * act, and a period followed by a space is not a credit separator. "featuring" is not one either:
      * MusicBrainz files "The Tamperer featuring Maya" as one act's name.
+     *
+     * A "+" splits only when it is spaced: "t+pazolite" is one act with a plus in the name, and it is
+     * an act the catalogue holds, so splitting it sends half a name to every service.
      */
     private val CREDIT_NAME_SPLIT = Regex(
-        "\\s*(?:,|;|&|\\bx\\b|×|/|\\+|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
+        "\\s*(?:,|;|&|\\bx\\b|×|/|(?<=\\s)\\+(?=\\s)|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
         RegexOption.IGNORE_CASE,
     )
 

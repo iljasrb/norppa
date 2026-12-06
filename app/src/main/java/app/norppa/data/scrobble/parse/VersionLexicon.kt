@@ -253,9 +253,21 @@ internal object VersionLexicon {
     /** A bracket that is only a year, a catalogue number or a key. */
     val bareNumber: Regex = Regex("^\\s*(?:\\d{2,4}|[A-Z]{1,4}[- ]?\\d{1,4}|[A-G][#b]?\\s*minor|[A-G][#b]?\\s*major)\\s*$")
 
-    /** "prod. by X" credits the producer, who is not the artist and not the version maker. */
+    /**
+     * "prod. by X" credits the producer, who is not the artist and not the version maker.
+     *
+     * The word boundary is load-bearing: without it "mix(ed) by" matches inside "remixed by", and the
+     * publisher credit "Toby Fox (remixed by Camellia)" was cut to "Toby Fox (re" — a name that belongs
+     * to nobody. A verb has to start a word to be a credit.
+     */
     val producerCredit: Regex = Regex(
-        "\\s*(?:prod\\.?(?:uced)?\\s*(?:by)?|produced\\s*by|mix(?:ed)?\\s*by|master(?:ed)?\\s*by)\\s+",
+        "\\s*\\b(?:prod\\.?(?:uced)?\\s*(?:by)?|produced\\s*by|mix(?:ed)?\\s*by|master(?:ed)?\\s*by)\\s+",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** `(remixed by X)`, `(prod. Y)` and friends: a credit line inside a bracket, never part of a name. */
+    val versionTail: Regex = Regex(
+        "\\s*\\((?:remixed|remix|prod\\.?|produced)\\b[^)]*\\)",
         RegexOption.IGNORE_CASE,
     )
 

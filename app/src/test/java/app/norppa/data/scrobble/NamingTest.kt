@@ -72,4 +72,58 @@ class NamingTest {
         assertEquals("", Naming.credit(""))
         assertEquals("", Naming.title("   "))
     }
+
+    // ---- a catalogue verdict may not swallow a version the uploader typed ----
+
+    @Test
+    fun `an exact hit on the song keeps the version the uploader typed`() {
+        assertEquals(
+            "Rave Devolution (苔原 KICK Edit)",
+            titleAfterVerdict(
+                typed = "Rave Devolution (苔原 KICK Edit)",
+                versionWord = "Edit",
+                verdictTitle = "Rave Devolution",
+                verdictExact = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `a verdict that carries the version itself wins`() {
+        assertEquals(
+            "Rave Devolution (Kick Edit)",
+            titleAfterVerdict(
+                typed = "Rave Devolution (苔原 KICK Edit)",
+                versionWord = "Edit",
+                verdictTitle = "Rave Devolution (Kick Edit)",
+                verdictExact = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `an upload with no version takes the catalogue title`() {
+        assertEquals(
+            "Rave Devolution",
+            titleAfterVerdict(
+                typed = "rave devolution",
+                versionWord = null,
+                verdictTitle = "Rave Devolution",
+                verdictExact = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `a verdict on a reading that is not exact leaves the typed title alone`() {
+        assertEquals(
+            "Rave Devolution (苔原 KICK Edit)",
+            titleAfterVerdict(
+                typed = "Rave Devolution (苔原 KICK Edit)",
+                versionWord = "Edit",
+                verdictTitle = "Rave Devolution",
+                verdictExact = false,
+            ),
+        )
+    }
 }
