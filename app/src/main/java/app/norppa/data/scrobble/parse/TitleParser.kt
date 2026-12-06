@@ -229,7 +229,13 @@ internal class TitleParser(
         // ("Song - Slowed & Reverb (Maker, Other)"), what else was done to the file ("Song - Sped Up
         // (Bass Boost)"), or the uploader's note. Only the take becomes a version, and the rest is
         // written back where it was typed, so the words around it keep their own reading.
-        openingTake(head)?.let { take -> return "$song ($take) ${head.substring(take.length).trim()}".trim() }
+        openingTake(head)?.let { take ->
+            val rest = head.substring(take.length).trim()
+            // Two version credits in one side is a chain this rule did not see the uploader write: a
+            // group that is itself a take ("Song - Slowed (TikTok Version)") belongs to the reader that
+            // already reads it, and inventing a second stage here made its first word the version maker.
+            if (VersionReader.read(rest).isEmpty()) return "$song ($take) $rest".trim()
+        }
         // Two takes joined by a slash are one take, and the slash is the only separator a scene uses
         // between them ("sped up/nightcore", "slowed/daycore"). The scanner reads that slash as a side
         // of its own, so it is folded here, and only for a side that is nothing but the take.
