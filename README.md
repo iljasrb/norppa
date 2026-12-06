@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  A small Material 3 SoundCloud client for Android. Feed, search, likes, reposts, profiles, playlists
-  and offline downloads.
+  A small Material 3 client for SoundCloud on Android. It gives you a feed, search, likes, reposts,
+  profiles, playlists and offline downloads.
 </p>
 
 <p align="center">
@@ -21,28 +21,27 @@
 
 ## Caution
 
-Unofficial, not affiliated with SoundCloud. It talks to their private `api-v2`, against their Terms of
-Use — your account, your risk.
+This app is unofficial and it is not affiliated with SoundCloud. It uses the private `api-v2` of
+SoundCloud. That use is against the SoundCloud Terms of Use. You use your own account at your own risk.
 
 ## Smart scrobbling
 
-When on, norppa uses a parsing algorithm to extract and style the track and artist info
-properly. Tracks on SoundCloud usually have bad to none track name formatting — this was
-made to help with that.
+Smart scrobbling uses a parsing algorithm. The algorithm extracts the track information and the artist
+information, and it writes both in the correct style. Track names on SoundCloud usually have bad
+formatting, or no formatting at all. The algorithm repairs that formatting.
 
-The algorithm uses parsing and weights to determine the correct title and artist(s) format,
-and sends advanced data fields to supported services like ListenBrainz.
+The algorithm uses parsing and weights to find the correct title and the correct artist. It sends the
+advanced data fields to services that accept them, such as ListenBrainz.
 
-Benchmarked offline on 138k real upload titles, the hit rate is about 98% — no user data is
-used to train the model, though an opt-in for that may come in the future.
+The algorithm was benchmarked offline on 138k real upload titles. The hit rate is about 98%. norppa
+does not use user data to train the model. An opt-in for training may come in the future.
 
-The feature is experimental and talks to the MusicBrainz API, but I still strongly recommend
-enabling it.
+The feature is experimental and it uses the MusicBrainz API. Enabling it is still recommended.
 
 ## Credits
 
 resona, **soundcloud/api** and yt-dlp — how login, api-v2 and streams behave. InnerTune and Metrolist
-— the UI idiom. Built with Compose, Material 3, Media3, Room, Hilt and Coil. Logo by
+— the UI design approach. Built with Compose, Material 3, Media3, Room, Hilt and Coil. Logo by
 [@iljasrb](https://github.com/iljasrb).
 
 MIT — see [LICENSE](LICENSE).

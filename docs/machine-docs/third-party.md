@@ -1,8 +1,8 @@
 # Third-party licences and data provenance
 
 Norppa's own code is MIT (see `LICENSE`). Smart scrobbling takes its version taxonomy from another
-specification and its artist vocabulary from a public catalogue dump; both are credited here and in the
-source where the work is used.
+specification and its artist vocabulary from a public catalogue dump. Both sources are credited here
+and in the source where the work is used.
 
 ## trackparse specification — version taxonomy
 
@@ -15,11 +15,11 @@ modifier words, the joiners between makers, and the kinds of text that are junk 
 - Licence: MIT
 - Copyright © 2026 Maksim Maksimov
 
-The taxonomy was re-expressed in Kotlin rather than vendored: `VersionLexicon.kt` holds the type
-names, heads and canonical spellings as data, and the reader around it is norppa's own. No
-trackparse source file is copied into this repository, and the fixtures in
+The taxonomy was re-expressed in Kotlin; it was not vendored. `VersionLexicon.kt` holds the type
+names, heads and canonical spellings as data. The reader around it is Norppa's own. No trackparse
+source file is copied into this repository. The fixtures in
 `app/src/test/java/app/norppa/data/scrobble/parse/` are hand-written cases in the shape of that
-specification, not its test data.
+specification. They are not its test data.
 
 MIT, as it applies to the specification this work derives from:
 
@@ -42,25 +42,25 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 
 ## MusicBrainz — artist vocabulary, song words and the accuracy measurement
 
-The shipped model's artist names are mined from the MusicBrainz canonical data dump, and the
-labels `tools/scrobble-dataset/mb_versions.py` writes are recordings taken from the same dump.
+The shipped model's artist names are mined from the MusicBrainz canonical data dump. The labels that
+`tools/scrobble-dataset/mb_versions.py` writes are recordings taken from the same dump.
 
 - Data: MusicBrainz canonical data dumps, `data.metabrainz.org/pub/musicbrainz/data/fullexport/`
 - Licence: CC0 1.0 Universal (public domain dedication) — <https://creativecommons.org/publicdomain/zero/1.0/>
 - Project: MusicBrainz, a MetaBrainz project — <https://musicbrainz.org>
 
-CC0 asks for no attribution; it is given because the vocabulary in
+CC0 asks for no attribution. The attribution is given because the vocabulary in
 `app/src/main/assets/scrobble_model.json` is derived from that data. Runtime lookups go to the public
-MusicBrainz web service under its own terms: norppa identifies itself with a versioned user agent and a
-contact URL, spaces its requests to at most one per second, honours `Retry-After`, and asks at most ten
-questions for a track it has never seen — once, since the answer is cached.
+MusicBrainz web service under its own terms. Norppa identifies itself with a versioned user agent and
+a contact URL. It spaces its requests to at most one per second, honours `Retry-After`, and asks at
+most ten questions for a track it has never seen. It asks once, because the answer is cached.
 
 ## SoundCloud — the corpus the model is mined from
 
 `tools/scrobble-corpus/fetch.py` collects public charts, public search results and public artist pages
-anonymously: six fields per track, nothing about any account or listener. The corpus is not
-redistributed: it is fetched on the machine doing the mining, and only its reduced form (artist names,
-account habits, promo phrases) reaches `scrobble_model.json`.
+anonymously. It collects six fields per track, and nothing about any account or listener. The corpus
+is not redistributed. It is fetched on the machine doing the mining. Only its reduced form (artist
+names, account habits, promo phrases) reaches `scrobble_model.json`.
 
 ## Anything else
 
