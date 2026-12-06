@@ -198,6 +198,7 @@ class MusicBrainzDialogue(
         swapSuspected: Boolean = false,
         spellingOnly: Boolean = false,
         namedNobody: Boolean = false,
+        typedArtist: String = "",
     ): MbVerdict? = try {
         // The reading is already the confident one; all that is in doubt is how the catalogue spells
         // an act whose only witness is the account's own name. Asking for recordings here would be
@@ -208,7 +209,7 @@ class MusicBrainzDialogue(
         } else {
             settle(
                 isrc, artist, title, baseTitle, uploadTitle, publisherArtist, versionArtists, version,
-                alternatives, durationMs, swapSuspected, namedNobody,
+                alternatives, durationMs, swapSuspected, namedNobody, typedArtist,
             ) ?: spell(artist, title)
         }
     } finally {
@@ -244,6 +245,7 @@ class MusicBrainzDialogue(
         durationMs: Long = 0L,
         swapSuspected: Boolean = false,
         namedNobody: Boolean = false,
+        typedArtist: String = "",
     ): MbVerdict? {
         val reasons = mutableListOf<String>()
 
@@ -397,8 +399,12 @@ class MusicBrainzDialogue(
         }
 
         // 8. A credit list is not a name: ask again with the act a catalogue is most likely to hold.
+        // Whether the uploader typed the list is what matters, not how it was rendered: the artist
+        // field joins acts with " & ", so an "A x B x C" upload looks like a duo by the time it gets
+        // here, and the question below was never asked of exactly the uploads it was written for.
+        val typed = typedArtist.ifBlank { artist }
         val first = ScrobbleRules.firstCreditName(artist)
-        if (ScrobbleRules.isXSeparated(artist) && first.isNotBlank()) {
+        if (ScrobbleRules.isXSeparated(typed) && first.isNotBlank()) {
             // The question names one act, so it is answered against one act: ranking it against the
             // whole blob would fail the hit on the text the question deliberately left out.
             val single = MbReading(first, baseTitle)

@@ -69,6 +69,7 @@ class MusicBrainzDialogueTest {
         swapSuspected: Boolean = false,
         spellingOnly: Boolean = false,
         namedNobody: Boolean = false,
+        typedArtist: String = "",
     ): MbVerdict? = runBlocking {
         talk.resolve(
             isrc = isrc,
@@ -83,6 +84,7 @@ class MusicBrainzDialogueTest {
             swapSuspected = swapSuspected,
             spellingOnly = spellingOnly,
             namedNobody = namedNobody,
+            typedArtist = typedArtist,
         )
     }
 
@@ -107,6 +109,52 @@ class MusicBrainzDialogueTest {
         val verdict = resolve(dialogue(catalogue))
         assertEquals("Dr Donk & Invaderz", verdict?.artist)
         assertEquals("NUMBA 1", verdict?.title)
+    }
+
+    /**
+     * An "A x B x C" credit is rendered with " & ", so the field the dialogue reads no longer shows
+     * that the uploader typed a list. The whole list finds nothing in the catalogue, whose record is
+     * filed under the three names in another order; the first act alone finds it.
+     */
+    @Test
+    fun `a typed x-list is asked about by its first act`() {
+        val catalogue = Scripted(answer = { query ->
+            if (query.equals("recording:\"Spring\" AND artist:\"mr polska\"", ignoreCase = true)) {
+                listOf(MbTrack("Ski Aggu & Mr. Polska & Natte Visstick", "Spring", 100))
+            } else {
+                emptyList()
+            }
+        })
+        val verdict = resolve(
+            dialogue(catalogue, requests = 10, deadlineMs = 20_000L),
+            artist = "Mr. Polska & Ski Aggu & Natte Visstick",
+            title = "Spring (EQUAL2'S SUPER SPRING VIP EDIT)",
+            baseTitle = "Spring",
+            typedArtist = "Mr. Polska x Ski Aggu x Natte Visstick",
+        )
+        assertTrue(
+            "the first credit was never asked about: ${catalogue.queries}",
+            catalogue.queries.any { it.contains("artist:\"mr polska\"", true) },
+        )
+        assertEquals("Ski Aggu & Mr. Polska & Natte Visstick", verdict?.artist)
+    }
+
+    @Test
+    fun `a list typed with an ampersand is not searched act by act`() {
+        // "Chase & Status" is one act and "A & B" is usually two: the rendering is not evidence that
+        // the uploader typed a list, so the answer to the whole credit is the only one worth asking.
+        val catalogue = Scripted(answer = { emptyList() })
+        resolve(
+            dialogue(catalogue, requests = 10),
+            artist = "Dr Donk & Invaderz",
+            title = "NUMBA 1 (Czyser & SRG Edit)",
+            baseTitle = "NUMBA 1",
+            typedArtist = "Dr Donk & Invaderz",
+        )
+        assertTrue(
+            "no act was singled out: ${catalogue.queries}",
+            catalogue.queries.none { it == "recording:\"NUMBA 1\" AND artist:\"Dr Donk\"" },
+        )
     }
 
     @Test

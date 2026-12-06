@@ -141,7 +141,10 @@ answer it.
 5. the act alone, which says whether a dash prefix is a real act;
 6. the upload as typed, for the case when the cleaning was wrong;
 7. the title with its version attached, which is how an edit finds its parent;
-8. the first credit of a credit list;
+8. the first credit of a credit list, when the uploader typed the list with an `x`. The gate reads the
+   side as typed, not the rendered field: the artist field joins acts with `" & "`, so a list looked like
+   a duo by the time the question was reached and the question was never asked of the uploads it was
+   written for;
 9. **the other way round**. The code asks this question only when the parser's own reading looks inverted:
    its `titleIsKnownArtist` prior fired, or the mirrored reading scored within 0.6 of the winner. The song
    side goes through the artist question. The catalogue must know it *exactly*, and the catalogue must

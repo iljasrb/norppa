@@ -358,6 +358,7 @@ class TrackNormalizer @Inject constructor(
             swapSuspected = swapSuspected,
             spellingOnly = spellingOnly,
             namedNobody = namedNobody,
+            typedArtist = parsed.hypotheses.firstOrNull()?.artistRaw.orEmpty(),
         ) ?: return Spoken(null, talk.concluded)
         // MusicBrainz wins on who the act is, and on how the song is written when it holds this very
         // recording. What it does not get to do is drop a version credit the uploader typed: a catalogue
