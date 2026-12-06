@@ -77,6 +77,10 @@ fun ScrobbleThinking(
         DetailRow("Smart scrobbling", if (preview.smart) "on" else "off")
         DetailRow("Title", preview.title)
         DetailRow(artistsLabel(preview.artist), preview.artist)
+        // Last.fm and Libre.fm hold one artist field and no notion of a credit, so a list reaches them
+        // as its first act. Shown only when it differs from the row above, which otherwise states the
+        // credit and leaves the reader to assume the service got all of it.
+        if (preview.leadArtist != preview.artist) DetailRow("First act", preview.leadArtist)
         trace?.version?.let { version ->
             DetailRow(versionLabel(trace.versionArtists), versionValue(version, trace.versionArtists))
         }

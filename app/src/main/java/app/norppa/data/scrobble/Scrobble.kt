@@ -1,5 +1,6 @@
 package app.norppa.data.scrobble
 
+import app.norppa.data.scrobble.parse.Text
 import java.net.URLEncoder
 
 /**
@@ -78,14 +79,35 @@ data class ScrobbleTrack(
     val startedAt: Long,
 ) {
     /**
-     * The first act of the credit, which is what the Audioscrobbler API takes as `artist`: a credit
-     * list is a string no artist page owns, so Last.fm and Libre.fm get the lead act only. The
+     * The lead act of the credit, which is what the Audioscrobbler API takes as `artist`: a credit
+     * list is a string no artist page owns, so Last.fm and Libre.fm get the first act only. The
      * joined string stays available as [artist] for services that take one string.
+     *
+     * A guest goes too. "A feat. B" is one artist field to a service with one artist field, and
+     * filing the play under "A feat. B" opens a page for an act called "A feat. B". The cut is here
+     * and not in the split, which keeps "Maker featuring Other" whole because the catalogue files
+     * that as one act's name: only the marker a scrobble writes leaves the guest outside the field.
      */
     val leadArtist: String
-        get() = artistCredits.firstOrNull()?.takeIf { it.isNotBlank() }
-            ?: app.norppa.data.scrobble.parse.Text.creditNames(artist).firstOrNull()
-            ?: artist
+        get() = leadArtistOf(artist, artistCredits)
+}
+
+/** The guest marker a credit list carries: "A feat. B", "A ft. B", "A featuring B". */
+private val FEAT_HEAD = Regex("\\s+(?:feat\\.?|ft\\.?|featuring)\\s+", RegexOption.IGNORE_CASE)
+
+/**
+ * The act a service with one artist field files a play under: the first of the credit, and no guest.
+ *
+ * "A feat. B" is one string in one field, and a play filed under it opens an artist page with that
+ * name. The guest is cut here rather than in the split, which keeps "Maker featuring Other" whole
+ * because the catalogue files that as one act's name: only the marker a scrobble writes moves a guest
+ * out of the artist field.
+ */
+private fun leadArtistOf(artist: String, credits: List<String>): String {
+    val act = credits.firstOrNull()?.takeIf { it.isNotBlank() }
+        ?: Text.creditNames(artist).firstOrNull()
+        ?: artist
+    return act.split(FEAT_HEAD).firstOrNull()?.trim().orEmpty().ifEmpty { act }
 }
 
 /**
@@ -113,6 +135,12 @@ data class ScrobblePreview(
      * their music right should not have to connect an account first — but says nothing is submitted.
      */
     val connected: Boolean = true,
+    /**
+     * The act Last.fm and Libre.fm will be sent: the first of the credit, because their API has one
+     * artist field. Kept beside [artist] so the sheet can say which name each service files the play
+     * under — shown alone, [artist] promises a credit list to a service that receives one name.
+     */
+    val leadArtist: String = leadArtistOf(artist, emptyList()),
 )
 
 /**

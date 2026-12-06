@@ -132,6 +132,29 @@ class ScrobblePayloadTest {
     }
 
     @Test
+    fun `the one artist field carries the main act and nothing else`() {
+        // What Last.fm and Libre.fm are sent: the first act of the credit, with no guest. A name that
+        // holds a separator is a name, so it leaves whole — a split here files the play under half of
+        // it, which is an artist page nobody has.
+        assertEquals("Dr Donk", track().leadArtist)
+        assertEquals("AC/DC", track().copy(artist = "AC/DC", artistCredits = emptyList()).leadArtist)
+        assertEquals("Maker+Other", track().copy(artist = "Maker+Other", artistCredits = emptyList()).leadArtist)
+        assertEquals("Maker", track().copy(artist = "Maker & Other", artistCredits = emptyList()).leadArtist)
+        assertEquals("Maker", track().copy(artist = "Maker feat. Other", artistCredits = emptyList()).leadArtist)
+        assertEquals("Maker", track().copy(artist = "Maker ft. Other", artistCredits = emptyList()).leadArtist)
+        // The credit list can carry the guest too, and the guest is still not the act the play is by.
+        assertEquals("Dr Donk", track().copy(artist = "Dr Donk feat. Invaderz").leadArtist)
+    }
+
+    @Test
+    fun `the sheet is told the act the services will file the play under`() {
+        // The sheet shows the credit and, beside it, the name a one-artist field gets: a preview that
+        // carried only the credit would promise a list to a service that receives one name.
+        assertEquals("Dr Donk", ScrobblePreview(artist = "Dr Donk & Invaderz", title = "NUMBA", smart = true).leadArtist)
+        assertEquals("Dr Donk", ScrobblePreview(artist = "Dr Donk", title = "NUMBA", smart = true).leadArtist)
+    }
+
+    @Test
     fun `now playing sends the track but never a timestamp`() {
         val (client, seen) = transport("""{"nowplaying":{}}""")
         val audioscrobbler = AudioscrobblerClient(client, json)

@@ -33,10 +33,11 @@ internal object Text {
      * MusicBrainz files "Maker featuring Other" as one act's name.
      *
      * A "+" splits only when it is spaced: "Maker+Other" is one act with a plus in the name, and it is
-     * an act the catalogue holds, so splitting it sends half a name to every service.
+     * an act the catalogue holds, so splitting it sends half a name to every service. A "/" is the
+     * same: "AC/DC" is one act, and cutting it sends Last.fm the artist "AC" — a page nobody has.
      */
     private val CREDIT_NAME_SPLIT = Regex(
-        "\\s*(?:,|;|&|\\bx\\b|×|/|(?<=\\s)\\+(?=\\s)|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
+        "\\s*(?:,|;|&|\\bx\\b|×|(?<=\\s)/(?=\\s)|(?<=\\s)\\+(?=\\s)|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
         RegexOption.IGNORE_CASE,
     )
 

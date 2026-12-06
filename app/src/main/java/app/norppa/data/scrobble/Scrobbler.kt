@@ -204,6 +204,7 @@ class Scrobbler @Inject constructor(
             pending = smart && asks && !asking && track.id !in asked,
             trace = trace?.copy(asking = asking),
             connected = accounts.accounts.value.any { it.enabled && it.connected },
+            leadArtist = audio.leadArtist,
         )
     }
 
