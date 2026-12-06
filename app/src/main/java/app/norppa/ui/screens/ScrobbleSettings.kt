@@ -33,6 +33,7 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
     val accounts by viewModel.scrobbleAccounts.collectAsStateWithLifecycle()
     val sendNowPlaying by viewModel.sendNowPlaying.collectAsStateWithLifecycle()
     val smartScrobble by viewModel.smartScrobble.collectAsStateWithLifecycle()
+    val leadArtistOnly by viewModel.leadArtistOnly.collectAsStateWithLifecycle()
     val percent by viewModel.scrobblePercent.collectAsStateWithLifecycle()
     val cap by viewModel.scrobbleCapMinutes.collectAsStateWithLifecycle()
 
@@ -111,6 +112,14 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
         description = "Experimental · cleans up titles and artists, asks MusicBrainz",
         checked = smartScrobble,
         onCheckedChange = viewModel::setSmartScrobble,
+        enabled = enabled,
+    )
+
+    SettingSwitch(
+        title = "First artist only",
+        description = "Last.fm and Libre.fm hold one artist · off sends the whole credit",
+        checked = leadArtistOnly,
+        onCheckedChange = viewModel::setLeadArtistOnly,
         enabled = enabled,
     )
 }

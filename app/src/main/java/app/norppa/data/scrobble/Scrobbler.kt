@@ -291,6 +291,7 @@ class Scrobbler @Inject constructor(
             mbid = identity?.mbid,
             artistMbids = identity?.artistMbids.orEmpty(),
             startedAt = startedAt.takeIf { it > 0 } ?: System.currentTimeMillis() / 1000,
+            leadArtistOnly = settings.leadArtistOnly.value,
         )
     }
 

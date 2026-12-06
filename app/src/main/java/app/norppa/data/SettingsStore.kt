@@ -67,6 +67,19 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         _smartScrobble.value = enabled
     }
 
+    /**
+     * On (default): Last.fm and Libre.fm are sent the first act of the credit, because their API holds
+     * one artist field and a credit list is a string no artist page owns. Off: they are sent the credit
+     * as it stands, guest and all, for a listener whose scrobbles belong on the collaboration's page.
+     */
+    private val _leadArtistOnly = MutableStateFlow(prefs.getBoolean(KEY_LEAD_ARTIST, true))
+    val leadArtistOnly: StateFlow<Boolean> = _leadArtistOnly.asStateFlow()
+
+    fun setLeadArtistOnly(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LEAD_ARTIST, enabled).apply()
+        _leadArtistOnly.value = enabled
+    }
+
     fun setScrobblingEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SCROBBLING, enabled).apply()
         _scrobblingEnabled.value = enabled
@@ -113,5 +126,6 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         const val KEY_SCROBBLE_PERCENT = "scrobble_percent"
         const val KEY_SCROBBLE_CAP = "scrobble_cap_minutes"
         const val KEY_SMART_SCROBBLE = "smart_scrobble"
+        const val KEY_LEAD_ARTIST = "scrobble_lead_artist"
     }
 }

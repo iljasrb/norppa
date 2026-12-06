@@ -306,6 +306,9 @@ what ships. `Naming.kt` is idempotent, and cached answers therefore go through i
   A guest leaves that field too: `A feat. B` is one string in one field, and a play filed under it opens an
   artist page for `A feat. B`. The guest is cut at the payload and not in the split, which keeps
   `Maker featuring Other` whole — the catalogue files that as one act's name.
+  The cutoff is the **First artist only** switch in the scrobbling settings. It is on by default; off
+  sends the credit as it stands, guest and all, for a listener whose plays belong on the collaboration's
+  page. The sheet's `First act` row follows the switch, and is absent while the two names are the same.
 - ListenBrainz: the joined credit as `artist_name`, `track_name`, `release_name`, and `additional_info`
   with `duration_ms`, `isrc`, `recording_mbid` and `artist_mbids`, which is one id per act in credit order.
   It also receives `listen_type` `single`, `playing_now`, or `import` for a listen that the app hands over

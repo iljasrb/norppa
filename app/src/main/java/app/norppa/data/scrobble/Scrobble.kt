@@ -77,6 +77,11 @@ data class ScrobbleTrack(
     val artistMbids: List<String> = emptyList(),
     /** Epoch seconds when the track started; last.fm back-dates the scrobble with it. */
     val startedAt: Long,
+    /**
+     * Whether the one-artist services get the lead act alone. Off sends them [artist] whole, for a
+     * listener who would rather the play landed on the collaboration's page than on the first act's.
+     */
+    val leadArtistOnly: Boolean = true,
 ) {
     /**
      * The lead act of the credit, which is what the Audioscrobbler API takes as `artist`: a credit
@@ -89,7 +94,7 @@ data class ScrobbleTrack(
      * that as one act's name: only the marker a scrobble writes leaves the guest outside the field.
      */
     val leadArtist: String
-        get() = leadArtistOf(artist, artistCredits)
+        get() = if (leadArtistOnly) leadArtistOf(artist, artistCredits) else artist
 }
 
 /** The guest marker a credit list carries: "A feat. B", "A ft. B", "A featuring B". */

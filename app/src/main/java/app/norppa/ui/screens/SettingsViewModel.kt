@@ -40,6 +40,7 @@ class SettingsViewModel @Inject constructor(
     val scrobblingEnabled: StateFlow<Boolean> = settings.scrobblingEnabled
     val sendNowPlaying: StateFlow<Boolean> = settings.sendNowPlaying
     val smartScrobble: StateFlow<Boolean> = settings.smartScrobble
+    val leadArtistOnly: StateFlow<Boolean> = settings.leadArtistOnly
     val scrobblePercent: StateFlow<Int> = settings.scrobblePercent
     val scrobbleCapMinutes: StateFlow<Int> = settings.scrobbleCapMinutes
 
@@ -57,6 +58,7 @@ class SettingsViewModel @Inject constructor(
     fun setScrobblingEnabled(enabled: Boolean) = settings.setScrobblingEnabled(enabled)
     fun setSendNowPlaying(enabled: Boolean) = settings.setSendNowPlaying(enabled)
     fun setSmartScrobble(enabled: Boolean) = settings.setSmartScrobble(enabled)
+    fun setLeadArtistOnly(enabled: Boolean) = settings.setLeadArtistOnly(enabled)
     fun setScrobblePercent(percent: Int) = settings.setScrobblePercent(percent)
     fun setScrobbleCapMinutes(minutes: Int) = settings.setScrobbleCapMinutes(minutes)
 

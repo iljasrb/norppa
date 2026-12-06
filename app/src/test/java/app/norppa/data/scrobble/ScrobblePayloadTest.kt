@@ -147,6 +147,21 @@ class ScrobblePayloadTest {
     }
 
     @Test
+    fun `the first artist only switch decides what the one artist field carries`() {
+        val credit = track().copy(leadArtistOnly = false)
+        assertEquals("Dr Donk & Invaderz", credit.leadArtist)
+        assertEquals("Dr Donk", credit.copy(leadArtistOnly = true).leadArtist)
+
+        // The switch is the payload's: a scrobble sent with it off really does carry the whole credit.
+        val (client, seen) = transport("""{"scrobbles":{"@attr":{"accepted":1}}}""")
+        runBlocking {
+            AudioscrobblerClient(client, json)
+                .scrobble(ScrobbleService.LASTFM, "key", "secret", "session", credit).getOrThrow()
+        }
+        assertEquals("Dr Donk & Invaderz", seen.single().form()["artist[0]"])
+    }
+
+    @Test
     fun `the sheet is told the act the services will file the play under`() {
         // The sheet shows the credit and, beside it, the name a one-artist field gets: a preview that
         // carried only the credit would promise a list to a service that receives one name.
