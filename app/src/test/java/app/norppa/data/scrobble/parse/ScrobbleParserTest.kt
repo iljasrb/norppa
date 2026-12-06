@@ -704,6 +704,42 @@ class ScrobbleParserTest {
     }
 
     @Test
+    fun `a take that opens the side keeps what the uploader wrote after it`() {
+        // The take comes first and the rest of the side follows it: what else was done to the file, the
+        // maker's own group, or a note. Only the take is the version; the group keeps its own reading.
+        val doubled = parse("Some Song - Sped Up (Bass Boost)", uploader = "Some Account")
+        assertEquals("Some Account", doubled.artist)
+        assertEquals("Some Song (Bass Boost) (Sped Up)", doubled.title)
+        assertEquals(VersionType.SPED_UP, doubled.version)
+
+        val makers = parse("Some Song - Slowed & Reverb (Some Maker, Other Maker)", uploader = "Some Account")
+        assertEquals("Some Account", makers.artist)
+        assertEquals(VersionType.SLOWED, makers.version)
+        assertTrue(makers.title.contains("(Slowed & Reverb)"))
+        assertTrue(makers.title.contains("(Some Maker, Other Maker)"))
+        // The makers of the version are still read as makers, not as the act.
+        assertEquals(emptyList<String>(), makers.versionArtists)
+    }
+
+    @Test
+    fun `two takes joined by a slash are one take`() {
+        // A scene joins the two markers with a slash and no spaces, and the scanner reads that slash as
+        // a side of its own: the last side then looked like an act called after the second take.
+        assertIdentity(
+            title = "Some Song - Sped Up/Nightcore",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Sped Up Nightcore)",
+        )
+        assertIdentity(
+            title = "Some Song - Slowed / Daycore",
+            uploader = "Some Account",
+            artist = "Some Account",
+            song = "Some Song (Slowed Daycore)",
+        )
+    }
+
+    @Test
     fun `a take word that is also an act name stays an act after the dash`() {
         // Only the speed markers turn a dash into a version. "Mashup" and "Live" are names accounts
         // upload under, and reading one as a version deletes the act from the scrobble.

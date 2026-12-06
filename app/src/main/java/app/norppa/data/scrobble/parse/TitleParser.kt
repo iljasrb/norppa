@@ -33,6 +33,9 @@ internal class TitleParser(
     /** The last dash separator in a title, whose right side may be a bare version head. */
     private val DASH_AFTER = Regex("\\s-\\s|\\s*[–—]\\s*")
 
+    /** The slash or backslash an uploader types between two takes: "sped up/nightcore". */
+    private val TAKE_JOINERS = Regex("[\\\\/]+")
+
     /** The name a take is attributed to after the marker: "Slowed by Maker". */
     private val BY_TAIL = Regex("\\s+by\\s+\\S.*$", RegexOption.IGNORE_CASE)
 
@@ -219,17 +222,48 @@ internal class TitleParser(
         val dash = DASH_AFTER.findAll(title).lastOrNull()
             ?.takeIf { it.range.last + 1 < title.length } ?: return title
         val head = title.substring(dash.range.last + 1).trim()
-        if (head.isEmpty() || head.any { it in "()[]{}\"'“”«»|/" }) return title
+        if (head.isEmpty()) return title
+        val song = title.substring(0, dash.range.first).trim()
+        if (song.isEmpty()) return title
+        // A take that opens the side, with the rest of the side still to be read: the maker's group
+        // ("Song - Slowed & Reverb (Maker, Other)"), what else was done to the file ("Song - Sped Up
+        // (Bass Boost)"), or the uploader's note. Only the take becomes a version, and the rest is
+        // written back where it was typed, so the words around it keep their own reading.
+        openingTake(head)?.let { take -> return "$song ($take) ${head.substring(take.length).trim()}".trim() }
+        // Two takes joined by a slash are one take, and the slash is the only separator a scene uses
+        // between them ("sped up/nightcore", "slowed/daycore"). The scanner reads that slash as a side
+        // of its own, so it is folded here, and only for a side that is nothing but the take.
+        val joined = head.replace(TAKE_JOINERS, " ").trim()
+        if (joined != head) {
+            val take = Text.fold(joined) !in model.knownArtists &&
+                VersionLexicon.takeTypeOf(joined) != null
+            return if (take) "$song ($joined)" else title
+        }
+        // A take that closes the side can still be a maker's ("Song - Maker Slowed") or an attribution
+        // ("Song - Slowed by Maker"). The take is looked for at the end, and the words around it stay
+        // where they were: the bracket reader is what turns "Slowed by Maker" into a maker's take.
+        if (head.any { it in "()[]{}\"'“”«»|/" }) return title
         if (Text.fold(head) in model.knownArtists) return title
-        // A maker can stand between the song and the take ("Song - Maker Slowed"), or after it ("Song -
-        // Slowed by Maker"). The take is looked for at the end of the side, and the words around it are
-        // left where they were: the bracket reader is what reads "Slowed by Maker" as a maker's take.
         val unattributed = BY_TAIL.replace(head, "").trim()
         val versionAt = if (VersionLexicon.speedTailOf(unattributed) != null) unattributed else head
         if (VersionLexicon.speedTailOf(versionAt) == null) return title
-        val song = title.substring(0, dash.range.first).trim()
-        if (song.isEmpty()) return title
         return "$song ($head)"
+    }
+
+    /**
+     * The take a side opens with, as it was typed, when the side carries more after it.
+     *
+     * Only the part before the first bracket is looked at, and it has to be a take on its own, so a
+     * side that merely mentions a take later ("Song - Foo (Sped Up)") is left to the bracket reader.
+     * The slash a scene writes between two takes ("sped up/nightcore") is folded to the space the
+     * take test reads, which is the only place those two words are one take.
+     */
+    private fun openingTake(head: String): String? {
+        val at = head.indexOfFirst { it in "([{" }
+        if (at <= 0) return null
+        val take = head.substring(0, at).trim()
+        if (take.isEmpty() || Text.fold(take) in model.knownArtists) return null
+        return take.takeIf { VersionLexicon.takeTypeOf(take.replace(TAKE_JOINERS, " ")) != null }
     }
 
     private fun read(title: String): Reading {

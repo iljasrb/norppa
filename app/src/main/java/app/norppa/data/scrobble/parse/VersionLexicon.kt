@@ -170,7 +170,7 @@ internal object VersionLexicon {
         // use it write the whole take as "Speed Up + Grave".
         "hardstyle", "hardtekk", "bass", "boost", "boosted", "grave", "reverb", "reverbed", "reverd",
         "daycore", "phonk", "tiktok", "tik", "tok", "lofi", "8d", "version",
-        "up", "down", "and", "n", "with", "w", "the",
+        "up", "down", "and", "n", "with", "w", "the", "&",
     )
 
     /** Words that decorate a version bracket without naming anyone: "(Extended Mix)", "(Original)". */

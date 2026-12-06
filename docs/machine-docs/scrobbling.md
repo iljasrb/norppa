@@ -56,6 +56,12 @@ Version after the dash:
   `Song - Slowed by Maker` both become `Song (Maker Slowed)`;
 - the marker has to close the side. A side that only begins with one is a name (`Song - Slowed Sister`),
   and so is a take word that no marker follows (`Song - Bass Boosted` stays two sides);
+- a take may open the side and leave more after it: what else was done to the file (`Song - Sped Up
+  (Bass Boost)`), the makers' own group (`Song - Slowed & Reverb (Maker, Other)`), or the uploader's
+  note. Only the take becomes the version, and the rest is written back where it was typed. A side
+  that merely mentions a take in a group later is left to the group reader;
+- two takes joined by a slash are one take and one version word (`Song - Sped Up/Nightcore`), because a
+  scene writes that slash tight and the scanner otherwise reads it as a side of its own;
 - the shipped vocabulary outranks all of this: a side the model already knows as an act is never read as a
   version.
 
