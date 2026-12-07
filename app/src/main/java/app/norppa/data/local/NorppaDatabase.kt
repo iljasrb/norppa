@@ -119,9 +119,8 @@ data class CanonicalArtistEntity(
     val learnedAt: Long,
 )
 
-/** A page of the history: when a cached track was played, newest first. */
+/** The most recent play of a cached track. */
 data class HistoryEntry(
-    val rowId: Long,
     val playedAt: Long,
     /** Prefixed, because the cached track carries a `playedAt` of its own. */
     @Embedded(prefix = "t_") val track: TrackEntity,
@@ -161,20 +160,21 @@ interface NorppaDb {
     suspend fun insertPlay(row: HistoryEntity)
 
     @Query(
-        "SELECT h.rowId AS rowId, h.playedAt AS playedAt, t.id AS t_id, t.title AS t_title, " +
+        "SELECT MAX(h.playedAt) AS playedAt, t.id AS t_id, t.title AS t_title, " +
             "t.artist AS t_artist, t.artworkUrl AS t_artworkUrl, t.duration AS t_duration, " +
             "t.json AS t_json, t.liked AS t_liked, t.likedAt AS t_likedAt, " +
             "t.playedAt AS t_playedAt FROM play_history h " +
-            "JOIN track_cache t ON t.id = h.trackId ORDER BY h.playedAt DESC LIMIT :limit OFFSET :offset"
+            "JOIN track_cache t ON t.id = h.trackId GROUP BY t.id " +
+            "ORDER BY playedAt DESC, MAX(h.rowId) DESC LIMIT :limit"
     )
-    suspend fun history(limit: Int, offset: Int): List<HistoryEntry>
+    fun recentHistory(limit: Int): Flow<List<HistoryEntry>>
 
     @Query("SELECT COUNT(*) FROM play_history")
     fun historyCount(): Flow<Int>
 
     @Query(
         "SELECT t.artworkUrl FROM play_history h JOIN track_cache t ON t.id = h.trackId " +
-            "ORDER BY h.playedAt DESC LIMIT 4"
+            "GROUP BY t.id ORDER BY MAX(h.playedAt) DESC, MAX(h.rowId) DESC LIMIT 4"
     )
     fun historyCovers(): Flow<List<String?>>
 

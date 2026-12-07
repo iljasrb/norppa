@@ -94,30 +94,39 @@ class TrackNormalizer @Inject constructor(
         val input = inputOf(track)
         val parsed = parser().parse(input)
         val local = spelledTheRememberedWay(local(parsed, uploadedArtist), track.artist)
+        val ambiguous = hasAmbiguousOrder(parsed, input)
+        val fallback = if (ambiguous) ScrobbleIdentity(
+            artist = uploadedArtist,
+            artistCredits = Text.creditNames(uploadedArtist),
+            title = track.title,
+            source = IdentitySource.RAW,
+            version = local.version,
+            reasons = listOf("Kept the upload details because the artist and title are ambiguous"),
+        ) else local
         val isrc = isrcOf(track)
         val duration = (track.full_duration ?: track.duration).coerceAtLeast(0L)
-        val key = keyFor(track.id, input, isrc, duration)
+        val key = keyFor(track.id, input, isrc, duration, ambiguous)
         when (val cached = cached(key, local)) {
             // A verdict on file is a verdict, and the memory outranks it: an act learned to be spelled
             // another way since that row was written is written the newly learned way here too, or two
             // uploads of one act leave as two artist pages, which is the whole reason the memory exists.
             is Cached.Hit -> return spelledTheRememberedWay(cached.identity, track.artist)
-            Cached.Miss -> return local
+            Cached.Miss -> return fallback
             Cached.Absent -> Unit
         }
         // Now-playing has no time to wait for a lookup, and a reading with nothing to gain from one
         // keeps its own answer.
-        if (!allowNetwork) return local
-        val lookup = lookupPlan(input, parsed, local, isrc) ?: return local
+        if (!allowNetwork) return fallback
+        val lookup = lookupPlan(input, parsed, local, isrc) ?: return fallback
         return lookupLocks[key.hashCode().mod(lookupLocks.size)].withLock {
             fixedIdentity(track.id)?.let { return@withLock it }
             when (val cached = cached(key, local)) {
                 is Cached.Hit -> return@withLock spelledTheRememberedWay(cached.identity, track.artist)
-                Cached.Miss -> return@withLock local
+                Cached.Miss -> return@withLock fallback
                 Cached.Absent -> Unit
             }
             val generation = cacheGeneration
-            val spoken = dialogue(input, parsed, local, isrc, duration, lookup)
+            val spoken = dialogue(input, parsed, local, isrc, duration, lookup, ambiguous)
             fixedIdentity(track.id)?.let { return@withLock it }
             val stillCurrent = cacheWrites.withLock {
                 if (generation != cacheGeneration) {
@@ -129,11 +138,11 @@ class TrackNormalizer @Inject constructor(
                     true
                 }
             }
-            if (!stillCurrent) return@withLock local
+            if (!stillCurrent) return@withLock fallback
             spoken.identity?.let {
                 log(track, it)
                 spelledTheRememberedWay(it, track.artist)
-            } ?: local
+            } ?: fallback
         }
     }
 
@@ -188,7 +197,8 @@ class TrackNormalizer @Inject constructor(
             track.artist,
         )
         val duration = (track.full_duration ?: track.duration).coerceAtLeast(0L)
-        val onFile = cached(keyFor(track.id, input, isrc, duration), local)
+        val ambiguous = hasAmbiguousOrder(parsed, input)
+        val onFile = cached(keyFor(track.id, input, isrc, duration, ambiguous), local)
         val cachedHit = onFile as? Cached.Hit
 
         // Every weight the winning reading was scored on, heaviest first. The feature map carries the
@@ -203,7 +213,11 @@ class TrackNormalizer @Inject constructor(
         val stages = mutableListOf(
             TraceStage(
                 stage = ScrobbleTrace.TRACE_SEAL,
-                headline = if (parsed.artist.isNullOrBlank()) "No act in the title" else "Read from the title",
+                headline = when {
+                    ambiguous && cachedHit == null -> "Using upload details for an ambiguous title"
+                    parsed.artist.isNullOrBlank() -> "No act in the title"
+                    else -> "Read from the title"
+                },
                 rows = evidence,
             ),
         )
@@ -376,6 +390,7 @@ class TrackNormalizer @Inject constructor(
         isrc: String?,
         durationMs: Long,
         lookup: LookupPlan,
+        ambiguous: Boolean,
     ): Spoken {
         val talk = MusicBrainzDialogue(musicBrainz)
         val baseTitle = Naming.title(parsed.baseTitle).ifEmpty { parsed.baseTitle }
@@ -401,6 +416,7 @@ class TrackNormalizer @Inject constructor(
             typedArtist = parsed.hypotheses.firstOrNull()?.artistRaw.orEmpty(),
             selfVersionArtist = selfVersionArtist(input, parsed),
         ) ?: return Spoken(null, talk.concluded)
+        if (ambiguous && verdict.mbid == null && !verdict.sourceOnly) return Spoken(null, talk.concluded)
         val keepMakerCredit = (local.source == IdentitySource.BOOTLEG || local.source == IdentitySource.VERSION_MAKER) &&
             !Text.sameLetters(local.artist, verdict.artist)
         val artist = if (keepMakerCredit) local.artist else verdict.artist
@@ -506,9 +522,9 @@ class TrackNormalizer @Inject constructor(
     }
 
     // Verdicts depend on the upload and its evidence. The prefix also expires results from older resolvers.
-    private fun keyFor(trackId: Long, input: TitleInput, isrc: String?, duration: Long): String =
+    private fun keyFor(trackId: Long, input: TitleInput, isrc: String?, duration: Long, ambiguous: Boolean): String =
         listOf(input.title, input.uploader, input.publisherArtist, input.album, input.genre, isrc)
-            .joinToString(separator = "", prefix = "recording-v4:$trackId:$duration:") {
+            .joinToString(separator = "", prefix = "recording-v5:$trackId:$duration:$ambiguous:") {
                 val value = it.orEmpty()
                 "${value.length}:$value"
             }
@@ -659,6 +675,17 @@ private fun ParseResult.mirroredHypothesis(): Hypothesis? {
     val artistSide = best.artistSide ?: return null
     return hypotheses.drop(1).firstOrNull { other ->
         other.artistSide != null && other.artistSide in best.titleSides && artistSide in other.titleSides
+    }
+}
+
+internal fun hasAmbiguousOrder(parsed: ParseResult, input: TitleInput): Boolean {
+    val best = parsed.hypotheses.firstOrNull() ?: return false
+    val mirror = parsed.mirroredHypothesis() ?: return false
+    val knownTitleCredit = (best.features["titleIsKnownArtist"] ?: 0.0) > 0.0
+    if (best.score - mirror.score >= 0.6 && !knownTitleCredit) return false
+    return listOfNotNull(input.uploader, input.publisherArtist).none { supplied ->
+        Text.sameLetters(best.artistRaw, supplied) ||
+            Text.creditNames(best.artistRaw).any { Text.sameLetters(it, supplied) }
     }
 }
 

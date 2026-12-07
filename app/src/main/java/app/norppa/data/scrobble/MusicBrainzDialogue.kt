@@ -322,7 +322,7 @@ class MusicBrainzDialogue(
         }.sortedByDescending { it.score }
         decisive(credited, ACCEPT)?.let { best ->
             val fromOurs = best.reading == our
-            reasons += "musicbrainz: ${best.candidate.artist} — ${best.candidate.title} (${best.score.asPercent()})"
+            reasons += "musicbrainz: ${best.candidate.artist} — ${best.candidate.title}"
             if (!fromOurs) {
                 reasons += "the catalogue agrees with the reading we rejected: " +
                     "'${best.reading.artist}' is the act, not '${artist.take(28)}'"
@@ -537,7 +537,8 @@ class MusicBrainzDialogue(
         val mbid = candidate.mbid.takeIf {
             it.isNotBlank() && hasRecordingEvidence && !competingRecording && compatibleDuration(candidate, durationMs)
         }
-        if (exact) reasons += "musicbrainz files this recording with exactly this spelling"
+        if (exact && mbid != null) reasons += "MusicBrainz confirms the recording"
+        else if (exact) reasons += "MusicBrainz agrees on the track and artist names"
         if (sourceOnly) reasons += "MusicBrainz found the source song"
         return MbVerdict(
             artist = candidate.artist,
@@ -729,8 +730,6 @@ class MusicBrainzDialogue(
 
     private fun confidenceOf(score: Double, base: Double): Double =
         (base + 0.03 * (score - ACCEPT)).coerceIn(0.5, 0.95)
-
-    private fun Double.asPercent(): String = "${(this * 100).toInt()}%"
 
     private fun String.escape(): String = replace("\\", "\\\\").replace("\"", "\\\"")
 

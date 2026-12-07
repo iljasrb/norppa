@@ -1,5 +1,7 @@
 package app.norppa.data.repo
 
+import app.norppa.data.DiagnosticEvent
+import app.norppa.data.EventLog
 import app.norppa.data.local.HistoryEntity
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.local.SampleEntity
@@ -68,6 +70,7 @@ class MusicRepository @Inject constructor(
     private val session: SessionStore,
     private val settings: SettingsStore,
     private val normalizer: TrackNormalizer,
+    private val eventLog: EventLog,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -210,6 +213,27 @@ class MusicRepository @Inject constructor(
         }
         emptyList()
     }
+
+    /**
+     * What the account has played, newest first, as far as the server knows.
+     *
+     * This is the only server-side listening history there is: the home feed's "Recently Played"
+     * selection is a list of profiles that were opened, so a signed-out read or the feed alone can
+     * never answer what was played. A play reaches this list when the app reported it — see
+     * [markPlayed] — or when the web player did.
+     *
+     * Rows are plays, not tracks: one track played twice is two rows, and a shelf wants it once, at the
+     * position of the later play. So the rows are folded by track id, keeping the first (newest) sighting.
+     */
+    suspend fun serverRecentTracks(limit: Int = RECENTS_LIMIT): List<Track> =
+        withContext(Dispatchers.IO) {
+            val rows = runCatching { api.playHistoryTracks(limit).collection }
+                .onFailure { android.util.Log.w("NorppaHome", "play-history failed", it) }
+                .getOrDefault(emptyList())
+            val played = rows.mapNotNull { it.track }.distinctBy { it.id }
+            if (played.isNotEmpty()) cacheTracks(played)
+            played
+        }
 
     suspend fun searchTracks(query: String, offset: Int = 0, limit: Int = 20): List<Track> =
         withContext(Dispatchers.IO) {
@@ -406,6 +430,7 @@ class MusicRepository @Inject constructor(
             }
         }
         if (rateLimitedForMs() > 0) {
+            eventLog.diagnostic(DiagnosticEvent.STREAM_RATE_LIMITED)
             android.util.Log.d("NorppaStream", "blocked ${track.id} for ${rateLimitedForMs()} ms")
             return@withContext null
         }
@@ -444,8 +469,9 @@ class MusicRepository @Inject constructor(
         for (candidate in candidates) {
             if (rateLimitedForMs() > 0) return null
             _usage.update { it.copy(lookups = it.lookups + 1) }
-            val response = runCatching { api.streamUrl(candidate.url, track.track_authorization) }
-                .getOrNull() ?: continue
+            val response = runCatching { api.streamUrl(candidate.url, track.track_authorization) }.getOrNull()
+            eventLog.diagnostic(DiagnosticEvent.STREAM_REQUEST, code = response?.code() ?: 0)
+            if (response == null) continue
             readQuota(response)
             if (!response.isSuccessful) {
                 android.util.Log.w(
@@ -479,6 +505,7 @@ class MusicRepository @Inject constructor(
             }
             score(candidate.preset.orEmpty(), +1)
         }
+        eventLog.diagnostic(DiagnosticEvent.NO_PLAYABLE_STREAM)
         android.util.Log.w("NorppaStream", "no playable candidate for ${track.id}")
         return null
     }
@@ -610,6 +637,9 @@ class MusicRepository @Inject constructor(
 
         /** How many seen tracks the learning corpus keeps. A few months of browsing, ~100 bytes each. */
         const val SAMPLE_KEEP = 4000
+
+        /** How many rows of the server's listening history the home shelf asks for. */
+        const val RECENTS_LIMIT = 50
 
         /** How many plays the listening history keeps — about a month of listening, ~10 bytes each. */
         const val HISTORY_KEEP = 5000

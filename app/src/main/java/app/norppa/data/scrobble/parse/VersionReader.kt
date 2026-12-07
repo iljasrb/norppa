@@ -68,7 +68,7 @@ internal object VersionReader {
     private val TRAILING_YEAR = Regex("\\s*\\(?(?:19|20)\\d{2}\\)?\\s*$")
 
     /** Marks that wrap a bracket's text, and are never part of a name. */
-    private val EDGE = charArrayOf(' ', ',', ';', ':', '(', ')')
+    private val EDGE = charArrayOf(' ', ',', ';', ':')
     private val DASHES = charArrayOf('-', '\u2013', '\u2014')
 
     /**
@@ -80,6 +80,10 @@ internal object VersionReader {
      */
     private fun trimEdges(text: String): String {
         var out = text.trim(*EDGE)
+        if (out.startsWith('(') && out.endsWith(')')) {
+            val group = SpanScanner.scan(out).singleOrNull()
+            if (group?.kind == SpanKind.PAREN) out = group.inner.trim(*EDGE)
+        }
         while (out.isNotEmpty() && out.first() in DASHES) {
             val next = out.getOrNull(1)
             if (next != null && !next.isWhitespace()) break

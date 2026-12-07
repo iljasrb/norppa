@@ -1,5 +1,7 @@
 package app.norppa.data.remote
 
+import app.norppa.data.DiagnosticEvent
+import app.norppa.data.EventLog
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.view.ViewGroup
@@ -48,6 +50,7 @@ data class BridgeResponse(val code: Int, val body: String) {
 class WebBridge @Inject constructor(
     private val session: SessionStore,
     private val clientIdProvider: ClientIdProvider,
+    private val eventLog: EventLog,
 ) {
 
     /**
@@ -199,6 +202,11 @@ class WebBridge @Inject constructor(
             clientIdProvider.refresh(force = true)
             response = executeOnce(method, url, jsonBody, timeoutMs, includeCookies)
         }
+        eventLog.diagnostic(
+            DiagnosticEvent.SOUNDCLOUD_WEB_REQUEST,
+            code = response.code,
+            elapsedMs = System.currentTimeMillis() - startedAt,
+        )
         android.util.Log.d(
             TAG,
             "$method ${url.substringAfter("soundcloud.com")} -> ${response.code} " +

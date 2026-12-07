@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
@@ -38,15 +38,18 @@ import app.norppa.ui.components.ageAt
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** One row of the history: the track, and when it was played. */
-data class HistoryItem(val rowId: Long, val track: Track, val playedAt: Long)
+data class HistoryItem(val track: Track, val playedAt: Long)
 
 data class HistoryUiState(
     val loading: Boolean = true,
@@ -55,6 +58,7 @@ data class HistoryUiState(
     val hasMore: Boolean = false,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class HistoryViewModel @Inject constructor(
     private val music: MusicRepository,
@@ -64,33 +68,32 @@ class HistoryViewModel @Inject constructor(
     private val _state = MutableStateFlow(HistoryUiState())
     val state: StateFlow<HistoryUiState> = _state.asStateFlow()
 
+    private val visibleLimit = MutableStateFlow(PAGE)
+
     init {
-        // The count is live, so a play made behind this screen lands in the header when it happens.
         viewModelScope.launch {
             db.historyCount().collect { total -> _state.update { it.copy(total = total) } }
         }
-        loadMore()
-    }
-
-    /** The next page of history, appended to what is already shown. */
-    fun loadMore() {
         viewModelScope.launch {
-            val offset = _state.value.items.size
-            val rows = db.history(PAGE, offset)
-            // A page is a hundred JSON parses; they belong off the frame thread.
-            val page = withContext(Dispatchers.Default) {
-                rows.mapNotNull { row ->
-                    music.decodeCached(row.track)?.let { HistoryItem(row.rowId, it, row.playedAt) }
+            visibleLimit.flatMapLatest { limit ->
+                db.recentHistory(limit + 1).mapLatest { rows ->
+                    val items = withContext(Dispatchers.Default) {
+                        rows.take(limit).mapNotNull { row ->
+                            music.decodeCached(row.track)?.let { HistoryItem(it, row.playedAt) }
+                        }
+                    }
+                    items to (rows.size > limit)
                 }
-            }
-            _state.update {
-                it.copy(
-                    loading = false,
-                    items = it.items + page,
-                    hasMore = page.size == PAGE,
-                )
+            }.collect { (items, hasMore) ->
+                _state.update { it.copy(loading = false, items = items, hasMore = hasMore) }
             }
         }
+    }
+
+    fun loadMore() {
+        if (!_state.value.hasMore || _state.value.loading) return
+        _state.update { it.copy(loading = true) }
+        visibleLimit.update { it + PAGE }
     }
 
     private companion object {
@@ -98,10 +101,7 @@ class HistoryViewModel @Inject constructor(
     }
 }
 
-/**
- * The listening history: every play this device recorded, newest first. The same track appears once
- * per listen, which is the point — this is what happened, not what a collection holds.
- */
+/** One row per track, ordered by when this device last played it. */
 @Composable
 fun HistoryScreen(
     onBack: () -> Unit,
@@ -145,8 +145,7 @@ fun HistoryScreen(
             state.loading && state.items.isEmpty() -> item { LoadingBox() }
             state.items.isEmpty() -> item { EmptyState("Tracks you play show up here") }
             else -> {
-                items(state.items, key = { it.rowId }) { item ->
-                    val index = state.items.indexOf(item)
+                itemsIndexed(state.items, key = { _, item -> item.track.id }) { index, item ->
                     TrackRow(
                         track = item.track,
                         isCurrent = playbackState.current?.id == item.track.id,
@@ -169,7 +168,7 @@ fun HistoryScreen(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(onClick = viewModel::loadMore)
+                                .clickable(enabled = !state.loading, onClick = viewModel::loadMore)
                                 .padding(vertical = 14.dp),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )

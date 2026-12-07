@@ -1,5 +1,6 @@
 package app.norppa.ui.screens
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,7 +15,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -112,6 +118,16 @@ fun PlaylistsScreen(
     val bottom = LocalBottomInset.current
     var creating by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var sortByTitle by rememberSaveable { mutableStateOf(false) }
+    var sortMenu by remember { mutableStateOf(false) }
+    val playlists = remember(state.playlists, query, sortByTitle) {
+        val filter = query.trim()
+        val matches = if (filter.isEmpty()) state.playlists else state.playlists.filter {
+            it.title.contains(filter, ignoreCase = true)
+        }
+        if (sortByTitle) matches.sortedBy { it.title.lowercase() } else matches
+    }
 
     // Returning from a playlist must not show the list as it was before that playlist was edited
     // or deleted, so reload whenever this screen is resumed.
@@ -175,15 +191,44 @@ fun PlaylistsScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Playlists", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        countLabel(state.playlists.size, "playlist"),
+                        countLabel(playlists.size, "playlist"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                Box {
+                    IconButton(onClick = { sortMenu = true }) {
+                        Icon(Icons.Filled.FilterList, contentDescription = "Sort playlists")
+                    }
+                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Recent first") },
+                            onClick = {
+                                sortByTitle = false
+                                sortMenu = false
+                            },
+                            trailingIcon = if (!sortByTitle) {
+                                { Icon(Icons.Filled.Check, contentDescription = "Selected") }
+                            } else null,
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Title A–Z") },
+                            onClick = {
+                                sortByTitle = true
+                                sortMenu = false
+                            },
+                            trailingIcon = if (sortByTitle) {
+                                { Icon(Icons.Filled.Check, contentDescription = "Selected") }
+                            } else null,
+                        )
+                    }
                 }
                 // The same list on the site, under your library — where it can also be shared from.
                 OpenInBrowserButton(SoundCloudPages.LIBRARY)
             }
         }
+
+        item { LibraryFilterField(query, "Search playlists", onQueryChange = { query = it }) }
 
         item {
             FilledTonalButton(
@@ -199,7 +244,8 @@ fun PlaylistsScreen(
         when {
             state.loading && state.playlists.isEmpty() -> item { LoadingBox() }
             state.playlists.isEmpty() -> item { EmptyState("Playlists you create show up here") }
-            else -> items(state.playlists, key = { it.id }) { playlist ->
+            playlists.isEmpty() -> item { EmptyState("No playlists match your search") }
+            else -> items(playlists, key = { it.id }) { playlist ->
                 PlaylistRow(playlist) { actions.openPlaylist(playlist.routeKey) }
             }
         }

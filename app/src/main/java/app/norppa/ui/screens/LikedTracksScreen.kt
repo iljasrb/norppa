@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.DropdownMenu
@@ -24,12 +26,14 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -93,6 +97,7 @@ class LikedTracksViewModel @Inject constructor(
         )
     )
     val state: StateFlow<LikedTracksUiState> = _state.asStateFlow()
+    private var newestTracks = emptyList<Track>()
 
     init {
         viewModelScope.launch {
@@ -102,14 +107,15 @@ class LikedTracksViewModel @Inject constructor(
                 val tracks = withContext(Dispatchers.Default) {
                     entities.mapNotNull { music.decodeCached(it) }
                 }
-                _state.update { it.copy(loading = false, tracks = ordered(tracks, it.sort)) }
+                newestTracks = tracks
+                _state.update { it.copy(loading = false, tracks = ordered(newestTracks, it.sort)) }
             }
         }
     }
 
     fun setSort(sort: LikedSort) {
         session.likedSort = sort.name
-        _state.update { it.copy(sort = sort, tracks = ordered(it.tracks, sort)) }
+        _state.update { it.copy(sort = sort, tracks = ordered(newestTracks, sort)) }
     }
 
     private fun ordered(tracks: List<Track>, sort: LikedSort): List<Track> = when (sort) {
@@ -136,6 +142,13 @@ fun LikedTracksScreen(
     val playbackState by playback.state.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
     var sortMenu by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val tracks = remember(state.tracks, query) {
+        val filter = query.trim()
+        if (filter.isEmpty()) state.tracks else state.tracks.filter {
+            it.title.contains(filter, ignoreCase = true) || it.artist.contains(filter, ignoreCase = true)
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -157,7 +170,7 @@ fun LikedTracksScreen(
                     Text("Liked tracks", style = MaterialTheme.typography.titleLarge)
                     Text(
                         buildString {
-                            append(trackCountLabel(state.tracks.size))
+                            append(trackCountLabel(tracks.size))
                             append("  ·  ").append(state.sort.label)
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -198,30 +211,52 @@ fun LikedTracksScreen(
             }
         }
 
+        item { LibraryFilterField(query, "Search liked tracks", onQueryChange = { query = it }) }
+
         item {
             FilledTonalButton(
-                onClick = { if (state.tracks.isNotEmpty()) actions.play(state.tracks, 0, false) },
-                enabled = state.tracks.isNotEmpty(),
+                onClick = { actions.play(tracks, 0, false) },
+                enabled = tracks.isNotEmpty(),
                 modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
             ) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Play all")
+                Text(if (query.isBlank()) "Play all" else "Play results")
             }
         }
 
         when {
             state.loading && state.tracks.isEmpty() -> item { LoadingBox() }
             state.tracks.isEmpty() -> item { EmptyState("Tracks you like show up here") }
-            else -> items(state.tracks, key = { it.id }) { track ->
+            tracks.isEmpty() -> item { EmptyState("No liked tracks match your search") }
+            else -> itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
                 TrackRow(
                     track = track,
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
-                    onClick = { actions.play(state.tracks, state.tracks.indexOf(track), false) },
+                    onClick = { actions.play(tracks, index, false) },
                     trailing = { LikeButton(liked = true) { viewModel.onLike(track) } },
                 )
             }
         }
     }
+}
+
+@Composable
+internal fun LibraryFilterField(query: String, label: String, onQueryChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        label = { Text(label) },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        trailingIcon = if (query.isEmpty()) null else {
+            {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                }
+            }
+        },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding, vertical = 4.dp),
+    )
 }

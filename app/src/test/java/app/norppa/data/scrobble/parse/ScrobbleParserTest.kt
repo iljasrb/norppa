@@ -1,8 +1,11 @@
 package app.norppa.data.scrobble.parse
 
+import app.norppa.data.scrobble.IdentitySource
+import app.norppa.data.scrobble.hasAmbiguousOrder
 import app.norppa.data.scrobble.ChunkRole
 import app.norppa.data.scrobble.ScrobbleRules
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -40,6 +43,59 @@ class ScrobbleParserTest {
         val result = parse(title, uploader, publisher, genre)
         assertEquals("artist of «$title»", artist, result.artist)
         assertEquals("title of «$title»", song, result.title)
+    }
+
+    @Test
+    fun `word punctuation and wrapped names survive version parsing`() {
+        val censored = parse(
+            "The Dark Horror - F*ck You (Inswennity X Chrizens Edit Radio Edit) *FREE DL*",
+            uploader = "INSWENNITY",
+        )
+        assertEquals("F*ck You", censored.baseTitle)
+        assertIdentity(
+            "EQUAL2 - Gangsta [(H)'s \"Little Friend\" Edit]",
+            artist = "EQUAL2",
+            song = "Gangsta ((H)'s \"Little Friend\" Edit)",
+        )
+    }
+
+    @Test
+    fun `release credits support a dash with no adjacent spaces`() {
+        assertIdentity(
+            "Arrow×SHIMADA-Break Free(MΣG² Edit)",
+            uploader = "MΣG²",
+            publisher = "Arrow×SHIMADA, MΣG²",
+            artist = "Arrow×SHIMADA",
+            song = "Break Free (MΣG² Edit)",
+        )
+    }
+
+    @Test
+    fun `bare mix words need evidence of a maker`() {
+        val result = parse("SUICIDE YEAR REMIX", uploader = "pws")
+        assertEquals("SUICIDE YEAR REMIX", result.title)
+        assertEquals(emptyList<String>(), result.versionArtists)
+        assertIdentity(
+            "Max Don't Have Sex With Your Ex - E-rotic / speed",
+            uploader = "## 1N UB3R",
+            artist = "E-rotic",
+            song = "Max Don't Have Sex With Your Ex (Sped Up)",
+        )
+    }
+
+    @Test
+    fun `a close reverse reading is ambiguous when nobody corroborates the credit`() {
+        val picked = Hypothesis("Nova", "Echo", IdentitySource.PREFIX_WITH_PUBLISHER,
+            score = 1.0, titleSides = setOf(1), artistSide = 0)
+        val reversed = Hypothesis("Echo", "Nova", IdentitySource.DASH_FLIP,
+            score = 0.9, titleSides = setOf(0), artistSide = 1)
+        val result = ParseResult(
+            artist = "Nova", title = "Echo", source = picked.source,
+            confidence = 0.6, hypotheses = listOf(picked, reversed),
+        )
+        val input = TitleInput("Nova - Echo", uploader = "Uploads")
+        assertTrue(hasAmbiguousOrder(result, input))
+        assertFalse(hasAmbiguousOrder(result, input.copy(publisherArtist = "Nova")))
     }
 
     // ---- a remixer's upload of two acts' record: both sides and the bracket matter ----

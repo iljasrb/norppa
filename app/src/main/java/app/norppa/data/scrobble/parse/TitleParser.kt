@@ -30,7 +30,7 @@ internal class TitleParser(
     )
     private val leadingNumber = Regex("^\\s*(?:\\d{1,2}[.)]\\s*)+")
 
-    /** The last dash separator in a title, whose right side may be a bare version head. */
+    private val SLASH_SPEED = Regex("\\s/\\s+(speed)\\s*$", RegexOption.IGNORE_CASE)
     private val DASH_AFTER = Regex("\\s-\\s|\\s*[–—]\\s*")
 
     /** The slash or backslash an uploader types between two takes: "sped up/nightcore". */
@@ -114,7 +114,7 @@ internal class TitleParser(
         best.notes.forEach { reasons += it }
 
         // The stages of the version, and who owns the audio because of them.
-        val bareVersion = bareVersionOf(best.titleRaw, reading)
+        val bareVersion = bareVersionOf(best.titleRaw, reading, input)
         val chain = (reading.versions + listOfNotNull(bareVersion)).map { credit ->
             credit.copy(makers = credit.makers.mapNotNull { versionMaker(it, input) })
         }
@@ -224,6 +224,12 @@ internal class TitleParser(
      * only witness that can outrank this rule.
      */
     private fun dashVersionAsGroup(title: String): String {
+        val tail = SLASH_SPEED.find(title)
+        if (tail != null &&
+            SpanScanner.scan(title).any { it.kind == SpanKind.SLASH && it.start in tail.range }
+        ) {
+            return title.substring(0, tail.range.first) + " (${tail.groupValues[1]})"
+        }
         val dash = DASH_AFTER.findAll(title).lastOrNull()
             ?.takeIf { it.range.last + 1 < title.length } ?: return title
         val head = title.substring(dash.range.last + 1).trim()
@@ -278,10 +284,19 @@ internal class TitleParser(
     }
 
     private fun read(input: TitleInput): Reading {
-        val spans = SpanScanner.scan(dashVersionAsGroup(input.title)) { text, dash ->
-            val credit = Text.fold(text.substring(0, dash))
-            credit.length >= 2 && (credit in model.knownArtists ||
-                credit == Text.fold(input.uploader.orEmpty()) || credit == Text.fold(input.publisherArtist.orEmpty()))
+        val title = dashVersionAsGroup(input.title)
+        val detachedSpeed = title != input.title && SLASH_SPEED.containsMatchIn(input.title)
+        val spans = SpanScanner.scan(title) { text, dash ->
+            val left = text.substring(0, dash).trim()
+            val credit = Text.fold(left)
+            val publisher = input.publisherArtist.orEmpty()
+            val releaseCredits = Text.credits(publisher)
+            val leftCredits = Text.credits(left)
+            val spaced = text[dash - 1].isWhitespace() || text[dash + 1].isWhitespace()
+            credit.length >= 2 && (credit == Text.fold(input.uploader.orEmpty()) ||
+                credit == Text.fold(publisher) ||
+                (leftCredits.size > 1 && leftCredits.all { it in releaseCredits }) ||
+                (spaced && credit in model.knownArtists))
         }
         val sides = mutableListOf<String>()
         val versions = mutableListOf<VersionCredit>()
@@ -346,7 +361,8 @@ internal class TitleParser(
                     when (val group = classifyGroup(inner)) {
                         is Group.Version -> {
                             versions += group.credits
-                            versionAfterSide += sides.size
+                            val detached = detachedSpeed && span == spans.last() && inner.equals("speed", ignoreCase = true)
+                            versionAfterSide += if (detached) -1 else sides.size
                             pieces += Piece(inner, Piece.Kind.VERSION, sides.size)
                             // Only a separator with nothing read after it belongs to the bracket.
                             versionSeparator = if (afterSeparator) pendingSeparator else null
@@ -1004,7 +1020,7 @@ internal class TitleParser(
     }
 
     /** A version head with no brackets: "Artist - Title Maker Remix". */
-    private fun bareVersionOf(titleText: String, reading: Reading): VersionCredit? {
+    private fun bareVersionOf(titleText: String, reading: Reading, input: TitleInput): VersionCredit? {
         if (reading.versions.isNotEmpty()) return null
         // A bare version can start immediately after a title bracket, as in "Song (feat. X)Maker Remix".
         if (titleText.any { it in ")]}】〗」』〉》»”*" }) {
@@ -1020,6 +1036,11 @@ internal class TitleParser(
             val tail = words.takeLast(count).joinToString(" ")
             val credit = VersionReader.read(tail).firstOrNull() ?: continue
             if (credit.makers.isEmpty() && credit.modifiers.isEmpty()) continue
+            if (credit.makers.any {
+                    Text.fold(it) !in model.knownArtists &&
+                        !corroborated(it, input.uploader.orEmpty(), input.publisherArtist)
+                }
+            ) continue
             return credit
         }
         return null

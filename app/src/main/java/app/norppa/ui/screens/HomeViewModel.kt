@@ -40,6 +40,14 @@ class HomeViewModel @Inject constructor(
     private var serverShelves: List<Shelf> = emptyList()
     private var localRecents: List<Track> = emptyList()
 
+    /**
+     * What the account played, as the server has it, for when "Local history" is off.
+     *
+     * The feed's own "Recently Played" selection cannot serve this: it lists the profiles that were
+     * opened rather than the tracks that were played, so a shelf built from it shows faces.
+     */
+    private var serverRecents: List<Track> = emptyList()
+
     private var refreshJob: Job? = null
 
     init {
@@ -52,8 +60,14 @@ class HomeViewModel @Inject constructor(
                 rebuild()
             }
         }
-        // Turning the switch on Home's recents shelf should not need a reload.
-        viewModelScope.launch { settings.deviceRecents.collect { rebuild() } }
+        // Turning the switch on Home's recents shelf should not need a reload; switching to the
+        // server's history does need a fetch, because it is the one source not kept on the device.
+        viewModelScope.launch {
+            settings.deviceRecents.collect { useDevice ->
+                rebuild()
+                if (!useDevice) loadServerRecents()
+            }
+        }
     }
 
     fun refresh() {
@@ -70,9 +84,18 @@ class HomeViewModel @Inject constructor(
                         .filter { it.id != 0L || !it.urn.isNullOrEmpty() }
                         .map { it.asPlaylist() }
                         .distinctBy { it.routeKey }
-                    val artists = items.filter { it.isUser }.filter { it.id != 0L }
-                        .map { it.asUser() }
-                        .distinctBy { it.id }
+                    // The server's "Recently played" is an activity list, not a play list: it records the
+                    // pages that were opened, so it holds the listener's own profile and other people's
+                    // next to the tracks. A person is not a play, and a card of one on a music shelf says
+                    // nothing about what was played — so this shelf keeps only the music.
+                    val recents = selection.urn.startsWith(URN_RECENTS)
+                    val artists = if (recents) {
+                        emptyList()
+                    } else {
+                        items.filter { it.isUser }.filter { it.id != 0L }
+                            .map { it.asUser() }
+                            .distinctBy { it.id }
+                    }
                     if (playlists.isEmpty() && artists.isEmpty()) {
                         null
                     } else {
@@ -85,7 +108,21 @@ class HomeViewModel @Inject constructor(
                         )
                     }
                 }
+            if (!settings.deviceRecents.value) loadServerRecents()
             rebuild(loading = false)
+        }
+    }
+
+    /** The account's own listening history, for the shelf that reads it when local history is off. */
+    private fun loadServerRecents() {
+        if (session.accessToken == null) return
+        viewModelScope.launch {
+            val played = music.serverRecentTracks()
+            ensureActive()
+            if (played != serverRecents) {
+                serverRecents = played
+                rebuild()
+            }
         }
     }
 
@@ -102,14 +139,19 @@ class HomeViewModel @Inject constructor(
     /** Rebuild the shelf list from the server feed plus whichever recents source is selected. */
     private fun rebuild(loading: Boolean = _state.value.loading) {
         val useDevice = settings.deviceRecents.value
+        val recents = if (useDevice) localRecents else serverRecents
         val shelves = serverShelves
-            .filterNot { useDevice && it.key.startsWith(URN_RECENTS) }
+            .filterNot { it.key.startsWith(URN_RECENTS) }
             .sortedBy { shelf -> SHELF_ORDER.indexOfFirst { shelf.key.startsWith(it) }.let { if (it < 0) SHELF_ORDER.size else it } }
             .toMutableList()
-        if (useDevice && localRecents.isNotEmpty()) {
+        if (recents.isNotEmpty()) {
             shelves.add(
                 0,
-                Shelf(key = "device-recents", title = "Recently played", tracks = localRecents.take(20)),
+                Shelf(
+                    key = if (useDevice) "device-recents" else "server-recents",
+                    title = "Recently played",
+                    tracks = recents.take(20),
+                ),
             )
         }
         _state.update {

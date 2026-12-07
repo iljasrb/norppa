@@ -2,6 +2,8 @@ package app.norppa.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +42,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -48,6 +52,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.BuildConfig
 import app.norppa.R
+import app.norppa.data.LogExport
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.formatCount
 import app.norppa.ui.theme.Dimens
@@ -84,7 +89,7 @@ fun SettingsScreen(
                 description = if (deviceRecents) {
                     "Recently played shows what you’ve listened to on this phone."
                 } else {
-                    "Recently played can use your SoundCloud history when you’re signed in."
+                    "Recently played follows your SoundCloud listening history, so it needs you signed in."
                 },
                 checked = deviceRecents,
                 onCheckedChange = viewModel::setDeviceRecents,
@@ -92,6 +97,7 @@ fun SettingsScreen(
         }
 
         ScrobbleSection(viewModel, onOpenScrobbling = onScrobbling)
+        LogExportSection(viewModel)
         AboutSection()
 
         if (BuildConfig.DEBUG) {
@@ -183,6 +189,42 @@ internal fun SettingLink(
             }
         }
         Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun LogExportSection(viewModel: SettingsViewModel) {
+    val resolver = LocalContext.current.contentResolver
+    val exportState by viewModel.logExport.collectAsStateWithLifecycle()
+    val createTroubleshootingFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        uri?.let { viewModel.exportLog(resolver, it, LogExport.TROUBLESHOOTING) }
+    }
+    val createScrobblingFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        uri?.let { viewModel.exportLog(resolver, it, LogExport.SCROBBLING) }
+    }
+    SettingsGroup("Logs") {
+        SettingLink(
+            title = "Export troubleshooting log",
+            description = "Save recent playback and connection events without account or track details.",
+            enabled = !exportState.saving,
+            onClick = { createTroubleshootingFile.launch("norppa-troubleshooting.txt") },
+        )
+        SettingLink(
+            title = "Export scrobbling log",
+            description = "Save track names, credit decisions, and delivery results.",
+            enabled = !exportState.saving,
+            onClick = { createScrobblingFile.launch("norppa-scrobbling.txt") },
+        )
+        val status = if (exportState.saving) "Saving log…" else exportState.message
+        if (status != null) {
+            Text(
+                status,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 10.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
     }
 }
 

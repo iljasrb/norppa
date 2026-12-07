@@ -33,14 +33,14 @@ class ScrobblePayloadTest {
     private val json = Json { ignoreUnknownKeys = true }
 
     /** A transport that answers every request with [body] and keeps what it was sent. */
-    private fun transport(body: String = "{}"): Pair<OkHttpClient, MutableList<Request>> {
+    private fun transport(body: String = "{}", status: Int = 200): Pair<OkHttpClient, MutableList<Request>> {
         val seen = mutableListOf<Request>()
         val interceptor = Interceptor { chain ->
             seen += chain.request()
             Response.Builder()
                 .request(chain.request())
                 .protocol(Protocol.HTTP_1_1)
-                .code(200)
+                .code(status)
                 .message("OK")
                 .body(body.toResponseBody("application/json".toMediaType()))
                 .build()
@@ -139,6 +139,17 @@ class ScrobblePayloadTest {
         assertEquals(expectedSignature(form, "secret"), form["api_sig"])
         // The client string is what the service uses to complain about a misbehaving client.
         assertTrue(request.header("User-Agent")!!.startsWith("norppa/"))
+    }
+
+    @Test
+    fun `an ignored Last fm play is reported even when HTTP succeeds`() = runBlocking {
+        val (http, _) = transport(
+            """{"scrobbles":{"@attr":{"accepted":0,"ignored":1},"scrobble":{"ignoredMessage":{"code":"1"}}}}""",
+        )
+        val result = AudioscrobblerClient(http, json).scrobble(
+            ScrobbleService.LASTFM, "key", "secret", "session", track(),
+        )
+        assertEquals(1, (result.exceptionOrNull() as? ScrobbleException)?.ignoredCode)
     }
 
     @Test
@@ -301,6 +312,13 @@ class ScrobblePayloadTest {
         assertEquals("import", body["listen_type"]!!.jsonPrimitive.content)
         val listen = (body["payload"] as kotlinx.serialization.json.JsonArray)[0].jsonObject
         assertEquals("1700000000", listen["listened_at"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `an unregistered MusicBrainz ISRC leaves no candidates`() = runBlocking {
+        val (http, requests) = transport(status = 404)
+        assertTrue(MusicBrainzClient(http, json).byIsrc("ZZAAA2400000").isEmpty())
+        assertEquals(1, requests.size)
     }
 
     @Test

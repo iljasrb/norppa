@@ -4,6 +4,8 @@ import app.norppa.BuildConfig
 import app.norppa.di.PlainClient
 import app.norppa.data.scrobble.parse.Text
 import java.io.IOException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -121,6 +123,7 @@ class MusicBrainzClient @Inject constructor(
 
     /** When the next request may start. Set from the *start* of the previous one. */
     private var nextAllowedAt = 0L
+    private var consecutiveThrottles = 0
 
     /** Return all recordings filed under the ISRC so the caller can check the version. */
     override suspend fun byIsrc(isrc: String): List<MbTrack> {
@@ -129,7 +132,7 @@ class MusicBrainzClient @Inject constructor(
             .addQueryParameter("fmt", "json")
             .addQueryParameter("inc", "artist-credits")
             .build()
-        return fetch(url.toString()).recordings.mapNotNull { it.toMbTrack() }
+        return fetch(url.toString(), emptyOnNotFound = true).recordings.mapNotNull { it.toMbTrack() }
     }
 
     /**
@@ -194,7 +197,9 @@ class MusicBrainzClient @Inject constructor(
     /** What one HTTP attempt came back with: an answer, or a reason to try again. */
     private class Attempt(
         val body: MbResponse? = null,
+        val status: Int = 0,
         val retryable: Boolean = false,
+        val throttled: Boolean = false,
         /** The service's own `Retry-After`, when it sent one. */
         val retryAfterMs: Long = 0L,
     )
@@ -207,16 +212,15 @@ class MusicBrainzClient @Inject constructor(
      * fact about the catalogue ("it holds no such recording") and a failed one is a fact about the
      * network, and the dialogue caches the first for a week and must not cache the second at all.
      */
-    private suspend fun fetch(url: String): MbResponse {
+    private suspend fun fetch(url: String, emptyOnNotFound: Boolean = false): MbResponse {
         var attempt = 0
         while (true) {
             val answer = call(url)
             answer.body?.let { return it }
+            if (emptyOnNotFound && answer.status == 404) return MbResponse()
             if (!answer.retryable || attempt >= RETRIES) throw IOException("MusicBrainz did not answer")
             attempt++
-            // The service's own number when it gave one, and a growing guess when it did not.
-            val backoff = maxOf(answer.retryAfterMs, BACKOFF_MS shl (attempt - 1))
-            delay(backoff.coerceAtMost(MAX_BACKOFF_MS))
+            if (!answer.throttled) delay(BACKOFF_MS shl (attempt - 1))
         }
     }
 
@@ -225,7 +229,12 @@ class MusicBrainzClient @Inject constructor(
         val wait = nextAllowedAt - System.currentTimeMillis()
         if (wait > 0) delay(wait)
         nextAllowedAt = System.currentTimeMillis() + MIN_GAP_MS
-        attempt(url)
+        val answer = attempt(url)
+        consecutiveThrottles = if (answer.throttled) (consecutiveThrottles + 1).coerceAtMost(3) else 0
+        val throttleDelay = if (answer.throttled) THROTTLE_BACKOFF_MS shl (consecutiveThrottles - 1) else 0L
+        val cooldown = maxOf(throttleDelay, answer.retryAfterMs)
+        if (cooldown > 0) nextAllowedAt = maxOf(nextAllowedAt, System.currentTimeMillis() + cooldown)
+        answer
     }
 
     private suspend fun attempt(url: String): Attempt {
@@ -261,7 +270,9 @@ class MusicBrainzClient @Inject constructor(
             val code = answer.code
             if (!answer.isSuccessful) {
                 return@use Attempt(
+                    status = code,
                     retryable = code in RETRYABLE,
+                    throttled = code == 429 || code == 503,
                     retryAfterMs = answer.header("Retry-After")?.retryAfterMs() ?: 0L,
                 )
             }
@@ -271,9 +282,14 @@ class MusicBrainzClient @Inject constructor(
         }
     }
 
-    /** `Retry-After` is either a number of seconds or an HTTP date; only the number is common here. */
-    private fun String.retryAfterMs(): Long =
-        trim().toLongOrNull()?.takeIf { it >= 0 }?.times(1_000L) ?: 0L
+    private fun String.retryAfterMs(): Long {
+        val value = trim()
+        value.toLongOrNull()?.let { return it.coerceIn(0L, Long.MAX_VALUE / 2_000L) * 1_000L }
+        return runCatching {
+            (ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() -
+                System.currentTimeMillis()).coerceAtLeast(0L)
+        }.getOrDefault(0L)
+    }
 
     // ---------------------------------------------------------------------------------------------
     // The payload
@@ -367,7 +383,7 @@ class MusicBrainzClient @Inject constructor(
         const val RETRIES = 2
 
         const val BACKOFF_MS = 1_000L
-        const val MAX_BACKOFF_MS = 8_000L
+        const val THROTTLE_BACKOFF_MS = 2_000L
 
         /**
          * 503 is the documented throttle; 429 is its HTTP-standard spelling; 502/504 mean the proxy in

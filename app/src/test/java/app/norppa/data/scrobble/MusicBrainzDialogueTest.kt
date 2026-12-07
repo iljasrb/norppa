@@ -682,7 +682,8 @@ class MusicBrainzDialogueTest {
         assertEquals("Nothing Compares 2 U", verdict?.title)
         assertTrue("the catalogue holds this very recording", verdict!!.exact)
         assertTrue("an exact hit outranks a guess", verdict.confidence >= 0.9)
-        assertTrue(verdict.reasons.any { it.contains("exactly this spelling") })
+        assertNull(verdict.mbid)
+        assertTrue(verdict.reasons.any { it.contains("agrees on the track and artist names") })
     }
 
     @Test

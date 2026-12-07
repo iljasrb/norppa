@@ -59,6 +59,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
@@ -472,6 +473,7 @@ fun PlayerScreen(
                                 isPlaying = state.isPlaying,
                                 listState = queueState,
                                 onPlayAt = { position -> playback.playAt(position) },
+                                onMove = { from, to -> playback.moveUpcoming(state.queue, from, to) },
                             )
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -680,11 +682,6 @@ private fun NowPlayingPane(
     }
 }
 
-/**
- * The queue: the playing track first, then everything that will follow it. The rows below the current
- * one are not resolved yet — they get their URL when they are nearly on — so tapping one is a request,
- * not a seek, which is why this is the queue and not the player's playlist.
- */
 @Composable
 private fun QueuePane(
     queue: List<Track>,
@@ -692,31 +689,69 @@ private fun QueuePane(
     isPlaying: Boolean,
     listState: LazyListState,
     onPlayAt: (Int) -> Unit,
+    onMove: (Int, Int) -> Unit,
 ) {
-    val upcoming = queue.size - playing - 1
+    val firstUpcoming = playing + 1
+    val current = queue.getOrNull(playing)
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
     ) {
+        if (current != null) {
+            item(key = "queue-current") {
+                SectionHeader("Now playing")
+                TrackRow(
+                    track = current,
+                    isCurrent = true,
+                    isPlaying = isPlaying,
+                    onClick = { onPlayAt(playing) },
+                )
+            }
+        }
         item(key = "queue-header") {
-            SectionHeader(
-                "Up next",
-                subtitle = when (upcoming) {
-                    0 -> "No more tracks in the queue"
-                    1 -> "1 more track"
-                    else -> "$upcoming more tracks"
+            val upcoming = (queue.size - firstUpcoming).coerceAtLeast(0)
+            SectionHeader("Up next", subtitle = if (upcoming > 0) trackCountLabel(upcoming) else "Nothing queued")
+        }
+        itemsIndexed(queue.drop(firstUpcoming), key = { offset, track -> "${firstUpcoming + offset}:${track.id}" }) { offset, track ->
+            val position = firstUpcoming + offset
+            TrackRow(
+                track = track,
+                onClick = { onPlayAt(position) },
+                trailing = {
+                    QueueOrderMenu(position, firstUpcoming, queue.lastIndex) { onMove(position, it) }
                 },
             )
         }
-        itemsIndexed(queue.drop(playing), key = { offset, track -> "${playing + offset}:${track.id}" }) { offset, track ->
-            val position = playing + offset
-            TrackRow(
-                track = track,
-                isCurrent = position == playing,
-                isPlaying = isPlaying,
-                onClick = { onPlayAt(position) },
-            )
+    }
+}
+
+@Composable
+private fun QueueOrderMenu(position: Int, first: Int, last: Int, onMove: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }, enabled = last > first) {
+            Icon(Icons.Filled.MoreVert, contentDescription = "Reorder track")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (position > first) {
+                DropdownMenuItem(text = { Text("Move to play next") }, onClick = {
+                    open = false
+                    onMove(first)
+                })
+            }
+            if (position > first + 1) {
+                DropdownMenuItem(text = { Text("Move up") }, onClick = {
+                    open = false
+                    onMove(position - 1)
+                })
+            }
+            if (position < last) {
+                DropdownMenuItem(text = { Text("Move down") }, onClick = {
+                    open = false
+                    onMove(position + 1)
+                })
+            }
         }
     }
 }

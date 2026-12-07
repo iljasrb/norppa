@@ -105,10 +105,12 @@ internal object SpanScanner {
                     continue
                 }
             }
-            if (char == STAR) {
-                flushBare(index)
+            if (char == STAR && spaceBefore(index) && text.getOrNull(index + 1)?.isWhitespace() == false) {
                 val close = text.indexOf(STAR, index + 1)
-                if (close > index && close - index in 3..80) {
+                if (close > index && close - index in 3..80 &&
+                    text.getOrNull(close + 1)?.isLetterOrDigit() != true
+                ) {
+                    flushBare(index)
                     spans += Span(
                         raw = text.substring(index, close + 1),
                         start = index,
@@ -121,12 +123,10 @@ internal object SpanScanner {
                 }
             }
             if (char == '-') {
-                // A dash with one missing space needs evidence from the artist credit.
                 val before = text.getOrNull(index - 1)
                 val after = text.getOrNull(index + 1)
-                val spaced = before == ' ' && after == ' '
-                val halfSpaced = before != null && after != null && (before.isWhitespace() != after.isWhitespace())
-                if (spaced || (halfSpaced && confirmsDash?.invoke(text, index) == true)) {
+                val spaced = before?.isWhitespace() == true && after?.isWhitespace() == true
+                if (spaced || (before != null && after != null && confirmsDash?.invoke(text, index) == true)) {
                     flushBare(index)
                     spans += Span(char.toString(), index, index + 1, SpanKind.DASH)
                     index += 1

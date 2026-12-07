@@ -99,6 +99,20 @@ interface SoundCloudApi {
         @Query("linked_partitioning") partitioned: Int = 1,
     ): SelectionCollection
 
+    /**
+     * The server's listening history, newest first: what [reportPlay] and the web player have recorded.
+     *
+     * The home feed's own `soundcloud:selections:recently-played` is not this — it is the list of
+     * *profiles* that were opened, the listener's own among them, so it can say nothing about what was
+     * played. This collection carries `played_at` and the whole track, which is what a "Recently played"
+     * shelf needs.
+     */
+    @GET("me/play-history/tracks")
+    suspend fun playHistoryTracks(
+        @Query("limit") limit: Int = 50,
+        @Query("linked_partitioning") partitioned: Int = 1,
+    ): PlayHistoryCollection
+
     /** Fetch many tracks at once; system playlists only carry ids. */
     @GET("tracks")
     suspend fun tracksByIds(@Query("ids") ids: String): List<Track>
@@ -300,6 +314,20 @@ interface SoundCloudApi {
     suspend fun reportPlay(@Body body: PlayHistoryEntry): Response<Unit>
 
 }
+
+/** One row of `GET me/play-history/tracks`: when the play happened, and the track that was played. */
+@Serializable
+data class PlayHistoryItem(
+    val played_at: Long = 0L,
+    val track: Track? = null,
+)
+
+/** Response of `GET me/play-history/tracks`; the rows are plays, so one track can appear more than once. */
+@Serializable
+data class PlayHistoryCollection(
+    val collection: List<PlayHistoryItem> = emptyList(),
+    val next_href: String? = null,
+)
 
 /** Body of `POST me/play-history`: the track's urn, and the playlist/user urn when played from one. */
 @Serializable

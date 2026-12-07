@@ -119,7 +119,7 @@ internal object VersionLexicon {
         put(VersionType.COVER, "cover", "cover version", "covers")
         put(VersionType.VERSION, "version", "ver")
         put(VersionType.MIX, "mix", "mixes", "mixed", "mixdown")
-        put(VersionType.SPED_UP, "sped up", "speed up", "sped up version", "spedup")
+        put(VersionType.SPED_UP, "sped up", "speed up", "sped up version", "spedup", "speed")
         // The same take spelled out: "daycore" is its own pitch-down sibling, "slowed to perfection" is a
         // slowed upload naming its own take, and "slowed n reverb" is the reverb tail with an "n". None
         // is a name anybody uploads under, so each is a head and none may be read as a maker.
@@ -235,7 +235,7 @@ internal object VersionLexicon {
         alias("Blend", "blend", "blended")
         alias("Flip", "flip", "flips")
         alias("Megamix", "megamix")
-        alias("Sped Up", "sped up", "speed up", "spedup")
+        alias("Sped Up", "sped up", "speed up", "spedup", "speed")
         alias("Slowed", "slowed", "slowed down")
         alias("Nightcore", "nightcore")
     }
@@ -253,7 +253,7 @@ internal object VersionLexicon {
      * scrobbles a real name to a page that does not exist.
      */
     val joiners: Regex = Regex(
-        "\\s(?:x|×|&|\\+|/|vs\\.?|b2b)\\s|,\\s*",
+        "\\s(?:x|×|&|\\+|/|vs\\.?|b2b)\\s|(?!(?<=\\d),(?=\\d)),\\s*",
         RegexOption.IGNORE_CASE,
     )
 

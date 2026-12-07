@@ -5,7 +5,9 @@ import app.norppa.di.PlainClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -24,6 +26,7 @@ class ScrobbleException(
     message: String,
     val apiError: Int? = null,
     val httpStatus: Int? = null,
+    val ignoredCode: Int? = null,
 ) : IOException(message)
 
 /**
@@ -88,7 +91,10 @@ class AudioscrobblerClient @Inject constructor(
             // recording rather than guessing from the text, and Libre.fm accepts the same field.
             track.mbid?.takeIf { it.isNotBlank() }?.let { put("mbid", it) }
         }
-        return call(service.apiHost, apiKey, secret, "track.updateNowPlaying", params).map { }
+        return call(service.apiHost, apiKey, secret, "track.updateNowPlaying", params).mapCatching { body ->
+            val entry = body["nowplaying"] as? JsonObject
+            checkIgnored(entry)
+        }
     }
 
     suspend fun scrobble(
@@ -109,7 +115,19 @@ class AudioscrobblerClient @Inject constructor(
             track.album?.let { put("album[0]", it) }
             track.mbid?.takeIf { it.isNotBlank() }?.let { put("mbid[0]", it) }
         }
-        return call(service.apiHost, apiKey, secret, "track.scrobble", params).map { }
+        return call(service.apiHost, apiKey, secret, "track.scrobble", params).mapCatching { body ->
+            val entry = (body["scrobbles"] as? JsonObject)?.let { scrobbles ->
+                val item = scrobbles["scrobble"]
+                (item as? JsonObject) ?: ((item as? JsonArray)?.firstOrNull() as? JsonObject)
+            }
+            checkIgnored(entry)
+        }
+    }
+
+    private fun checkIgnored(entry: JsonObject?) {
+        val ignored = entry?.get("ignoredMessage") as? JsonObject
+        val code = (ignored?.get("code") as? JsonPrimitive)?.intOrNull ?: return
+        if (code != 0) throw ScrobbleException("The service ignored the play (code $code)", ignoredCode = code)
     }
 
     private suspend fun call(

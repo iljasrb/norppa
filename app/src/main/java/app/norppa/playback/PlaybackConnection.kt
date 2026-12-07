@@ -1,5 +1,7 @@
 package app.norppa.playback
 
+import app.norppa.data.DiagnosticEvent
+import app.norppa.data.EventLog
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
@@ -104,6 +106,7 @@ class QueueCommands @Inject constructor() {
  */
 @Singleton
 class PlaybackConnection @Inject constructor(
+    private val eventLog: EventLog,
     @ApplicationContext private val context: Context,
     private val music: MusicRepository,
     private val settings: SettingsStore,
@@ -200,6 +203,7 @@ class PlaybackConnection @Inject constructor(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            eventLog.diagnostic(DiagnosticEvent.PLAYER_ERROR, code = error.errorCode)
             val player = controller ?: return
             val item = player.currentMediaItemIndex
             val track = queue.getOrNull(windowStart + item) ?: return
@@ -716,11 +720,28 @@ class PlaybackConnection @Inject constructor(
     fun toggleShuffle() {
         val c = controller ?: return
         shuffle = !shuffle
+        val ordered = if (shuffle) queue.take(index + 1) + queue.drop(index + 1).shuffled() else queue
+        replaceUpcoming(c, ordered)
+    }
+
+    fun moveUpcoming(expectedQueue: List<Track>, from: Int, to: Int) {
+        val c = controller ?: return
+        if (queue !== expectedQueue || _state.value.preparing || from == to) return
+        val upcoming = index + 1..queue.lastIndex
+        if (from !in upcoming || to !in upcoming) return
+        val ordered = queue.toMutableList()
+        ordered.add(to, ordered.removeAt(from))
+        replaceUpcoming(c, ordered)
+    }
+
+    private fun replaceUpcoming(controller: MediaController, ordered: List<Track>) {
         generation++
-        // Anything already linked after the playing item belongs to the old order.
-        val linked = c.mediaItemCount - c.currentMediaItemIndex - 1
-        if (linked > 0) c.removeMediaItems(c.currentMediaItemIndex + 1, c.mediaItemCount)
-        if (shuffle) queue = queue.take(index + 1) + queue.drop(index + 1).shuffled()
+        nextAttemptAt = 0L
+        queue = ordered
+        val firstUpcoming = controller.currentMediaItemIndex + 1
+        if (firstUpcoming in 0 until controller.mediaItemCount) {
+            controller.removeMediaItems(firstUpcoming, controller.mediaItemCount)
+        }
         _state.update { it.copy(shuffle = shuffle, queue = queue) }
     }
 

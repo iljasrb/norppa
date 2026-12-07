@@ -1,6 +1,8 @@
 package app.norppa.data.scrobble
 
 import android.util.Log
+import app.norppa.data.EventLog
+import app.norppa.data.ScrobbleDelivery
 import app.norppa.data.SettingsStore
 import app.norppa.data.model.Track
 import app.norppa.data.scrobble.parse.Text
@@ -39,6 +41,7 @@ class Scrobbler @Inject constructor(
     private val listenBrainz: ListenBrainzClient,
     private val smartScrobble: TrackNormalizer,
     private val settings: SettingsStore,
+    private val eventLog: EventLog,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -155,8 +158,10 @@ class Scrobbler @Inject constructor(
     private fun sendNowPlaying(track: Track) {
         scope.launch(Dispatchers.IO) {
             // No lookup for now-playing: it should appear the moment the track does.
-            val audio = payloadFor(track, startedAt = 0, allowNetwork = false) ?: return@launch
-            enabledAccounts().forEach { service ->
+            val destinations = enabledAccounts()
+            if (destinations.isEmpty()) return@launch
+            val audio = payloadFor(track, startedAt = 0, allowNetwork = false, logDecision = true) ?: return@launch
+            destinations.forEach { service ->
                 // Now-playing is worth one try: a late "playing now" is noise, not history.
                 Log.d(TAG, "now playing ${audio.artist} - ${audio.title} to ${service.label}: " +
                     dispatch(service, audio, nowPlaying = true))
@@ -166,8 +171,10 @@ class Scrobbler @Inject constructor(
 
     private fun send(track: Track, startedAt: Long) {
         scope.launch(Dispatchers.IO) {
-            val audio = payloadFor(track, startedAt, allowNetwork = true) ?: return@launch
-            enabledAccounts().forEach { service ->
+            val destinations = enabledAccounts()
+            if (destinations.isEmpty()) return@launch
+            val audio = payloadFor(track, startedAt, allowNetwork = true, logDecision = true) ?: return@launch
+            destinations.forEach { service ->
                 if (dispatch(service, audio, nowPlaying = false) == Outcome.TRANSIENT) {
                     enqueue(service, audio)
                 }
@@ -283,6 +290,7 @@ class Scrobbler @Inject constructor(
         track: Track,
         startedAt: Long,
         allowNetwork: Boolean,
+        logDecision: Boolean = false,
     ): ScrobbleTrack? {
         val uploadedArtist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
         // The experimental switch, gated by the master switch: off means the upload metadata goes
@@ -313,10 +321,17 @@ class Scrobbler @Inject constructor(
             artistMbids = identity?.artistMbids.orEmpty(),
             startedAt = startedAt.takeIf { it > 0 } ?: System.currentTimeMillis() / 1000,
             leadArtistOnly = settings.leadArtistOnly.value,
-        )
+        ).also { audio ->
+            if (logDecision) eventLog.decision(track.id, audio, identity, nowPlaying = startedAt <= 0L)
+        }
     }
 
-    private enum class Outcome { OK, AUTH, TRANSIENT }
+    private enum class Outcome(val delivery: ScrobbleDelivery) {
+        OK(ScrobbleDelivery.ACCEPTED),
+        AUTH(ScrobbleDelivery.SIGN_IN_REQUIRED),
+        IGNORED(ScrobbleDelivery.IGNORED),
+        TRANSIENT(ScrobbleDelivery.FAILED),
+    }
 
     private suspend fun dispatch(
         service: ScrobbleService,
@@ -324,18 +339,27 @@ class Scrobbler @Inject constructor(
         nowPlaying: Boolean,
         retrying: Boolean = false,
     ): Outcome {
+        fun finished(outcome: Outcome, error: ScrobbleException? = null): Outcome {
+            eventLog.delivery(
+                service, audio, outcome.delivery, nowPlaying, retrying,
+                apiError = error?.apiError,
+                httpStatus = error?.httpStatus,
+                ignoredCode = error?.ignoredCode,
+            )
+            return outcome
+        }
         val result: Result<Unit> = if (service.isAudioscrobbler) {
             val key = accounts.apiKey(service)
             val secret = accounts.secret(service)
             val session = accounts.sessionKey(service)
             if (key.isNullOrBlank() || secret.isNullOrBlank() || session.isNullOrBlank()) {
-                return Outcome.AUTH
+                return finished(Outcome.AUTH)
             }
             if (nowPlaying) audioscrobbler.nowPlaying(service, key, secret, session, audio)
             else audioscrobbler.scrobble(service, key, secret, session, audio)
         } else {
             val token = accounts.token(service)
-            if (token.isNullOrBlank()) return Outcome.AUTH
+            if (token.isNullOrBlank()) return finished(Outcome.AUTH)
             if (nowPlaying) {
                 listenBrainz.nowPlaying(token, audio)
             } else {
@@ -343,8 +367,10 @@ class Scrobbler @Inject constructor(
                 listenBrainz.submit(token, audio, importing = retrying)
             }
         }
-        val error = result.exceptionOrNull() ?: return Outcome.OK
+        val error = result.exceptionOrNull() ?: return finished(Outcome.OK)
+        if (error is CancellationException) throw error
         val refusal = error as? ScrobbleException
+        if (refusal?.ignoredCode != null) return finished(Outcome.IGNORED, refusal)
         val rejected = refusal?.httpStatus == 401 ||
             refusal?.httpStatus == 403 ||
             refusal?.apiError?.let { it in AUTH_ERROR_CODES } == true
@@ -352,21 +378,25 @@ class Scrobbler @Inject constructor(
         // is not — it would leave an error on a service that is working.
         if (rejected) {
             accounts.setError(service, "Session refused — connect again")
-            return Outcome.AUTH
+            return finished(Outcome.AUTH, refusal)
         }
         if (!nowPlaying) {
             accounts.setError(service, error.message ?: "Could not reach ${service.label}")
         }
         Log.w(TAG, "${service.label} refused a ${if (nowPlaying) "now-playing" else "scrobble"}: ${error.message}")
-        return Outcome.TRANSIENT
+        return finished(Outcome.TRANSIENT, refusal)
     }
 
     // ---- the session queue ----
 
     private fun enqueue(service: ScrobbleService, audio: ScrobbleTrack) {
         val start = synchronized(pending) {
-            if (pending.size >= MAX_PENDING) pending.removeAt(0)
+            if (pending.size >= MAX_PENDING) {
+                val dropped = pending.removeAt(0)
+                eventLog.delivery(dropped.service, dropped.track, ScrobbleDelivery.DROPPED)
+            }
             pending += Pending(service, audio)
+            eventLog.delivery(service, audio, ScrobbleDelivery.QUEUED_FOR_RETRY)
             if (draining) {
                 false
             } else {
@@ -394,8 +424,8 @@ class Scrobbler @Inject constructor(
                     synchronized(pending) {
                         if (outcome == Outcome.TRANSIENT && ++item.attempts < MAX_ATTEMPTS) {
                             // Stays queued for the next round.
-                        } else {
-                            pending.remove(item)
+                        } else if (pending.remove(item) && outcome == Outcome.TRANSIENT) {
+                            eventLog.delivery(item.service, item.track, ScrobbleDelivery.DROPPED)
                         }
                     }
                 }
