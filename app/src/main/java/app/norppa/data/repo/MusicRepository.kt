@@ -157,10 +157,10 @@ class MusicRepository @Inject constructor(
     /** A playlist by numeric id, or by urn when it is one of the generated ones. */
     suspend fun playlist(key: String): Playlist? = withContext(Dispatchers.IO) {
         runCatching {
-            val playlist = if (key.startsWith("soundcloud:")) {
-                api.systemPlaylist(key)
-            } else {
-                api.playlist(key.toLong())
+            val playlist = when {
+                key.startsWith("soundcloud:playlists:") -> api.playlist(key.substringAfterLast(':').toLong())
+                key.startsWith("soundcloud:") -> api.systemPlaylist(key)
+                else -> api.playlist(key.toLong())
             }
             // api-v2 only hydrates the first five entries of a playlist: the rest arrive as stubs
             // (`{id, kind, policy}`), which is what made albums show five rows followed by blanks.

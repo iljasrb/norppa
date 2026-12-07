@@ -195,6 +195,29 @@ class MusicBrainzDialogueTest {
     }
 
     @Test
+    fun `an unspaced semicolon stays in the artist and similar search hits are rejected`() {
+        val upload = "Lia;quo - Crystal Corruption"
+        val model = ScrobbleRules.fromBundled(File("src/main/assets/scrobble_model.json").readText())
+        val parsed = TitleParser(model).parse(TitleInput(upload, uploader = "lolololololol"))
+        assertEquals("Lia;quo", parsed.artist)
+        assertEquals(listOf("Lia;quo"), parsed.artistCredits)
+        assertEquals("Lia;quo", Naming.credit(parsed.artist.orEmpty()))
+        assertEquals("lia quo", ScrobbleRules.firstCreditName(parsed.artist.orEmpty()))
+
+        val catalogue = Scripted(answer = {
+            listOf(
+                MbTrack("Lia & Quo", "Crystal Corruption", 100, mbid = "split-credit"),
+                MbTrack("Lia;quo", "Crystal Corruption II", 100, mbid = "similar-title"),
+            )
+        })
+        val talk = dialogue(catalogue, deadlineMs = 10_000)
+        assertNull(resolve(talk, artist = "Lia;quo", baseTitle = "Crystal Corruption", title = "Crystal Corruption"))
+        assertTrue(talk.concluded)
+        assertTrue(catalogue.queries.contains("artist:Lia;quo"))
+        assertFalse(catalogue.queries.any { it == "artist:Lia" || it == "artist:quo" })
+    }
+
+    @Test
     fun `an answer that found nothing concludes`() {
         // Enough budget and time for the whole conversation to run: every question was asked, every
         // answer was "no", and that is a miss worth remembering.

@@ -80,6 +80,14 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         _leadArtistOnly.value = enabled
     }
 
+    private val _useVersionArtist = MutableStateFlow(prefs.getBoolean(KEY_USE_VERSION_ARTIST, false))
+    val useVersionArtist: StateFlow<Boolean> = _useVersionArtist.asStateFlow()
+
+    fun setUseVersionArtist(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_USE_VERSION_ARTIST, enabled).apply()
+        _useVersionArtist.value = enabled
+    }
+
     fun setScrobblingEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SCROBBLING, enabled).apply()
         _scrobblingEnabled.value = enabled
@@ -127,5 +135,6 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         const val KEY_SCROBBLE_CAP = "scrobble_cap_minutes"
         const val KEY_SMART_SCROBBLE = "smart_scrobble"
         const val KEY_LEAD_ARTIST = "scrobble_lead_artist"
+        const val KEY_USE_VERSION_ARTIST = "scrobble_use_version_artist"
     }
 }

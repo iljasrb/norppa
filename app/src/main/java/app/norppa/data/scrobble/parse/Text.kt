@@ -18,13 +18,14 @@ internal object Text {
      * "Maker and Other" impossible to match against the catalogue's "Maker + Other"
      * whichever way the uploader typed it.
      *
-     * The single characters ([&×,;+/]) are separators unconditionally; these words only when the whole
+     * The characters [&×,+/] are separators unconditionally. Semicolons split credits when spaced.
+     * These words split only when the whole
      * word is the separator, which is why [separatorWordAt] checks the boundaries: a name may begin
      * with one of them and keep its letters.
      */
     private val SEPARATOR_WORD_LIST = listOf("x", "feat", "ft", "featuring", "vs", "b2b")
     private val CREDIT_SPLIT = Regex(
-        "\\s*(?:,|;|&|\\bx\\b|×|/|\\+|\\.\\s|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
+        "\\s*(?:,|;(?=\\s)|(?<=\\s);|&|\\bx\\b|×|/|\\+|\\.\\s|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
         RegexOption.IGNORE_CASE,
     )
     /**
@@ -37,7 +38,7 @@ internal object Text {
      * same: "AC/DC" is one act, and cutting it sends Last.fm the artist "AC" — a page nobody has.
      */
     private val CREDIT_NAME_SPLIT = Regex(
-        "\\s*(?:,|;|&|\\bx\\b|×|(?<=\\s)/(?=\\s)|(?<=\\s)\\+(?=\\s)|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
+        "\\s*(?:,|;(?=\\s)|(?<=\\s);|&|\\bx\\b|×|(?<=\\s)/(?=\\s)|(?<=\\s)\\+(?=\\s)|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
         RegexOption.IGNORE_CASE,
     )
 

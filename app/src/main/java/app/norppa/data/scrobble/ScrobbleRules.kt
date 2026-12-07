@@ -47,8 +47,9 @@ data class ScrobbleIdentity(
     val source: IdentitySource,
     /** The version this audio is, when the title named one. */
     val version: VersionType? = null,
-    /** Who made that version; kept in the title, not in the artist field. */
+    /** The makers named in the upload's version credits, in order. */
     val versionArtists: List<String> = emptyList(),
+    val finalVersionArtists: List<String> = emptyList(),
     /**
      * The MusicBrainz recording the catalogue named, when it named one. Both scrobbling APIs take it as
      * the field that ties a play to one recording, so a lookup that settled the identity also settles
@@ -72,6 +73,15 @@ data class ScrobbleIdentity(
     /** The human-readable evidence, in the order that decided it. */
     val reasons: List<String> = emptyList(),
 )
+
+/** Apply the version artist preference at submission time, after lookup and manual corrections. */
+internal fun ScrobbleIdentity.withVersionArtistCredit(): ScrobbleIdentity {
+    if (source == IdentitySource.OVERRIDE) return this
+    val credits = finalVersionArtists.map { Naming.plain(it).trim() }.filter { it.isNotEmpty() }
+    val versionArtist = credits.joinToString(" & ")
+    if (versionArtist.isEmpty() || versionArtist == artist) return this
+    return copy(artist = versionArtist, artistCredits = credits, mbid = null, artistMbids = emptyList())
+}
 
 /**
  * What the bundled artifact and the corpus on this phone teach the parser.
@@ -332,7 +342,7 @@ object ScrobbleRules {
     private val X_SEPARATED = Regex("\\s+(?:x|×)\\s+", RegexOption.IGNORE_CASE)
 
     private val CREDIT_SPLIT = Regex(
-        "\\s*(?:,|;|&|\\bx\\b|×|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b)\\s*",
+        "\\s*(?:,|;(?=\\s)|(?<=\\s);|&|\\bx\\b|×|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b)\\s*",
         RegexOption.IGNORE_CASE,
     )
 }

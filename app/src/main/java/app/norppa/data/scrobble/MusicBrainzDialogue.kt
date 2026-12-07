@@ -238,13 +238,14 @@ class MusicBrainzDialogue(
             candidate: MbTrack,
             reading: MbReading,
             prior: Double = 0.0,
-            requirePair: Boolean = reading != our,
+            allowReorderedCredit: Boolean = false,
         ): Ranked? {
             val sameVersion = version != null && matchesVersion(candidate, reading.title, baseTitle, title)
-            // A different orientation must be supported by the actual artist and title together.
-            if (requirePair && (!Text.sameLetters(candidate.artist, reading.artist) ||
-                    (!sameVersion && Text.fold(candidate.title) != Text.fold(reading.title)))
-            ) return null
+            if (!sameVersion && Text.fold(candidate.title) != Text.fold(reading.title)) return null
+            val creditMatches = sameArtistCredit(candidate.artist, reading.artist, allowReorderedCredit) ||
+                (reading == our && publisherArtist != null && sameArtistCredit(candidate.artist, publisherArtist))
+            if (reading.artist.isNotBlank() && !creditMatches) return null
+            if (version == null && !compatibleDuration(candidate, durationMs)) return null
             // A different edit of the same song can't supply the source artist or the upload's ID.
             if (version != null && !sameVersion && !isSourceRecording(candidate, reading.title)) return null
             if (sameVersion && !compatibleDuration(candidate, durationMs)) return null
@@ -343,7 +344,7 @@ class MusicBrainzDialogue(
         }
 
         val known = spelling(artist)
-        if (known != null) {
+        if (known != null && (known.exact || sameArtistCredit(known.name, artist))) {
             val canonical = known.name
             reasons += "musicbrainz knows the act as \"$canonical\""
             val raw = search("recording:\"${uploadTitle.escape()}\"", 5, uploadTitle).orEmpty()
@@ -353,18 +354,18 @@ class MusicBrainzDialogue(
                 reasons += "the upload's own spelling finds ${best.candidate.artist} — ${best.candidate.title}"
                 return verdict(best, raw, 0.72)
             }
-            if (canonical.trim() != artist.trim()) {
-                return MbVerdict(canonical, title, confidence = 0.7, reasons = reasons)
-            }
         }
 
         // A title typed with "X" may be indexed under just its first credit.
         val typed = typedArtist.ifBlank { artist }
         val first = ScrobbleRules.firstCreditName(artist)
         if (ScrobbleRules.isXSeparated(typed) && first.isNotBlank()) {
-            val single = MbReading(first, baseTitle)
+            val firstCredit = MbReading(first, baseTitle)
             val hits = search(query(first, baseTitle), 3, uploadTitle).orEmpty()
-                .mapNotNull { ranked(it, single, requirePair = false) }
+                .mapNotNull { candidate ->
+                    ranked(candidate, our, allowReorderedCredit = true)
+                        ?: ranked(candidate, firstCredit)?.copy(reading = our)
+                }
                 .sortedByDescending { it.score }
             decisive(hits, WEAK)?.let { best ->
                 reasons += "the first credit alone finds ${best.candidate.artist} — ${best.candidate.title}"
@@ -451,11 +452,11 @@ class MusicBrainzDialogue(
         val candidates = search(query(flipped.artist, flipped.title), 5, title).orEmpty()
             .mapNotNull { candidate ->
                 val sameVersion = version != null && matchesVersion(candidate, flipped.title, baseTitle, title)
-                if (!Text.sameLetters(candidate.artist, flipped.artist) ||
+                if (!sameArtistCredit(candidate.artist, flipped.artist) ||
                     (!sameVersion && Text.fold(candidate.title) != Text.fold(flipped.title))
                 ) return@mapNotNull null
                 if ((version != null && !sameVersion && !isSourceRecording(candidate, flipped.title)) ||
-                    (sameVersion && !compatibleDuration(candidate, durationMs))
+                    ((version == null || sameVersion) && !compatibleDuration(candidate, durationMs))
                 ) {
                     return@mapNotNull null
                 }
@@ -518,11 +519,12 @@ class MusicBrainzDialogue(
         val (candidate, reading, score) = best
         val sameVersion = version != null && matchesVersion(candidate, reading.title, baseTitle, title)
         val sourceOnly = version != null && !sameVersion
-        val sameCredit = Text.fold(candidate.artist) == Text.fold(reading.artist)
+        val sameCredit = sameArtistCredit(candidate.artist, reading.artist)
         val sameTitle = Text.fold(candidate.title) == Text.fold(reading.title) ||
             Text.fold(candidate.title) == Text.fold(title)
         val unmarkedRecording = version == null && VersionReader.read(candidate.comment).isEmpty()
-        val exact = sameCredit && (sameVersion || (sameTitle && unmarkedRecording))
+        val exact = sameCredit && Text.fold(candidate.artist) == Text.fold(reading.artist) &&
+            (sameVersion || (sameTitle && unmarkedRecording))
         val competingRecording = candidates.any {
             it.candidate != candidate && it.candidate.mbid != candidate.mbid && score - it.score < MARGIN
         }
@@ -625,6 +627,13 @@ class MusicBrainzDialogue(
         }
         if (reasons.isEmpty() && mbids.isEmpty()) return null
         return Canonical(list.spelled(acts), reasons, mbids, foldEqual = moved > 0 && allFoldEqual)
+    }
+
+    private fun sameArtistCredit(left: String, right: String, unordered: Boolean = false): Boolean {
+        val leftNames = Text.creditNames(left).map { Text.fold(it).replace(" ", "") }
+        val rightNames = Text.creditNames(right).map { Text.fold(it).replace(" ", "") }
+        if (leftNames.isEmpty()) return false
+        return if (unordered) leftNames.sorted() == rightNames.sorted() else leftNames == rightNames
     }
 
     private fun query(artist: String, title: String): String =
@@ -748,7 +757,7 @@ class MusicBrainzDialogue(
         companion object {
             /** The ways uploaders join acts, spaced as typed; "and" is not one of them, it is a name. */
             private val BREAK = Regex(
-                "\\s*(?:,|;|&|\\bx\\b|×|/|\\+|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b)\\s*",
+                "\\s*(?:,|;(?=\\s)|(?<=\\s);|&|\\bx\\b|×|/|\\+|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b)\\s*",
                 RegexOption.IGNORE_CASE,
             )
 

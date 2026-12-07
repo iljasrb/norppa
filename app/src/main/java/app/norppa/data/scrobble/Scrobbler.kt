@@ -288,7 +288,8 @@ class Scrobbler @Inject constructor(
         // The experimental switch, gated by the master switch: off means the upload metadata goes
         // out exactly as before.
         val identity = if (settings.smartScrobble.value && settings.scrobblingEnabled.value) {
-            smartScrobble.normalize(track, allowNetwork)
+            val normalized = smartScrobble.normalize(track, allowNetwork)
+            if (settings.useVersionArtist.value) normalized.withVersionArtistCredit() else normalized
         } else {
             null
         }

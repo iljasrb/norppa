@@ -179,14 +179,12 @@ class MusicBrainzClient @Inject constructor(
         val found = fetch(url.toString()).artists
             .filter { it.score >= ARTIST_SCORE }
             .mapNotNull { it.toMbArtistName(written) }
-        // An answer that is exactly the name asked about is the answer — including when it arrived as
-        // one of the act's aliases. Failing that, the same letters spaced the catalogue's own way
-        // ("Maker A" filed as "MakerA") is still this act and not a guess about which one it
-        // is; anything else is a near miss that has to look like the name, or it is the catalogue's
-        // nearest popular act sitting in for one it does not hold.
+        // A literal name or alias is stronger evidence than spacing or punctuation differences.
         return found.firstOrNull { it.exact }
-            ?: found.firstOrNull { Text.sameLetters(it.name, written) }
-            ?: found.firstOrNull { Text.similarity(it.name, written) >= ARTIST_LOOKS_ALIKE }
+            ?: found.firstOrNull {
+                Text.creditNames(it.name).size == Text.creditNames(written).size &&
+                    Text.sameLetters(it.name, written)
+            }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -298,8 +296,7 @@ class MusicBrainzClient @Inject constructor(
 
     private fun MbArtist.toMbArtistName(written: String): MbArtistName? {
         if (name.isBlank()) return null
-        val key = Text.fold(written)
-        val exact = Text.fold(name) == key || aliases.any { Text.fold(it.name) == key }
+        val exact = name.equals(written, ignoreCase = true) || aliases.any { it.name.equals(written, ignoreCase = true) }
         return MbArtistName(name = name.trim(), mbid = mbidOf(id), exact = exact)
     }
 
@@ -385,7 +382,6 @@ class MusicBrainzClient @Inject constructor(
         const val ARTIST_CANDIDATES = 5
 
         /** A near miss still has to be spelled like the name it is standing in for. */
-        const val ARTIST_LOOKS_ALIKE = 0.6
 
         val MBID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 

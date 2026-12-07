@@ -26,6 +26,7 @@ internal data class ParseResult(
     val baseTitle: String = title,
     val version: VersionType? = null,
     val versionArtists: List<String> = emptyList(),
+    val finalVersionArtists: List<String> = emptyList(),
     val source: IdentitySource,
     val confidence: Double,
     val reasons: List<String> = emptyList(),

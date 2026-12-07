@@ -210,13 +210,17 @@ class TrackNormalizer @Inject constructor(
         if (cachedHit != null) {
             stages += TraceStage(
                 stage = ScrobbleTrace.TRACE_BRAINZ,
-                headline = "${cachedHit.identity.artist} — ${cachedHit.identity.title}",
+                headline = if (cachedHit.identity.mbid != null) {
+                    "Recording matched: ${cachedHit.identity.artist} — ${cachedHit.identity.title}"
+                } else {
+                    "Metadata only · ${cachedHit.identity.artist} — ${cachedHit.identity.title}"
+                },
             )
         }
         return ScrobbleTrace(
             chunks = parsed.chunks,
             confidence = if (parsed.artist.isNullOrBlank()) 1.0 else parsed.confidence,
-            decidedBy = if (cachedHit != null) ScrobbleTrace.TRACE_BRAINZ else ScrobbleTrace.TRACE_SEAL,
+            decidedBy = if (cachedHit?.identity?.mbid != null) ScrobbleTrace.TRACE_BRAINZ else ScrobbleTrace.TRACE_SEAL,
             version = parsed.version?.canonical,
             versionArtists = parsed.versionArtists,
             stages = stages,
@@ -302,6 +306,7 @@ class TrackNormalizer @Inject constructor(
             source = if (parsed.artist.isNullOrBlank()) IdentitySource.RAW else parsed.source,
             version = parsed.version,
             versionArtists = parsed.versionArtists,
+            finalVersionArtists = parsed.finalVersionArtists,
             confidence = if (parsed.artist.isNullOrBlank()) 1.0 else parsed.confidence,
             reasons = parsed.reasons,
         ))
@@ -503,7 +508,7 @@ class TrackNormalizer @Inject constructor(
     // Verdicts depend on the upload and its evidence. The prefix also expires results from older resolvers.
     private fun keyFor(trackId: Long, input: TitleInput, isrc: String?, duration: Long): String =
         listOf(input.title, input.uploader, input.publisherArtist, input.album, input.genre, isrc)
-            .joinToString(separator = "", prefix = "recording-v3:$trackId:$duration:") {
+            .joinToString(separator = "", prefix = "recording-v4:$trackId:$duration:") {
                 val value = it.orEmpty()
                 "${value.length}:$value"
             }

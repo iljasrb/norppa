@@ -149,6 +149,7 @@ internal class TitleParser(
             chunks = chunksOf(reading, best),
             version = chain.lastOrNull()?.type,
             versionArtists = chain.flatMap { it.makers }.filter { it.isNotBlank() },
+            finalVersionArtists = chain.lastOrNull()?.makers.orEmpty(),
             source = ownership.source,
             confidence = confidence,
             reasons = reasons,

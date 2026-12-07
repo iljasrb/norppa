@@ -118,6 +118,7 @@ class PlayerViewModel @Inject constructor(
         settings.scrobblingEnabled,
         scrobbler.answered,
     ) { track, listening, smart, enabled, _ -> track.takeIf { enabled && (listening || smart) } }
+        .combine(settings.useVersionArtist) { track, _ -> track }
         .mapLatest { track ->
             track?.let { scrobbler.preview(it)?.let { preview -> track.id to preview } }
         }

@@ -141,7 +141,7 @@ internal object Naming {
      * halves of one files the play under an act nobody has.
      */
     private val ACT_JOINER = Regex(
-        "\\s*(?:,|;|&)\\s*|\\s+(?:x|×|vs\\.?|b2b|\\+|/|\\\\)\\s+",
+        "\\s*(?:,|;(?=\\s)|(?<=\\s);|&)\\s*|\\s+(?:x|×|vs\\.?|b2b|\\+|/|\\\\)\\s+",
         RegexOption.IGNORE_CASE,
     )
 

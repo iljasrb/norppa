@@ -87,6 +87,31 @@ class ScrobblePayloadTest {
     }
 
     @Test
+    fun `version artist credit keeps the title and drops identifiers for the original credit`() {
+        val original = ScrobbleIdentity(
+            artist = "Original Artist",
+            artistCredits = listOf("Original Artist"),
+            title = "Song (Remixer Remix) (Editor & Coeditor Edit)",
+            source = IdentitySource.MUSICBRAINZ,
+            versionArtists = listOf("Remixer", "Editor", "Coeditor"),
+            finalVersionArtists = listOf("Editor", "Coeditor"),
+            mbid = "recording",
+            artistMbids = listOf("original-artist"),
+        )
+        val version = original.withVersionArtistCredit()
+        assertEquals("Editor & Coeditor", version.artist)
+        assertEquals(listOf("Editor", "Coeditor"), version.artistCredits)
+        assertEquals(original.title, version.title)
+        assertNull(version.mbid)
+        assertTrue(version.artistMbids.isEmpty())
+
+        val corrected = original.copy(source = IdentitySource.OVERRIDE)
+        assertEquals(corrected, corrected.withVersionArtistCredit())
+        val unnamed = original.copy(finalVersionArtists = emptyList())
+        assertEquals(unnamed, unnamed.withVersionArtistCredit())
+    }
+
+    @Test
     fun `a Last fm scrobble carries every field the API documents, signed`() {
         val (client, seen) = transport("""{"scrobbles":{"@attr":{"accepted":1}}}""")
         val audioscrobbler = AudioscrobblerClient(client, json)

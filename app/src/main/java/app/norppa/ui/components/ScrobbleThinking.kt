@@ -191,9 +191,9 @@ private fun journeyOf(trace: ScrobbleTrace): List<JourneyRow> {
         verdict != null -> rows += JourneyRow(
             kind = Kind.SOURCE,
             side = Side.CATALOGUE,
-            filled = true,
+            filled = byBrainz,
             pill = "MusicBrainz",
-            pillActive = true,
+            pillActive = byBrainz,
             note = verdict.headline,
         )
         trace.asking -> rows += JourneyRow(

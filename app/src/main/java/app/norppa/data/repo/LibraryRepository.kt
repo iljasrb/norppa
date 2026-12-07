@@ -19,6 +19,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.OffsetDateTime
@@ -36,6 +39,7 @@ import javax.inject.Singleton
 @Singleton
 class LibraryRepository @Inject constructor(
     private val api: SoundCloudApi,
+    private val json: Json,
     private val db: NorppaDb,
     private val session: SessionStore,
     private val music: MusicRepository,
@@ -326,39 +330,17 @@ class LibraryRepository @Inject constructor(
         runCatching { api.userPlaylists(me, limit = 50).collection }.getOrDefault(emptyList())
     }
 
-    /** Create a playlist (optionally seeded with tracks) — via the WebView, see the class comment. */
+    /** Create a playlist with the web player's numeric track IDs and use the returned playlist. */
     suspend fun createPlaylist(title: String, trackIds: List<Long>, isPrivate: Boolean = false): Playlist? =
         withContext(Dispatchers.IO) {
-            val payload = JSONObject().put(
-                "playlist",
-                JSONObject()
-                    .put("title", title.trim())
-                    .put("sharing", if (isPrivate) "private" else "public")
-                    .put("tracks", JSONArray(trackIds)),
-            ).toString()
-            val response = runCatching {
-                webBridge.request("POST", "https://api-v2.soundcloud.com/playlists", payload)
-            }.getOrNull() ?: return@withContext null
+            val playlist = JSONObject()
+                .put("title", title.trim())
+                .put("sharing", if (isPrivate) "private" else "public")
+                .put("tracks", JSONArray(trackIds))
+            val response = playlistRequest("POST", payload = playlist)
             if (!response.ok) return@withContext null
-            runCatching {
-                val id = JSONObject(response.body).getLong("id")
-                api.playlist(id)
-            }.getOrNull()
-        }
-
-    /** Replace the track list of a playlist you own. */
-    suspend fun setPlaylistTracks(playlistId: Long, trackIds: List<Long>): Boolean =
-        withContext(Dispatchers.IO) {
-            val payload = JSONObject()
-                .put("playlist", JSONObject().put("tracks", JSONArray(trackIds)))
-                .toString()
-            runCatching {
-                webBridge.request(
-                    "PUT",
-                    "https://api-v2.soundcloud.com/playlists/$playlistId",
-                    payload,
-                ).ok
-            }.getOrDefault(false)
+            runCatching { json.decodeFromString<Playlist>(response.body) }
+                .getOrNull()?.takeIf { it.id > 0 }
         }
 
     /** Rename a playlist and/or flip it between public and private. */
@@ -367,41 +349,62 @@ class LibraryRepository @Inject constructor(
         title: String? = null,
         isPrivate: Boolean? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val meta = JSONObject()
-        title?.trim()?.takeIf { it.isNotEmpty() }?.let { meta.put("title", it) }
-        isPrivate?.let { meta.put("sharing", if (it) "private" else "public") }
-        if (meta.length() == 0) return@withContext true
-        val payload = JSONObject().put("playlist", meta).toString()
-        runCatching {
-            webBridge.request("PUT", "https://api-v2.soundcloud.com/playlists/$playlistId", payload).ok
-        }.getOrDefault(false)
+        playlistEdits.withLock {
+            val meta = JSONObject()
+            title?.trim()?.takeIf { it.isNotEmpty() }?.let { meta.put("title", it) }
+            isPrivate?.let { meta.put("sharing", if (it) "private" else "public") }
+            meta.length() == 0 || playlistRequest("PUT", "/$playlistId", meta).ok
+        }
     }
 
     suspend fun deletePlaylist(playlistId: Long): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val response = webBridge.request(
-                "DELETE",
-                "https://api-v2.soundcloud.com/playlists/$playlistId",
-            )
+        playlistEdits.withLock {
+            val response = playlistRequest("DELETE", "/$playlistId")
             response.ok || response.code == 404
-        }.getOrDefault(false)
+        }
     }
 
     suspend fun removeFromPlaylist(playlistId: Long, trackId: Long): Boolean =
-        withContext(Dispatchers.IO) {
-            val current = runCatching { api.playlist(playlistId).tracks.orEmpty().map { it.id } }
-                .getOrNull() ?: return@withContext false
-            val remaining = current.filter { it != trackId }
-            if (remaining.size == current.size) return@withContext true
-            setPlaylistTracks(playlistId, remaining)
-        }
+        editPlaylistTracks(playlistId) { current -> current.filterNot { it == trackId } }
 
     suspend fun addToPlaylist(playlistId: Long, trackIds: List<Long>): Boolean =
+        editPlaylistTracks(playlistId) { current -> current + trackIds.filterNot(current::contains).distinct() }
+
+    private val playlistEdits = Mutex()
+
+    private suspend fun editPlaylistTracks(playlistId: Long, edit: (List<Long>) -> List<Long>): Boolean =
         withContext(Dispatchers.IO) {
-            val current = runCatching { api.playlist(playlistId).tracks.orEmpty().map { it.id } }
-                .getOrDefault(emptyList())
-            val merged = (current + trackIds).distinct()
-            setPlaylistTracks(playlistId, merged)
+            playlistEdits.withLock {
+                val path = "/$playlistId"
+                val response = playlistRequest("GET", "$path?representation=full")
+                if (!response.ok) return@withLock false
+                val current = runCatching {
+                    val playlist = JSONObject(response.body)
+                    val tracks = playlist.optJSONArray("tracks")
+                    when {
+                        tracks != null -> List(tracks.length()) { tracks.getJSONObject(it).getLong("id") }
+                        playlist.optInt("track_count", -1) == 0 -> emptyList()
+                        else -> return@withLock false
+                    }.takeIf { it.size >= playlist.optInt("track_count", -1) && it.all { id -> id > 0L } }
+                }.getOrNull() ?: return@withLock false
+                val updated = edit(current)
+                current == updated || playlistRequest("PUT", path, JSONObject().put("tracks", JSONArray(updated))).ok
+            }
+        }
+
+    private suspend fun playlistRequest(method: String, path: String = "", payload: JSONObject? = null): BridgeResponse =
+        try {
+            webBridge.request(
+                method,
+                "https://api-v2.soundcloud.com/playlists$path",
+                jsonBody = payload?.let { JSONObject().put("playlist", it).toString() },
+                includeCookies = false,
+            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w(TAG, "Playlist $method failed", failure)
+            BridgeResponse(0, "playlist_request_failed")
         }
 
     suspend fun logout() {
