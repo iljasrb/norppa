@@ -754,6 +754,48 @@ class PlaybackConnection @Inject constructor(
         _state.update { it.copy(repeatAll = repeatAll) }
     }
 
+    /**
+     * Put [track] straight after the one playing, without disturbing the rest of the queue.
+     *
+     * `playAt` addresses a position in the queue that the listener can see, so the answer has to be the
+     * list itself: the new track is inserted, the player's window after the current item is dropped and
+     * resolved again, and the queue the player shows is the queue it plays. With nothing playing there is
+     * nothing to come after, so this is a plain play.
+     */
+    fun playNext(track: Track) {
+        val c = controller
+        if (c == null || queue.isEmpty()) {
+            play(listOf(track))
+            return
+        }
+        if (insertIntoQueue(c, track, index + 1)) showMessage("“${track.title}” plays next")
+    }
+
+    /** Put [track] at the end of the queue. With nothing playing, it starts instead. */
+    fun addToQueue(track: Track) {
+        val c = controller
+        if (c == null || queue.isEmpty()) {
+            play(listOf(track))
+            return
+        }
+        if (insertIntoQueue(c, track, queue.size)) showMessage("Added “${track.title}” to the queue")
+    }
+
+    /** Insert [track] at [at] and make the player follow the new list; false when it was already there. */
+    private fun insertIntoQueue(controller: MediaController, track: Track, at: Int): Boolean {
+        if (queue.any { it.id == track.id } && at >= queue.size) {
+            showMessage("“${track.title}” is already in the queue")
+            return false
+        }
+        val ordered = queue.toMutableList()
+        ordered.add(at.coerceIn(0, ordered.size), track)
+        replaceUpcoming(controller, ordered)
+        // What comes after the current track is now a different track, and the window that held the old
+        // one was dropped; ask for the new one now rather than at the next tick.
+        if (at <= index + 1) prepareNext()
+        return true
+    }
+
     fun playAt(position: Int) = playLogical(position)
 
     fun consumeMessage() = _state.update { it.copy(message = null) }

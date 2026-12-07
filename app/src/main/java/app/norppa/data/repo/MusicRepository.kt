@@ -63,6 +63,9 @@ data class StreamUsage(val lookups: Int = 0, val cacheHits: Int = 0)
  * Writes live in [LibraryRepository] because they need the WebView bridge.
  */
 @Singleton
+/** One play: the track, and when it was played. Two sources of them are merged for Home's shelf. */
+data class PlayedTrack(val track: Track, val playedAt: Long)
+
 class MusicRepository @Inject constructor(
     private val api: SoundCloudApi,
     private val json: Json,
@@ -225,13 +228,13 @@ class MusicRepository @Inject constructor(
      * Rows are plays, not tracks: one track played twice is two rows, and a shelf wants it once, at the
      * position of the later play. So the rows are folded by track id, keeping the first (newest) sighting.
      */
-    suspend fun serverRecentTracks(limit: Int = RECENTS_LIMIT): List<Track> =
+    suspend fun serverRecentTracks(limit: Int = RECENTS_LIMIT): List<PlayedTrack> =
         withContext(Dispatchers.IO) {
             val rows = runCatching { api.playHistoryTracks(limit).collection }
                 .onFailure { android.util.Log.w("NorppaHome", "play-history failed", it) }
                 .getOrDefault(emptyList())
-            val played = rows.mapNotNull { it.track }.distinctBy { it.id }
-            if (played.isNotEmpty()) cacheTracks(played)
+            val played = rows.mapNotNull { row -> row.track?.let { PlayedTrack(it, row.played_at) } }
+            if (played.isNotEmpty()) cacheTracks(played.map { it.track })
             played
         }
 
@@ -619,12 +622,27 @@ class MusicRepository @Inject constructor(
         db.markPlayed(track.id, at)
         db.insertPlay(HistoryEntity(trackId = track.id, playedAt = at))
         db.pruneHistory(HISTORY_KEEP)
-        // Server-history mode ("Local history" off): tell SoundCloud about the play so the
-        // server-side Recently Played grows. Guests have no token and the endpoint 401s for them.
+        // Server-history mode ("Local history" off): tell SoundCloud about the play, the way the web
+        // player does. Guests have no token and the endpoint 401s for them.
+        //
+        // The service answers 204 whether or not it keeps the play — its own play-history list is
+        // built from playbacks it saw, not from what a client reports — so the answer goes in the
+        // troubleshooting log. A 204 that changed nothing is otherwise indistinguishable from a
+        // failure to send at all, and that is exactly what it looks like from the shelf.
         if (!settings.deviceRecents.value && session.accessToken != null) {
-            runCatching {
-                api.reportPlay(PlayHistoryEntry(track_urn = "soundcloud:tracks:${track.id}"))
-            }
+            val startedAt = System.currentTimeMillis()
+            runCatching { api.reportPlay(PlayHistoryEntry(track_urn = "soundcloud:tracks:${track.id}")) }
+                .onSuccess { answer ->
+                    eventLog.diagnostic(
+                        DiagnosticEvent.PLAY_REPORTED,
+                        code = answer.code(),
+                        elapsedMs = System.currentTimeMillis() - startedAt,
+                    )
+                }
+                .onFailure { failure ->
+                    android.util.Log.w("NorppaHome", "play report failed", failure)
+                    eventLog.diagnostic(DiagnosticEvent.PLAY_REPORTED, code = 0)
+                }
         }
     }
 

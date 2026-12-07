@@ -20,6 +20,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.DragInteraction
@@ -66,6 +67,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -118,6 +120,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
@@ -131,6 +134,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.data.folderDisplayName
@@ -151,6 +155,7 @@ import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.formatAge
 import app.norppa.ui.components.formatCount
+import app.norppa.ui.components.AddToPlaylistDialog
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.components.shareLink
 import app.norppa.ui.components.trackCountLabel
@@ -164,6 +169,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import kotlinx.coroutines.flow.collectLatest
 import coil.compose.AsyncImage
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -715,44 +721,102 @@ private fun QueuePane(
         }
         itemsIndexed(queue.drop(firstUpcoming), key = { offset, track -> "${firstUpcoming + offset}:${track.id}" }) { offset, track ->
             val position = firstUpcoming + offset
-            TrackRow(
+            QueueRow(
                 track = track,
+                position = position,
+                first = firstUpcoming,
+                last = queue.lastIndex,
                 onClick = { onPlayAt(position) },
-                trailing = {
-                    QueueOrderMenu(position, firstUpcoming, queue.lastIndex) { onMove(position, it) }
-                },
+                onMove = onMove,
             )
         }
     }
 }
 
+/**
+ * One row of "Up next", moved by its handle.
+ *
+ * The handle drags the row itself: the row follows the finger and the list is reordered once, when the
+ * finger lifts, at the position it was dropped on. Reordering on every crossed row would re-key the item
+ * under the finger and end the gesture that was moving it — one drag would then move one row.
+ */
 @Composable
-private fun QueueOrderMenu(position: Int, first: Int, last: Int, onMove: (Int) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { open = true }, enabled = last > first) {
-            Icon(Icons.Filled.MoreVert, contentDescription = "Reorder track")
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            if (position > first) {
-                DropdownMenuItem(text = { Text("Move to play next") }, onClick = {
-                    open = false
-                    onMove(first)
-                })
-            }
-            if (position > first + 1) {
-                DropdownMenuItem(text = { Text("Move up") }, onClick = {
-                    open = false
-                    onMove(position - 1)
-                })
-            }
-            if (position < last) {
-                DropdownMenuItem(text = { Text("Move down") }, onClick = {
-                    open = false
-                    onMove(position + 1)
-                })
-            }
-        }
+private fun QueueRow(
+    track: Track,
+    position: Int,
+    first: Int,
+    last: Int,
+    onClick: () -> Unit,
+    onMove: (Int, Int) -> Unit,
+) {
+    val rowHeight = with(LocalDensity.current) { Dimens.listRowHeight.toPx() }
+    var dragOffset by remember { mutableStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .graphicsLayer { translationY = dragOffset }
+            .zIndex(if (dragging) 1f else 0f),
+    ) {
+        // The handle sits beside the row rather than inside it: a press on the handle is a press on the
+        // handle, and the row's own long press (its menu) stays for the rest of the row.
+        TrackRow(
+            track = track,
+            onClick = onClick,
+            trailing = { Spacer(Modifier.width(HandleRoom)) },
+        )
+        ReorderHandle(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = Dimens.screenPadding - HandleInset),
+            onStart = { dragging = true },
+            onDrag = { delta -> dragOffset += delta },
+            onEnd = {
+                val steps = (dragOffset / rowHeight).roundToInt()
+                val target = (position + steps).coerceIn(first, last)
+                dragOffset = 0f
+                dragging = false
+                if (target != position) onMove(position, target)
+            },
+        )
+    }
+}
+
+/** The room a queue row leaves for its handle, and how far the handle hangs past the row's padding. */
+private val HandleRoom = 40.dp
+private val HandleInset = 4.dp
+
+/** The grab handle: a drag on it moves the row, and it says so to a screen reader. */
+@Composable
+private fun ReorderHandle(
+    modifier: Modifier = Modifier,
+    onStart: () -> Unit,
+    onDrag: (Float) -> Unit,
+    onEnd: () -> Unit,
+) {
+    val drag by rememberUpdatedState(onDrag)
+    val start by rememberUpdatedState(onStart)
+    val end by rememberUpdatedState(onEnd)
+    Box(
+        modifier
+            .size(48.dp)
+            .semantics { contentDescription = "Reorder track" }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { start() },
+                    onDragEnd = { end() },
+                    onDragCancel = { end() },
+                ) { change, amount ->
+                    change.consume()
+                    drag(amount.y)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Filled.DragHandle,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -1679,85 +1743,6 @@ private fun ProgressWithPercent(fraction: Float) {
         )
     }
 }
-/**
- * Two states in one dialog: the list of your playlists, and the name field for a new one. Both act
- * on the track that was open when the sheet was dismissed.
- */
-@Composable
-private fun AddToPlaylistDialog(
-    playlists: List<Playlist>?,
-    onDismiss: () -> Unit,
-    onPick: (Playlist) -> Unit,
-    onCreate: (String) -> Unit,
-) {
-    var creating by remember { mutableStateOf(false) }
-    var title by remember { mutableStateOf("") }
-
-    if (creating) {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("New playlist") },
-            text = {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Name") },
-                    singleLine = true,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { onCreate(title) }, enabled = title.isNotBlank()) { Text("Create") }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-        )
-        return
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Add to playlist") },
-        text = {
-            when {
-                playlists == null -> LoadingBox()
-                else -> Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    if (playlists.isEmpty()) {
-                        Text(
-                            "You have no playlists yet.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    playlists.forEach { playlist ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable { onPick(playlist) }
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(playlist.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                                Text(
-                                    buildString {
-                                        append(trackCountLabel(playlist.track_count))
-                                        if (playlist.isPrivate) append("  ·  private")
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { creating = true }) { Text("New playlist") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
-}
-
 /** An `OutlinedTextField`'s minimum height; the send button matches it so the row reads as one line. */
 private val FIELD_HEIGHT = 56.dp
 

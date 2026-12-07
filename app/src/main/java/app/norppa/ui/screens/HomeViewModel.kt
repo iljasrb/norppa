@@ -8,6 +8,7 @@ import app.norppa.data.model.Track
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.SettingsStore
 import app.norppa.data.repo.MusicRepository
+import app.norppa.data.repo.PlayedTrack
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,7 +39,7 @@ class HomeViewModel @Inject constructor(
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
     private var serverShelves: List<Shelf> = emptyList()
-    private var localRecents: List<Track> = emptyList()
+    private var localRecents: List<PlayedTrack> = emptyList()
 
     /**
      * What the account played, as the server has it, for when "Local history" is off.
@@ -46,7 +47,7 @@ class HomeViewModel @Inject constructor(
      * The feed's own "Recently Played" selection cannot serve this: it lists the profiles that were
      * opened rather than the tracks that were played, so a shelf built from it shows faces.
      */
-    private var serverRecents: List<Track> = emptyList()
+    private var serverRecents: List<PlayedTrack> = emptyList()
 
     private var refreshJob: Job? = null
 
@@ -55,7 +56,9 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             db.recentlyPlayed().collect { entities ->
                 localRecents = withContext(Dispatchers.Default) {
-                    entities.mapNotNull { music.decodeCached(it) }
+                    entities.mapNotNull { entity ->
+                        music.decodeCached(entity)?.let { PlayedTrack(it, entity.playedAt) }
+                    }
                 }
                 rebuild()
             }
@@ -139,7 +142,13 @@ class HomeViewModel @Inject constructor(
     /** Rebuild the shelf list from the server feed plus whichever recents source is selected. */
     private fun rebuild(loading: Boolean = _state.value.loading) {
         val useDevice = settings.deviceRecents.value
-        val recents = if (useDevice) localRecents else serverRecents
+        // The server's own list only holds plays it saw itself: it answers a client's report with 204
+        // and keeps nothing, so a play from this app is in this phone's history and nowhere else. The
+        // shelf merges the two, one row per track at the later of its plays, so a track played here
+        // appears at the top whether or not the server heard about it.
+        val recents = if (useDevice) localRecents else (serverRecents + localRecents)
+            .sortedByDescending { it.playedAt }
+            .distinctBy { it.track.id }
         val shelves = serverShelves
             .filterNot { it.key.startsWith(URN_RECENTS) }
             .sortedBy { shelf -> SHELF_ORDER.indexOfFirst { shelf.key.startsWith(it) }.let { if (it < 0) SHELF_ORDER.size else it } }
@@ -150,7 +159,7 @@ class HomeViewModel @Inject constructor(
                 Shelf(
                     key = if (useDevice) "device-recents" else "server-recents",
                     title = "Recently played",
-                    tracks = recents.take(20),
+                    tracks = recents.take(20).map { it.track },
                 ),
             )
         }

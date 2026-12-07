@@ -90,7 +90,10 @@ import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.BottomSheet
 import app.norppa.ui.components.BottomSheetState
 import app.norppa.ui.components.COLLAPSED_ANCHOR
+import app.norppa.ui.components.AddToPlaylistDialog
+import app.norppa.ui.components.LocalTrackMenu
 import app.norppa.ui.components.PlayerSheetSurface
+import app.norppa.ui.components.TrackMenuSheet
 import app.norppa.ui.components.rememberBottomSheetState
 import app.norppa.ui.screens.DownloadsScreen
 import app.norppa.ui.screens.FeedScreen
@@ -107,6 +110,7 @@ import app.norppa.ui.screens.ProfileScreen
 import app.norppa.ui.screens.ProfileSection
 import app.norppa.ui.screens.ScrobblingScreen
 import app.norppa.ui.screens.SearchScreen
+import app.norppa.ui.screens.TrackMenuViewModel
 import app.norppa.ui.screens.SettingsScreen
 import app.norppa.ui.theme.Dimens
 import kotlinx.coroutines.flow.collectLatest
@@ -186,6 +190,11 @@ fun AppRoot(
     // window is known; this holder lets the actions above open the player before that.
     var sheetState by remember { mutableStateOf<BottomSheetState?>(null) }
     var playerLinkId by remember { mutableStateOf<Long?>(null) }
+    // The track whose long-press menu is open, and the one being filed into a playlist after it.
+    var menuTrack by remember { mutableStateOf<Track?>(null) }
+    var menuPlaylistTrack by remember { mutableStateOf<Track?>(null) }
+    val menuViewModel: TrackMenuViewModel = hiltViewModel()
+    val menuPlaylists by menuViewModel.playlists.collectAsStateWithLifecycle()
     var afterSignIn by rememberSaveable { mutableStateOf<String?>(null) }
     val session = LocalSession.current
 
@@ -278,7 +287,12 @@ fun AppRoot(
     val tabsSpace = if (showTabs) tabsHeight else 0.dp
     val bottomInset: Dp = tabsSpace + barSpace
 
-    CompositionLocalProvider(LocalAppActions provides actions, LocalBottomInset provides bottomInset) {
+    CompositionLocalProvider(
+        LocalAppActions provides actions,
+        LocalBottomInset provides bottomInset,
+        // Every list's rows hand their long press here; see [LocalTrackMenu].
+        LocalTrackMenu provides { track -> menuTrack = track },
+    ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // One state for the whole surface: collapsedBound is the bar's footprint (its own height
@@ -446,6 +460,57 @@ fun AppRoot(
                     )
                     .padding(bottom = 8.dp, start = 16.dp, end = 16.dp),
             )
+
+            // What a long press on a track offers, over whichever screen it came from: the menu is
+            // about a row that is still on screen underneath, so it opens above the whole app.
+            menuTrack?.let { target ->
+                TrackMenuSheet(
+                    track = target,
+                    onPlayNext = {
+                        menuTrack = null
+                        playback.playNext(target)
+                    },
+                    onAddToQueue = {
+                        menuTrack = null
+                        playback.addToQueue(target)
+                    },
+                    onPlayNow = {
+                        menuTrack = null
+                        playback.play(listOf(target), 0)
+                    },
+                    onAddToPlaylist = if (session.loggedIn.value) {
+                        {
+                            menuTrack = null
+                            menuPlaylistTrack = target
+                            menuViewModel.loadPlaylists()
+                        }
+                    } else {
+                        null
+                    },
+                    onOpenArtist = target.user?.id?.takeIf { it != 0L }?.let { id ->
+                        {
+                            menuTrack = null
+                            actions.openArtist(id)
+                        }
+                    },
+                    onDismiss = { menuTrack = null },
+                )
+            }
+
+            menuPlaylistTrack?.let { target ->
+                AddToPlaylistDialog(
+                    playlists = menuPlaylists,
+                    onDismiss = { menuPlaylistTrack = null },
+                    onPick = { playlist ->
+                        menuPlaylistTrack = null
+                        menuViewModel.addToPlaylist(playlist, target)
+                    },
+                    onCreate = { title ->
+                        menuPlaylistTrack = null
+                        menuViewModel.createPlaylistWith(title, target)
+                    },
+                )
+            }
         }
         }
     }

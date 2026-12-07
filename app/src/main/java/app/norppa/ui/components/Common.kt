@@ -6,7 +6,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -197,11 +199,13 @@ fun TrackRow(
     isPlaying: Boolean = false,
     trailing: @Composable (() -> Unit)? = null,
 ) {
+    // A list knows a track, not what the app can do with it: the menu is asked for from the host.
+    val openMenu = LocalTrackMenu.current
     Row(
         modifier
             .fillMaxWidth()
             .height(Dimens.listRowHeight)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = { openMenu(track) })
             .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -267,10 +271,14 @@ fun TrackShelf(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(tracks, key = { it.id }) { track ->
+            val openMenu = LocalTrackMenu.current
             Column(
                 Modifier
                     .width(Dimens.shelfCardWidth)
-                    .clickable { onPlay(tracks.indexOf(track)) }
+                    .combinedClickable(
+                        onClick = { onPlay(tracks.indexOf(track)) },
+                        onLongClick = { openMenu(track) },
+                    )
             ) {
                 Artwork(track.artwork_url, Dimens.shelfArtwork, radius = Dimens.shelfCorner)
                 Spacer(Modifier.height(6.dp))

@@ -32,6 +32,9 @@ enum class DiagnosticEvent {
     STREAM_RATE_LIMITED,
     NO_PLAYABLE_STREAM,
     SOUNDCLOUD_WEB_REQUEST,
+
+    /** A play reported to SoundCloud's listening history, with the status it answered. */
+    PLAY_REPORTED,
 }
 
 enum class ScrobbleDelivery {
