@@ -9,8 +9,8 @@ plugins {
 // CI passes these from the tag: `-PnorppaVersionName=0.0.7 -PnorppaVersionCode=7`. The fallback is
 // the last released version, so a debug or local build reports what it actually is instead of a
 // placeholder version nobody ever shipped. Bump both with each tag.
-val appVersionName = (findProperty("norppaVersionName") as String?) ?: "0.1.7"
-val appVersionCode = (findProperty("norppaVersionCode") as String?)?.toInt() ?: 107
+val appVersionName = (findProperty("norppaVersionName") as String?) ?: "0.1.8"
+val appVersionCode = (findProperty("norppaVersionCode") as String?)?.toInt() ?: 108
 
 // The release keystore only exists in CI (or on the maintainer's machine); without it the release
 // build stays unsigned instead of silently picking up the debug key.
