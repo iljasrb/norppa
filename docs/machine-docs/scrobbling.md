@@ -153,10 +153,18 @@ to guess. That also saves one catalogue request.
 
 ## The catalogue dialogue
 
-`MusicBrainzDialogue` checks the upload within ten requests and twelve seconds. It starts with any
+`MusicBrainzDialogue` checks the upload within ten requests and twenty seconds. It starts with any
 ISRC and compares the returned recordings with the version in the upload. A version search checks
 both the full title and the catalogue's disambiguation comment. Artist, title, version credit, and
 duration contribute to the decision.
+
+An answer already found is not spent on a question that cannot be waited for. The orientation search
+can settle the act and the song, and the reading it rejected can then ask for a version beside it;
+that question is asked only while the deadline can still see it through, and never in a way that
+cancels the verdict (`MusicBrainzDialogue.affordableVersion`). Measured on "Samba De Janeiro -
+Bellini (NØRA HARD EDIT)": the credited answer arrives as the third question, the version check is the
+fourth, and the four together take seventeen seconds. At twelve seconds the deadline landed inside the
+fourth and threw away the third, so the upload went out with the swap the catalogue had just overruled.
 
 For an uncorroborated dash split, the catalogue checks both artist and title orderings, including
 when the parser's top score is high. A reversal requires agreement on the artist and song together.

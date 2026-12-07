@@ -464,6 +464,64 @@ class MusicBrainzDialogueTest {
     }
 
     @Test
+    fun `an answer the catalogue just gave is not spent on a version check`() {
+        // Measured against the live catalogue on "Samba De Janeiro - Bellini (NØRA HARD EDIT)": the two
+        // orientation searches answer on the second question, and the version check the rejected
+        // reading then asks for is the third. Asked close to the deadline, that question cancelled the
+        // conversation and the swap went out instead of the answer that had already arrived.
+        val queries = mutableListOf<String>()
+        val catalogue = object : MbCatalogue {
+            override suspend fun byIsrc(isrc: String): List<MbTrack> = emptyList()
+
+            override suspend fun searchRecordings(query: String, limit: Int): List<MbTrack> {
+                queries += query
+                return when {
+                    query == "recording:\"Samba De Janeiro\" AND artist:\"Bellini\"" ->
+                        listOf(MbTrack("Bellini", "Samba de Janeiro", 100, mbid = "original"))
+                    // The version check the rejected reading asks for: slow, so the wait outlasts the
+                    // deadline and cancels the whole conversation. That is the case that lost the
+                    // verdict this test is about.
+                    query.contains("Samba De Janeiro (NØRA HARD Edit)") -> {
+                        kotlinx.coroutines.delay(4_000)
+                        emptyList()
+                    }
+                    else -> emptyList()
+                }
+            }
+
+            override suspend fun artistNamed(name: String): MbArtistName? = null
+        }
+        val talk = MusicBrainzDialogue(catalogue, maxRequests = 10, deadlineMs = 1_400L) {
+            queries.size * 400L
+        }
+        val verdict = runBlocking {
+            talk.resolve(
+                isrc = null,
+                artist = "Samba De Janeiro",
+                title = "Bellini (NØRA HARD Edit)",
+                baseTitle = "Bellini",
+                uploadTitle = "Samba De Janeiro - Bellini  (NØRA HARD EDIT)",
+                publisherArtist = null,
+                versionArtists = listOf("NØRA HARD"),
+                version = "Edit",
+                alternatives = listOf(MbReading("Bellini", "Samba De Janeiro")),
+                swapSuspected = true,
+                typedArtist = "Samba De Janeiro",
+            )
+        }
+        assertEquals("Bellini", verdict?.artist)
+        assertEquals("Samba de Janeiro", verdict?.title)
+        assertTrue(
+            "the rejected reading's version check was declined, not asked for",
+            queries.none { it.contains("Samba De Janeiro (NØRA HARD Edit)") },
+        )
+        assertTrue(
+            "the answer says what was left out and why",
+            verdict!!.reasons.any { it.contains("version was not checked") },
+        )
+    }
+
+    @Test
     fun `a self released remix can match the catalogue title and structured guest credit`() {
         val input = TitleInput(
             "Beyond the way (feat. 初音ミク + 鏡音リン・レン)GoldenEggs remix",

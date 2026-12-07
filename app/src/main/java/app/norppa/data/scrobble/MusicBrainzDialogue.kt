@@ -49,7 +49,13 @@ data class MbReading(val artist: String, val title: String)
 class MusicBrainzDialogue(
     private val catalogue: MbCatalogue,
     private val maxRequests: Int = 10,
-    private val deadlineMs: Long = 12_000L,
+    /**
+     * Long enough for the four questions a dash split needs — one per orientation, plus the version
+     * check either can ask for. Measured against the live catalogue on "Samba De Janeiro - Bellini
+     * (NØRA HARD EDIT)": four questions took 17 s, at one gated request per second and 1–7 s per
+     * answer, and a 12 s budget cancelled the conversation after the answer had arrived.
+     */
+    private val deadlineMs: Long = 20_000L,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
 
@@ -91,6 +97,12 @@ class MusicBrainzDialogue(
         val start = startedAt ?: now.also { startedAt = it }
         if (asked >= maxRequests) return false
         return now - start < deadlineMs
+    }
+
+    /** How much of the time budget is left, for a question that is worth asking only if it fits. */
+    private fun msLeft(): Long {
+        val start = startedAt ?: return deadlineMs
+        return deadlineMs - (clock() - start)
     }
 
     /**
@@ -301,6 +313,23 @@ class MusicBrainzDialogue(
             reasons += "MusicBrainz has this version as ${best.candidate.artist} — ${best.candidate.title}"
             return verdict(best, versioned, 0.86)
         }
+
+        /**
+         * [findVersion] for a reading that already fit, which may therefore be declined.
+         *
+         * The question costs a gated request and however long the search server takes, so it is asked
+         * only while the conversation can still wait for it, and never in a way that can cancel the
+         * verdict it was meant to refine.
+         */
+        suspend fun affordableVersion(reading: MbReading): MbVerdict? {
+            if (version == null || suffix == null) return null
+            val left = msLeft()
+            if (left < VERSION_QUESTION_MS) {
+                reasons += "the version was not checked: the budget was spent on the act and the song"
+                return null
+            }
+            return withTimeoutOrNull(left - VERSION_QUESTION_MARGIN_MS) { findVersion(reading) }
+        }
         findVersion(our)?.let { return it }
         if (selfVersionArtist != null) {
             findSelfPublishedVersion(baseTitle, selfVersionArtist, durationMs, uploadTitle)?.let { return it }
@@ -327,7 +356,11 @@ class MusicBrainzDialogue(
                 reasons += "the catalogue agrees with the reading we rejected: " +
                     "'${best.reading.artist}' is the act, not '${artist.take(28)}'"
                 if (!matchesVersion(best.candidate, best.reading.title, baseTitle, title)) {
-                    findVersion(best.reading)?.let { return it }
+                    // A version this reading does not already carry is worth one more question only
+                    // while there is time for one. The answer above is the answer: asking anyway and
+                    // letting the deadline land mid-request threw it away, and the upload then went
+                    // out with the reading the catalogue had just overruled.
+                    affordableVersion(best.reading)?.let { return it }
                 }
             }
             return verdict(best, credited, if (fromOurs) 0.84 else 0.74)
@@ -815,6 +848,14 @@ class MusicBrainzDialogue(
 
         /** The parser's own reading keeps the benefit of the doubt against one it rejected. */
         const val ALTERNATIVE_PRIOR = 0.25
+
+        /**
+         * What one more version question needs: a gated request, plus the search server's own
+         * patience. A verdict in hand is not traded for a version nobody asked for when the budget
+         * cannot see the question through.
+         */
+        const val VERSION_QUESTION_MS = 4_500L
+        const val VERSION_QUESTION_MARGIN_MS = 500L
 
         /** Enough local agreement to accept a catalogue hit. */
         const val ACCEPT = 2.6
