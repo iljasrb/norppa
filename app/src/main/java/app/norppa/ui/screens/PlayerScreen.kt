@@ -9,6 +9,7 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -699,6 +700,24 @@ private fun QueuePane(
 ) {
     val firstUpcoming = playing + 1
     val current = queue.getOrNull(playing)
+    // The drag lives here rather than in the row being dragged: the rows it passes have to know a gap is
+    // being opened for it, and the row under the finger only knows how far it has moved.
+    val rowHeight = with(LocalDensity.current) { Dimens.listRowHeight.toPx() }
+    var dragFrom by remember { mutableStateOf(-1) }
+    var dragOffset by remember { mutableStateOf(0f) }
+    // Where the dragged row would land if the finger lifted now. The rows between it and its start slide
+    // one place the other way, which is what opens the gap it is dropped into.
+    val dragTo = if (dragFrom < 0) {
+        -1
+    } else {
+        (dragFrom + (dragOffset / rowHeight).roundToInt()).coerceIn(firstUpcoming, queue.lastIndex)
+    }
+    fun gapFor(position: Int): Float = when {
+        dragFrom < 0 || position == dragFrom -> 0f
+        position in (dragFrom + 1)..dragTo -> -rowHeight
+        dragTo in 0 until dragFrom && position in dragTo until dragFrom -> rowHeight
+        else -> 0f
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -724,10 +743,21 @@ private fun QueuePane(
             QueueRow(
                 track = track,
                 position = position,
-                first = firstUpcoming,
-                last = queue.lastIndex,
+                dragged = position == dragFrom,
+                dragOffset = if (position == dragFrom) dragOffset else 0f,
+                gap = gapFor(position),
                 onClick = { onPlayAt(position) },
-                onMove = onMove,
+                onDragStart = {
+                    dragFrom = position
+                    dragOffset = 0f
+                },
+                onDrag = { delta -> dragOffset += delta },
+                onDragEnd = {
+                    val target = dragTo
+                    dragFrom = -1
+                    dragOffset = 0f
+                    if (target >= 0 && target != position) onMove(position, target)
+                },
             )
         }
     }
@@ -736,26 +766,45 @@ private fun QueuePane(
 /**
  * One row of "Up next", moved by its handle.
  *
- * The handle drags the row itself: the row follows the finger and the list is reordered once, when the
- * finger lifts, at the position it was dropped on. Reordering on every crossed row would re-key the item
- * under the finger and end the gesture that was moving it — one drag would then move one row.
+ * The row follows the finger; the list is reordered once, when the finger lifts, at the place it was
+ * dropped. Reordering on every crossed row would re-key the item under the finger and end the gesture
+ * that was moving it — one drag would then move one row.
+ *
+ * The rows being passed are not displaced by the drag itself but by [gap], which is where the dropped row
+ * would go: they slide one place out of its way, on a spring, and slide back if it turns around.
  */
 @Composable
 private fun QueueRow(
     track: Track,
     position: Int,
-    first: Int,
-    last: Int,
+    dragged: Boolean,
+    dragOffset: Float,
+    gap: Float,
     onClick: () -> Unit,
-    onMove: (Int, Int) -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (Float) -> Unit,
+    onDragEnd: () -> Unit,
 ) {
-    val rowHeight = with(LocalDensity.current) { Dimens.listRowHeight.toPx() }
-    var dragOffset by remember { mutableStateOf(0f) }
-    var dragging by remember { mutableStateOf(false) }
+    // The dragged row is under the finger and must not lag behind it; its neighbours move on a spring.
+    val shift by animateFloatAsState(
+        targetValue = if (dragged) dragOffset else gap,
+        animationSpec = if (dragged) {
+            snap()
+        } else {
+            spring(dampingRatio = 0.72f, stiffness = 900f)
+        },
+        label = "queueShift",
+    )
     Box(
         Modifier
-            .graphicsLayer { translationY = dragOffset }
-            .zIndex(if (dragging) 1f else 0f),
+            .graphicsLayer {
+                translationY = shift
+                // The row in the air is slightly larger, so it reads as picked up rather than pushed.
+                val lift = if (dragged) 1.02f else 1f
+                scaleX = lift
+                scaleY = lift
+            }
+            .zIndex(if (dragged) 1f else 0f),
     ) {
         // The handle sits beside the row rather than inside it: a press on the handle is a press on the
         // handle, and the row's own long press (its menu) stays for the rest of the row.
@@ -768,15 +817,9 @@ private fun QueueRow(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = Dimens.screenPadding - HandleInset),
-            onStart = { dragging = true },
-            onDrag = { delta -> dragOffset += delta },
-            onEnd = {
-                val steps = (dragOffset / rowHeight).roundToInt()
-                val target = (position + steps).coerceIn(first, last)
-                dragOffset = 0f
-                dragging = false
-                if (target != position) onMove(position, target)
-            },
+            onStart = onDragStart,
+            onDrag = onDrag,
+            onEnd = onDragEnd,
         )
     }
 }
