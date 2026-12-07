@@ -37,9 +37,13 @@ data class BridgeResponse(val code: Int, val body: String) {
  * stack. They are allowed from a real browser context, so this runs them as `XMLHttpRequest`s
  * inside a 1px WebView that shares the login session.
  *
- * Two things matter for this to be reliable:
+ * Three things matter for this to be reliable:
  *  - the document has to be a live soundcloud.com page before the call is made ([awaitPage]),
  *    otherwise the script runs on an error page and every call fails;
+ *  - every call carries the session's cookies (`withCredentials`), because the edge weighs them
+ *    per request: a read passes without them, a write is answered 403. Measured on `PUT
+ *    playlists/{id}`: **200** on the `GET` and **403** on the `PUT` when the cookies were left
+ *    out. api-v2 answers `access-control-allow-credentials: true`, so they are allowed;
  *  - the result is *polled* out of a slot on `window` instead of being pushed back through
  *    `addJavascriptInterface`, so a lost callback cannot turn a fast failure into a timeout.
  *
@@ -188,19 +192,18 @@ class WebBridge @Inject constructor(
         url: String,
         jsonBody: String? = null,
         timeoutMs: Long = 10_000L,
-        includeCookies: Boolean = true,
     ): BridgeResponse = callMutex.withLock {
         val startedAt = System.currentTimeMillis()
-        var response = executeOnce(method, url, jsonBody, timeoutMs, includeCookies)
+        var response = executeOnce(method, url, jsonBody, timeoutMs)
         if (response.transport && (method != "POST" || response.body in PRE_SEND_FAILURES)) {
             if (response.body == "page_unavailable") reloadPage()
-            response = executeOnce(method, url, jsonBody, timeoutMs, includeCookies)
+            response = executeOnce(method, url, jsonBody, timeoutMs)
         }
         // A rotated client_id is the usual reason a write comes back 401; a 403 is the edge wall and
         // repeating it unchanged would only spend the same refusal twice.
         if (response.code == 401) {
             clientIdProvider.refresh(force = true)
-            response = executeOnce(method, url, jsonBody, timeoutMs, includeCookies)
+            response = executeOnce(method, url, jsonBody, timeoutMs)
         }
         eventLog.diagnostic(
             DiagnosticEvent.SOUNDCLOUD_WEB_REQUEST,
@@ -220,7 +223,6 @@ class WebBridge @Inject constructor(
         url: String,
         jsonBody: String?,
         timeoutMs: Long,
-        includeCookies: Boolean,
     ): BridgeResponse {
         val wv = webView ?: return BridgeResponse(0, "no_webview")
         val generation = awaitPage(wv) ?: return BridgeResponse(0, "page_unavailable")
@@ -243,7 +245,7 @@ class WebBridge @Inject constructor(
             append("  try {\n")
             append("    var xhr = new XMLHttpRequest();\n")
             append("    xhr.open(${JSONObject.quote(method)}, ${JSONObject.quote(fullUrl)}, true);\n")
-            if (includeCookies) append("    xhr.withCredentials = true;\n")
+            append("    xhr.withCredentials = true;\n")
             append("    xhr.timeout = ${timeoutMs - 500};\n")
             append("    xhr.setRequestHeader('Accept', 'application/json, text/javascript, */*; q=0.1');\n")
             session.accessToken?.takeIf { it.isNotBlank() }?.let {

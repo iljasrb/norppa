@@ -392,13 +392,17 @@ class LibraryRepository @Inject constructor(
             }
         }
 
+    /**
+     * Every playlist call is a bridge call, and the bridge sends the session's cookies with it. A
+     * `PUT` without them is answered 403 while the `GET` before it is answered 200: the edge weighs
+     * the web session per request, and it weighs a write more than a read.
+     */
     private suspend fun playlistRequest(method: String, path: String = "", payload: JSONObject? = null): BridgeResponse =
         try {
             webBridge.request(
                 method,
                 "https://api-v2.soundcloud.com/playlists$path",
                 jsonBody = payload?.let { JSONObject().put("playlist", it).toString() },
-                includeCookies = false,
             )
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

@@ -52,6 +52,13 @@ clients and refuses writes from them. The same request made by a real WebView's 
 A refused bridge answer is the edge talking, not the request. Therefore the plain client still gets
 its attempt. The button flips before the write lands. It rolls back if both routes refuse.
 
+The bridge sends the WebView's cookies on every call (`xhr.withCredentials`), and a call without them
+is not a write: the edge weighs the web session per request. Measured on a playlist edit, cookies left
+out: `GET playlists/{id}` **200**, `PUT playlists/{id}` **403**. api-v2 answers that origin with
+`access-control-allow-credentials: true`, so the cookies are allowed. Playlist edits go through
+`LibraryRepository.playlistRequest` and have no Retrofit fallback, so a refusal there is the whole
+failure.
+
 A write is a success only when the server said so. The app confirms the repost by reading it back out
 of `stream/users/{id}`. This is the same stream that draws the Reposts card. A filled pill does not
 confirm a write.
