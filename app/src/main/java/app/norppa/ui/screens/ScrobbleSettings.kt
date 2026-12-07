@@ -38,7 +38,6 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
     SettingsGroup("Scrobbling") {
         SettingSwitch(
             title = "Scrobbling",
-            description = "Send plays to services you’ve connected after you’ve listened long enough.",
             checked = enabled,
             onCheckedChange = viewModel::setScrobblingEnabled,
         )
@@ -55,7 +54,6 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
         )
         SettingSwitch(
             title = "Send now playing",
-            description = "Show the current track on your connected services as soon as it starts.",
             checked = sendNowPlaying,
             onCheckedChange = viewModel::setSendNowPlaying,
             enabled = enabled,
@@ -119,15 +117,9 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
 
 @Composable
 private fun MusicLookupReset(viewModel: SettingsViewModel) {
-    val cleared by viewModel.cleared.collectAsStateWithLifecycle()
     var confirming by rememberSaveable { mutableStateOf(false) }
     SettingLink(
         title = "Clear smart scrobble cache",
-        description = if (cleared > 0) {
-            "Cleared. Norppa will look up tracks again as needed."
-        } else {
-            "Look up tracks again when their names are uncertain."
-        },
         onClick = { confirming = true },
     )
 

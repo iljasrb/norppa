@@ -205,13 +205,11 @@ private fun LogExportSection(viewModel: SettingsViewModel) {
     SettingsGroup("Logs") {
         SettingLink(
             title = "Export troubleshooting log",
-            description = "Save recent playback and connection events without account or track details.",
             enabled = !exportState.saving,
             onClick = { createTroubleshootingFile.launch("norppa-troubleshooting.txt") },
         )
         SettingLink(
             title = "Export scrobbling log",
-            description = "Save track names, credit decisions, and delivery results.",
             enabled = !exportState.saving,
             onClick = { createScrobblingFile.launch("norppa-scrobbling.txt") },
         )
