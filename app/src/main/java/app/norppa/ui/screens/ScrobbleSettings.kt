@@ -60,9 +60,8 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
             onCheckedChange = viewModel::setSendNowPlaying,
             enabled = enabled,
         )
-    }
-
-    SettingsGroup("When a play counts") {
+        // Everything below is the same switch's detail — when a play counts, and what it is called — so it
+        // stays inside this group instead of under headers of its own.
         Text(
             "For tracks at least 30 seconds long, log the play after $percent% or ${countLabel(cap, "minute")}, whichever comes first.",
             style = MaterialTheme.typography.bodyMedium,
@@ -89,9 +88,6 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
             increaseEnabled = enabled && cap < 15,
             enabled = enabled,
         )
-    }
-
-    SettingsGroup("Names and credits") {
         SettingSwitch(
             title = "Smart scrobbling",
             description = "Tidy up track and artist names, and check uncertain credits with MusicBrainz.",
