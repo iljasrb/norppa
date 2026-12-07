@@ -15,6 +15,9 @@ material3 = "1.5.0"
 room = "2.7.2"
 media3 = "1.5.0"
 coil = "2.7.0"
+# Drag-to-reorder for LazyColumn: the gesture, the automatic edge scroll and the placement animation
+# are what a hand-rolled version kept getting wrong.
+reorderable = "3.1.0"
 retrofit = "2.11.0"
 okhttp = "4.12.0"
 serialization = "1.7.3"
@@ -45,6 +48,7 @@ media3-session = { module = "androidx.media3:media3-session", version.ref = "med
 media3-database = { module = "androidx.media3:media3-database", version.ref = "media3" }
 media3-datasource = { module = "androidx.media3:media3-datasource", version.ref = "media3" }
 coil-compose = { module = "io.coil-kt:coil-compose", version.ref = "coil" }
+reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reorderable" }
 retrofit = { module = "com.squareup.retrofit2:retrofit", version.ref = "retrofit" }
 retrofit-kotlinx-serialization = { module = "com.jakewharton.retrofit:retrofit2-kotlinx-serialization-converter", version = "1.0.0" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }

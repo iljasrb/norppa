@@ -9,7 +9,6 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -21,7 +20,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.DragInteraction
@@ -121,7 +119,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
@@ -160,6 +157,8 @@ import app.norppa.ui.components.AddToPlaylistDialog
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.components.shareLink
 import app.norppa.ui.components.trackCountLabel
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import app.norppa.ui.theme.Dimens
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.foundation.combinedClickable
@@ -170,8 +169,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import kotlinx.coroutines.flow.collectLatest
 import coil.compose.AsyncImage
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -700,24 +699,34 @@ private fun QueuePane(
 ) {
     val firstUpcoming = playing + 1
     val current = queue.getOrNull(playing)
-    // The drag lives here rather than in the row being dragged: the rows it passes have to know a gap is
-    // being opened for it, and the row under the finger only knows how far it has moved.
-    val rowHeight = with(LocalDensity.current) { Dimens.listRowHeight.toPx() }
-    var dragFrom by remember { mutableStateOf(-1) }
-    var dragOffset by remember { mutableStateOf(0f) }
-    // Where the dragged row would land if the finger lifted now. The rows between it and its start slide
-    // one place the other way, which is what opens the gap it is dropped into.
-    val dragTo = if (dragFrom < 0) {
-        -1
-    } else {
-        (dragFrom + (dragOffset / rowHeight).roundToInt()).coerceIn(firstUpcoming, queue.lastIndex)
+    // The list also holds the two headers, so a list index is a queue index only after this many items.
+    val headers = if (current != null) 2 else 1
+
+    /**
+     * A row's identity, independent of its place in the queue.
+     *
+     * The reorder moves rows as the finger passes them, and a key that carried the position would
+     * recreate the row under the finger — which ends the gesture that is moving it. So the key is the
+     * track and which of its occurrences it is.
+     */
+    fun rowKey(position: Int): String {
+        val track = queue[position]
+        var seen = 0
+        for (i in firstUpcoming until position) if (queue[i].id == track.id) seen++
+        return "${track.id}:$seen"
     }
-    fun gapFor(position: Int): Float = when {
-        dragFrom < 0 || position == dragFrom -> 0f
-        position in (dragFrom + 1)..dragTo -> -rowHeight
-        dragTo in 0 until dragFrom && position in dragTo until dragFrom -> rowHeight
-        else -> 0f
+
+    // The gesture, the scroll at the edges of the list and the way the passed rows move aside all come
+    // from the reorder library: a list of rows that rearrange themselves under a finger is a solved
+    // problem, and doing it by hand is what produced a list that jumped around.
+    val reorder = rememberReorderableLazyListState(listState) { from, to ->
+        val moving = from.index - headers
+        val target = to.index - headers
+        // A drag can reach the headers; the queue starts after them and nothing above the next track can
+        // be displaced, so those are not moves.
+        if (moving >= 0 && target >= 0) onMove(firstUpcoming + moving, firstUpcoming + target)
     }
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -738,67 +747,43 @@ private fun QueuePane(
             val upcoming = (queue.size - firstUpcoming).coerceAtLeast(0)
             SectionHeader("Up next", subtitle = if (upcoming > 0) trackCountLabel(upcoming) else "Nothing queued")
         }
-        itemsIndexed(queue.drop(firstUpcoming), key = { offset, track -> "${firstUpcoming + offset}:${track.id}" }) { offset, track ->
+        itemsIndexed(
+            items = queue.drop(firstUpcoming),
+            key = { offset, _ -> rowKey(firstUpcoming + offset) },
+        ) { offset, track ->
             val position = firstUpcoming + offset
-            QueueRow(
-                track = track,
-                position = position,
-                dragged = position == dragFrom,
-                dragOffset = if (position == dragFrom) dragOffset else 0f,
-                gap = gapFor(position),
-                onClick = { onPlayAt(position) },
-                onDragStart = {
-                    dragFrom = position
-                    dragOffset = 0f
-                },
-                onDrag = { delta -> dragOffset += delta },
-                onDragEnd = {
-                    val target = dragTo
-                    dragFrom = -1
-                    dragOffset = 0f
-                    if (target >= 0 && target != position) onMove(position, target)
-                },
-            )
+            ReorderableItem(reorder, key = rowKey(position)) { isDragging ->
+                QueueRow(
+                    track = track,
+                    dragged = isDragging,
+                    onClick = { onPlayAt(position) },
+                    // The handle sits beside the row rather than inside it, so a press on it is a press
+                    // on the handle and never on the row, whose own long press opens its menu.
+                    handle = {
+                        ReorderHandle(Modifier.draggableHandle(interactionSource = remember { MutableInteractionSource() }))
+                    },
+                )
+            }
         }
     }
 }
 
 /**
- * One row of "Up next", moved by its handle.
+ * One row of "Up next".
  *
- * The row follows the finger; the list is reordered once, when the finger lifts, at the place it was
- * dropped. Reordering on every crossed row would re-key the item under the finger and end the gesture
- * that was moving it — one drag would then move one row.
- *
- * The rows being passed are not displaced by the drag itself but by [gap], which is where the dropped row
- * would go: they slide one place out of its way, on a spring, and slide back if it turns around.
+ * Nothing here moves the row: the reorder state does that, and the row only has to carry the handle and
+ * look picked up while it is the one in the air.
  */
 @Composable
 private fun QueueRow(
     track: Track,
-    position: Int,
     dragged: Boolean,
-    dragOffset: Float,
-    gap: Float,
     onClick: () -> Unit,
-    onDragStart: () -> Unit,
-    onDrag: (Float) -> Unit,
-    onDragEnd: () -> Unit,
+    handle: @Composable () -> Unit,
 ) {
-    // The dragged row is under the finger and must not lag behind it; its neighbours move on a spring.
-    val shift by animateFloatAsState(
-        targetValue = if (dragged) dragOffset else gap,
-        animationSpec = if (dragged) {
-            snap()
-        } else {
-            spring(dampingRatio = 0.72f, stiffness = 900f)
-        },
-        label = "queueShift",
-    )
     Box(
         Modifier
             .graphicsLayer {
-                translationY = shift
                 // The row in the air is slightly larger, so it reads as picked up rather than pushed.
                 val lift = if (dragged) 1.02f else 1f
                 scaleX = lift
@@ -806,53 +791,31 @@ private fun QueueRow(
             }
             .zIndex(if (dragged) 1f else 0f),
     ) {
-        // The handle sits beside the row rather than inside it: a press on the handle is a press on the
-        // handle, and the row's own long press (its menu) stays for the rest of the row.
         TrackRow(
             track = track,
             onClick = onClick,
             trailing = { Spacer(Modifier.width(HandleRoom)) },
         )
-        ReorderHandle(
-            modifier = Modifier
+        Box(
+            Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = Dimens.screenPadding - HandleInset),
-            onStart = onDragStart,
-            onDrag = onDrag,
-            onEnd = onDragEnd,
-        )
+        ) { handle() }
     }
 }
 
 /** The room a queue row leaves for its handle, and how far the handle hangs past the row's padding. */
 private val HandleRoom = 40.dp
 private val HandleInset = 4.dp
+private val HandleSize = 48.dp
 
-/** The grab handle: a drag on it moves the row, and it says so to a screen reader. */
+/** The grab handle: the reorder modifier on it is what moves the row, and it says so to a screen reader. */
 @Composable
-private fun ReorderHandle(
-    modifier: Modifier = Modifier,
-    onStart: () -> Unit,
-    onDrag: (Float) -> Unit,
-    onEnd: () -> Unit,
-) {
-    val drag by rememberUpdatedState(onDrag)
-    val start by rememberUpdatedState(onStart)
-    val end by rememberUpdatedState(onEnd)
+private fun ReorderHandle(modifier: Modifier) {
     Box(
         modifier
-            .size(48.dp)
-            .semantics { contentDescription = "Reorder track" }
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { start() },
-                    onDragEnd = { end() },
-                    onDragCancel = { end() },
-                ) { change, amount ->
-                    change.consume()
-                    drag(amount.y)
-                }
-            },
+            .size(HandleSize)
+            .semantics { contentDescription = "Reorder track" },
         contentAlignment = Alignment.Center,
     ) {
         Icon(

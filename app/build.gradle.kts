@@ -104,6 +104,7 @@ dependencies {
     implementation(libs.media3.datasource)
 
     implementation(libs.coil.compose)
+    implementation(libs.reorderable)
 
     implementation(libs.retrofit)
     implementation(libs.retrofit.kotlinx.serialization)

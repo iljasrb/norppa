@@ -62,6 +62,16 @@ anonymously. It collects six fields per track, and nothing about any account or 
 is not redistributed. It is fetched on the machine doing the mining. Only its reduced form (artist
 names, account habits, promo phrases) reaches `scrobble_model.json`.
 
+## Drag to reorder — sh.calvin.reorderable
+
+The player's queue is reordered with `sh.calvin.reorderable:reorderable` 3.1.0, the Compose library for
+reordering lazy lists. Its gesture handling, its scroll at the edges of the list and its placement
+animation are used as they come: `QueuePane` owns the queue, the library owns the drag.
+
+- Project: Reorderable, `github.com/Calvin-LL/Reorderable`
+- Licence: Apache License 2.0
+- Copyright © 2023 Calvin Liang
+
 ## Anything else
 
 No other third-party code, data or model ships in smart scrobbling. The labeller in
