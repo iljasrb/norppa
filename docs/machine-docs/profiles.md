@@ -37,8 +37,8 @@ kinds in one order.
 
 | action | request | verified |
 |---|---|---|
-| repost a track | `PUT me/track_reposts/{trackId}` | **204** from the bridge on a signed-in account, ~300 ms; anonymous answers 403 |
-| take it back | `DELETE me/track_reposts/{trackId}` | **204**; anonymous answers 401 |
+| repost a track | `PUT me/track_reposts/{trackId}` | a create, so it is subject to the edge check below; anonymous answers 403 |
+| take it back | `DELETE me/track_reposts/{trackId}` | **204** — deletes are served without a check; anonymous answers 401 |
 | caption a repost | `PUT me/track_reposts/{trackId}/caption`, body `{"caption": "..."}` | caption is a property of the repost, so it needs the repost to exist first |
 | repost a playlist or album | `PUT me/playlist_reposts/{id}` / `DELETE` | route exists; anonymous answers 403 |
 | what is already reposted | `GET me/track_reposts/ids` | OAuth; one call answers the whole set |
@@ -46,27 +46,81 @@ kinds in one order.
 There is no `me/album_reposts` (404) and no `users/{id}/track_reposts` (404). An album is a playlist,
 so it uses `me/playlist_reposts`.
 
-`LibraryRepository.setTrackReposted` writes through `WebBridge` first, then falls back to Retrofit.
-Likes and follows do the same, for the same reason. The SoundCloud edge fingerprints plain HTTP
-clients and refuses writes from them. The same request made by a real WebView's `fetch()` is allowed.
-A refused bridge answer is the edge talking, not the request. Therefore the plain client still gets
-its attempt. The button flips before the write lands. It rolls back if both routes refuse.
+## Which route a write takes, and why
 
-The bridge sends the WebView's cookies on every call (`xhr.withCredentials`), and a call without them
-is not a write: the edge weighs the web session per request. Measured on a playlist edit, cookies left
-out: `GET playlists/{id}` **200**, `PUT playlists/{id}` **403**. api-v2 answers that origin with
-`access-control-allow-credentials: true`, so the cookies are allowed. Playlist edits go through
-`LibraryRepository.playlistRequest` and have no Retrofit fallback, so a refusal there is the whole
-failure.
+Writes are a ladder: cheapest client first, the edge's check last. The order is about cost, because the
+edge's answer is the same for every client while this network is in challenge state.
 
-A write is a success only when the server said so. The app confirms the repost by reading it back out
-of `stream/users/{id}`. This is the same stream that draws the Reposts card. A filled pill does not
-confirm a write.
+| route | `GET` / `DELETE` | like / repost (`PUT`, `POST graph`) | playlist edit (`PUT playlists/{id}`) |
+|---|---|---|---|
+| plain HTTP client | **200 / 204** | **403** + captcha URL | **403** + captcha URL |
+| WebView bridge | **200 / 204** | **403** + captcha URL | **403** + captcha URL |
+| `graph.soundcloud.com` mutation | — | **403** + captcha URL | — (no mutation exists) |
+
+Measured on 2026-12-08 from one signed-in account, twice each, inside the bridge page itself over CDP as
+well as from a plain client:
+
+- **Reads and deletes are served.** Nothing about them needs a check.
+- **Every create is refused** — a like, a repost, a playlist edit — and the refusal body is
+  `{"url": "https://geo.captcha-delivery.com/captcha/?…"}`, with `x-datadome: protected` and `x-dd-b: 1`.
+- The refusal is **not** about our headers, our engine, or a stale cookie. Wiping every cookie and all
+  storage and reloading produced the same refusal with the *same* `initialCid`. A desktop Chrome user
+  agent on `https://soundcloud.com` produced it. Supplying `x-datadome-clientid` by hand produced it. A
+  plain curl on the same network produced it, with the same `initialCid`. DataDome computes one client
+  identity for this network and decides against it before our code matters.
+- The same check loaded **top level** and **framed** renders DataDome's "you have been blocked" page for
+  this client, naming the network's IP. In a real desktop browser on the same network the same moment
+  offers a **solvable captcha** — answered once, the write lands. That difference is the whole problem:
+  an Android WebView is scored as a bot, a desktop browser is asked to prove itself.
+- **A like and a repost are GraphQL mutations** (`ToggleTrackLike`, `ToggleTrackRepost`, captured verbatim
+  in `ReactionGraph`), not api-v2 writes — the player's own route. **Playlist edits have no mutation
+  at all**: the player's playlist model saves through `playlistUpdate` / `playlistCreate`, both api-v2
+  `PUT`/`POST` (checked in the player's bundle, `55-*.js`). So there is nothing to switch playlists to.
+
+What the app does about it:
+
+1. A reaction goes to `graph.soundcloud.com` first, then api-v2's `PUT`, then the WebView.
+2. A playlist edit goes to the plain client first, then the WebView.
+3. A refusal that carries a captcha URL hands over to `ChallengeGate`, which shows the check in one sheet
+   (`ui/ChallengeSheet.kt`), loads it **top level** — framed, the edge answers with its block page
+   instead of the widget — waits for the cookie the answer earns, applies it domain-wide
+   (`.soundcloud.com`, so api-v2 and graph see it too) and to the stored session, reloads the bridge page
+   and repeats the write once.
+4. There is **one attempt per rung**. Retrying a refusal on a timer spends another refusal and deepens
+   the block; the earlier 2 s / 8 s / 20 s ladder was removed for that reason.
+5. Every write resolves. `WebBridge.request` used to take `callMutex` and then call `attempt`, which takes
+   the same non-reentrant mutex: every bridge write parked on itself and never answered, which is exactly
+   "the button does nothing". Fixed; a refused write now returns in ~2 s.
+6. When the check turns out to be the block page rather than a captcha, the sheet says so, closes, and the
+   app shows one line — writes cannot be saved from this network until the edge lifts it — instead of a
+   button that silently fails.
+
+`datadome` is never sent by the plain client (`AuthInterceptor.withoutEdgeToken`). It is minted for the
+client that earned it, and a plain call presenting it is a client wearing someone else's token.
+
+A write is a success only when the server said so. The app confirms the repost by reading it back out of
+`stream/users/{id}`. A filled pill does not confirm a write.
 
 State is optimistic, plus one bulk read. `GET me/track_reposts/ids` is pulled once per session into
-`LibraryRepository.repostedIds`. Therefore a filled button means the repost is on the profile that
-this session knows about. Playlists have no such list. `me/playlist_reposts/ids` is not documented
-and not probed. Therefore a playlist's repost state is only what this session wrote.
+`LibraryRepository.repostedIds`. Therefore a filled button means the repost is on the profile that this
+session knows about. Playlists have no such list, so a playlist's repost state is only what this session
+wrote.
+
+### Verifying a write on a device
+
+A debuggable build runs one action through the same repositories the buttons use, so the ladder and the
+check can be exercised without a finger:
+
+```
+adb shell am start -n app.norppa.debug/app.norppa.MainActivity --es probe like --el track 2213922554
+adb shell am start -n app.norppa.debug/app.norppa.MainActivity --es probe playlist-add \
+    --el playlist 2341258371 --el track 2213922554
+```
+
+Ops: `like`, `unlike`, `repost`, `unrepost`, `playlist-add`, `playlist-remove`, `playlist-create`,
+`playlist-rename`, `playlist-delete`. The result is in logcat under `NorppaProbe` and in the
+troubleshooting export; the server state is the only real answer, so check it independently with
+`GET me/track_likes/ids` or `GET playlists/{id}?representation=full`.
 
 ## Where the action lives
 

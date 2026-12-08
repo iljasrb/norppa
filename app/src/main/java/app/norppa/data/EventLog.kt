@@ -31,7 +31,47 @@ enum class DiagnosticEvent {
     STREAM_REQUEST,
     STREAM_RATE_LIMITED,
     NO_PLAYABLE_STREAM,
+
+    /**
+     * One write the bridge ran in the WebView, with what it was and how the edge answered: the verb,
+     * the path, the status, and the *kind* of body (`body_kind`) because a 403 from api-v2 and a 403
+     * from the edge's challenge page are the same number and different problems.
+     */
     SOUNDCLOUD_WEB_REQUEST,
+
+    /**
+     * What the bridge page's cookie jar held when it finished loading. Booleans and counts only:
+     * whether a session cookie was there decides whether a write can succeed at all, and a bridge
+     * that is quietly signed out looks exactly like a broken login from the button.
+     */
+    BRIDGE_SESSION,
+
+    /**
+     * What the bridge page's own JavaScript reports about its environment: viewport, plugins,
+     * `window.chrome`, `userAgentData`, `navigator.webdriver`, whether animation frames tick. These are
+     * the questions bot detection asks, and the ones a WebView answers differently from a browser.
+     * Numbers and booleans only.
+     */
+    BRIDGE_PROBE,
+
+    /**
+     * What the plain HTTP client answered for a write (`route` is `plain`). The bridge's own
+     * attempts are [SOUNDCLOUD_WEB_REQUEST]; this is the other route, and which one answered first
+     * is what separates a working write from a write that only appears to work.
+     */
+    WRITE_ROUTE,
+
+    /** The edge's check was put on screen (code 1 when it refuses this client outright). */
+    CHALLENGE_SHOWN,
+
+    /** The check was answered and its cookie taken; the refused write runs again after this. */
+    CHALLENGE_PASSED,
+
+    /** The check was closed without an answer. */
+    CHALLENGE_DISMISSED,
+
+    /** Still challenged directly after a solve: the app stops writing rather than asking again. */
+    CHALLENGE_UNSOLVED,
 
     /** A play reported to SoundCloud's listening history, with the status it answered. */
     PLAY_REPORTED,
@@ -66,10 +106,21 @@ class EventLog @Inject constructor(
         }
     }
 
-    fun diagnostic(event: DiagnosticEvent, code: Int? = null, elapsedMs: Long? = null) {
+    /**
+     * A troubleshooting event. [fields] carries the shape of the call — a verb, a path, a count — and
+     * must stay the same kind of thing: fixed names and numbers. Never a token, a cookie, or text the
+     * account typed.
+     */
+    fun diagnostic(
+        event: DiagnosticEvent,
+        code: Int? = null,
+        elapsedMs: Long? = null,
+        fields: JSONObject.() -> Unit = {},
+    ) {
         record(LogExport.TROUBLESHOOTING, event.name) {
             put("code", code)
             put("elapsed_ms", elapsedMs)
+            fields()
         }
     }
 

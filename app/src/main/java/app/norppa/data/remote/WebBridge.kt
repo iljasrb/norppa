@@ -2,6 +2,12 @@ package app.norppa.data.remote
 
 import app.norppa.data.DiagnosticEvent
 import app.norppa.data.EventLog
+import app.norppa.di.ApplicationScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.view.ViewGroup
@@ -55,6 +61,8 @@ class WebBridge @Inject constructor(
     private val session: SessionStore,
     private val clientIdProvider: ClientIdProvider,
     private val eventLog: EventLog,
+    private val challenge: ChallengeGate,
+    @ApplicationScope private val scope: CoroutineScope,
 ) {
 
     /**
@@ -72,6 +80,13 @@ class WebBridge @Inject constructor(
     @Volatile private var appVersion: String? = null
 
     /**
+     * After a page that would not load, the next calls would each pay the full page wait before
+     * giving up, serialized behind one mutex. This parks them instead: a bridge that cannot load is
+     * reported as unavailable at once, and the callers fall back immediately.
+     */
+    @Volatile private var pageUnhealthyUntil = 0L
+
+    /**
      * Parks the bridge in [activity]'s window. Attaching twice to the same activity is a no-op;
      * attaching to a different one (a rotation, a re-created window) replaces the parked WebView,
      * because the old one belongs to a destroyed window: Chromium throttles a detached WebView, so
@@ -82,12 +97,18 @@ class WebBridge @Inject constructor(
         val existing = webView
         if (existing != null && existing.context === activity) return
         if (existing != null) detach()
-        val wv = WebView(activity).apply {
+        val wv = object : WebView(activity) {
+            /** Never a touch target: this view exists to run a page, not to be used. */
+            override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean = false
+        }.apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.userAgentString = BROWSER_USER_AGENT
+            settings.userAgentString = androidWebUserAgent()
             setBackgroundColor(0x00000000)
             alpha = 0.01f
+            isClickable = false
+            isFocusable = false
+            isFocusableInTouchMode = false
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                     if (view === webView || webView == null) pageGeneration++
@@ -95,7 +116,11 @@ class WebBridge @Inject constructor(
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
+                    pageUnhealthyUntil = 0L
                     syncSessionFromCookies()
+                    logBridgeSession()
+                    // Asked on its own coroutine: a page-load callback must not wait on the evaluator.
+                    scope.launch { probeEnvironment() }
                 }
 
                 override fun onReceivedError(
@@ -110,15 +135,38 @@ class WebBridge @Inject constructor(
             }
             loadUrl(BRIDGE_PAGE)
         }
+        // Full size, and behind the activity's own content rather than a 1x1 box in the corner. A
+        // WebView whose viewport is one pixel is not a browser: the page's own scripts can measure
+        // `innerWidth`, and a document that is 1 px wide while claiming a phone's screen is another
+        // signal the edge reads. The size is free — the view is transparent and sits under the UI, so
+        // it never takes a touch.
         val container = FrameLayout(activity).apply {
-            addView(wv, 1, 1)
+            addView(
+                wv,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
             alpha = 0.01f
             isFocusable = false
+            isClickable = false
             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
-        (activity.window.decorView as? ViewGroup)?.addView(container, 1, 1)
+        // Under the activity's content, first in the decor's child order. On top it would be drawn
+        // over the UI and — a WebView being a touch target in its own right — swallow every tap; the
+        // app went unresponsive when it was placed there. Behind the content nothing reaches it, and
+        // the page still lays out at the window's size rather than a 1x1 box.
+        val decor = activity.window.decorView as? ViewGroup
+        decor?.addView(
+            container,
+            0,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
         container.visibility = android.view.View.VISIBLE
         CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
         webView = wv
         pageGeneration++
     }
@@ -183,15 +231,129 @@ class WebBridge @Inject constructor(
     }
 
     /**
-     * Runs a write inside the bridge page. Transport failures come back as code 0 and are retried
-     * once (after reloading the page if it was not usable), because a page that is still loading is
-     * the common case right after a cold start.
+     * The shape of a response body, as a fixed name: `empty`, `json`, `html`, `edge_challenge` or
+     * `text`. A 403 whose body is the edge's challenge page means the request was never weighed on
+     * its merits; a 403 whose body is api-v2's own JSON means it was, and was refused. The status
+     * code is the same both times, which is what made this undiagnosable from the export.
+     */
+    private fun bodyKind(body: String): String = when {
+        body.isBlank() -> "empty"
+        body.contains("captcha-delivery", ignoreCase = true) ||
+            body.contains("datadome", ignoreCase = true) -> "edge_challenge"
+        body.trimStart().startsWith("<") -> "html"
+        body.trimStart().startsWith("{") || body.trimStart().startsWith("[") -> "json"
+        else -> "text"
+    }
+
+    /** api-v2's own words for a refusal (`{"errors":[{"error_message":"…"}]}`), capped. */
+    private fun apiReason(body: String): String? = runCatching {
+        JSONObject(body).optJSONArray("errors")?.optJSONObject(0)
+            ?.optString("error_message")
+            ?.takeIf { it.isNotBlank() }
+            ?.take(120)
+    }.getOrNull()
+
+    /**
+     * What the WebView's cookie jar holds for api-v2: how many cookies, and whether the session
+     * cookie is among them. Values are never read or written down — only the presence, because a
+     * bridge that is signed out is the one failure that looks identical to a broken login.
+     */
+    private fun cookieSnapshot(): Pair<Int, Boolean> = runCatching {
+        val raw = CookieManager.getInstance().getCookie(API_HOST).orEmpty()
+        val names = raw.split(';').map { it.trim().substringBefore('=') }.filter { it.isNotEmpty() }
+        names.size to names.any { it == "oauth_token" }
+    }.getOrDefault(0 to false)
+
+    /**
+     * Writes down what the page's own JavaScript says about its environment: viewport, plugins,
+     * `window.chrome`, `userAgentData`, `navigator.webdriver`, animation-frame liveness. These are the
+     * questions bot detection asks, and they are the ones a WebView cannot answer the way a browser
+     * does. Numbers and booleans only — nothing here identifies the account.
+     */
+    private suspend fun probeEnvironment() {
+        val wv = webView ?: return
+        evalOnMain(wv, PROBE_JS)
+        // The frame counter fills itself in after ~90 ms of animation frames.
+        delay(220)
+        val raw = evalOnMain(wv, PROBE_READ_JS) ?: return
+        val text = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull() ?: return
+        val probe = runCatching { JSONObject(text) }.getOrNull() ?: return
+        eventLog.diagnostic(DiagnosticEvent.BRIDGE_PROBE) {
+            put("w", probe.optInt("w"))
+            put("h", probe.optInt("h"))
+            put("dpr", probe.optInt("dpr"))
+            put("webdriver", probe.optInt("wd"))
+            put("plugins", probe.optInt("pl"))
+            put("chrome", probe.optInt("ch"))
+            put("ua_data", probe.optInt("uad"))
+            put("cores", probe.optInt("hw"))
+            put("touch", probe.optInt("tou"))
+            put("visible", probe.optInt("vis"))
+            put("frames", probe.optInt("raf"))
+            put("ua_len", probe.optInt("ual"))
+        }
+    }
+
+    /**
+     * Writes down whether the page the bridge just loaded is a signed-in one. A `200` on the read and
+     * a `403` on the write is what an anonymous bridge looks like from a button, and this is the one
+     * line in the export that says which of the two it is.
+     */
+    private fun logBridgeSession() {
+        val (cookieCount, hasSession) = cookieSnapshot()
+        eventLog.diagnostic(DiagnosticEvent.BRIDGE_SESSION) {
+            put("cookies", cookieCount)
+            put("session_cookie", hasSession)
+            put("app_token", session.accessToken != null)
+            put("app_user", session.userId.value != null)
+        }
+    }
+
+    /**
+     * Runs a write inside the bridge page.
+     *
+     * A create the edge refuses comes back as its check, and that check is the one thing the app cannot
+     * code around: it follows the client, survives a cookie wipe, and only clears when it is answered.
+     * So a refused write asks [ChallengeGate] to put it on screen (`solveChallenge`, on for everything
+     * that creates something), waits for the answer, reloads this page — the site's own scripts have to
+     * run again to pick up the new `datadome` — and asks the edge once more. Reads never take this path;
+     * they are served as they are.
+     *
+     * The lock is deliberately not held across a solve: a check can take minutes, and deletes and page
+     * loads must keep working while it is on screen.
      */
     suspend fun request(
         method: String,
         url: String,
         jsonBody: String? = null,
         timeoutMs: Long = 10_000L,
+        solveChallenge: Boolean = method != "GET",
+    ): BridgeResponse {
+        // `attempt` takes the lock itself. Wrapping it in the same mutex here deadlocked every write:
+        // the mutex is not reentrant, so the coroutine parked on itself and the button never resolved.
+        val first = attempt(method, url, jsonBody, timeoutMs)
+        if (method == "GET") return first
+        challenge.recordWrite(first.code, first.body, afterSolve = false)
+        val challengeUrl = ChallengeGate.challengeUrlIn(first.code, first.body) ?: return first
+        if (!solveChallenge) return first
+        if (!challenge.solve(challengeUrl)) return first
+        // The answer put a new `datadome` in the jar; this document was written under the old one, and
+        // its own scripts (the site's, and the edge's) only see the new token on a fresh load.
+        reloadPage()
+        val retried = attempt(method, url, jsonBody, timeoutMs)
+        challenge.recordWrite(retried.code, retried.body, afterSolve = true)
+        return retried
+    }
+
+    /**
+     * One request, with the transport retries that belong to it: a page that is not usable yet is the
+     * common case right after a cold start, and a rotated `client_id` is the usual reason for a `401`.
+     */
+    private suspend fun attempt(
+        method: String,
+        url: String,
+        jsonBody: String?,
+        timeoutMs: Long,
     ): BridgeResponse = callMutex.withLock {
         val startedAt = System.currentTimeMillis()
         var response = executeOnce(method, url, jsonBody, timeoutMs)
@@ -209,7 +371,21 @@ class WebBridge @Inject constructor(
             DiagnosticEvent.SOUNDCLOUD_WEB_REQUEST,
             code = response.code,
             elapsedMs = System.currentTimeMillis() - startedAt,
-        )
+        ) {
+            put("method", method)
+            put("path", url.substringAfter("soundcloud.com").substringBefore('?'))
+            put("body_kind", bodyKind(response.body))
+            put("body_len", response.body.length)
+            // An empty 403 body is the edge answering; a JSON one is api-v2 refusing the call itself.
+            // The two need opposite fixes, and the status code alone cannot tell them apart.
+            if (bodyKind(response.body) == "json") {
+                put("reason", apiReason(response.body))
+            }
+            val (cookieCount, hasSession) = cookieSnapshot()
+            put("cookies", cookieCount)
+            put("session_cookie", hasSession)
+            put("app_token", session.accessToken != null)
+        }
         android.util.Log.d(
             TAG,
             "$method ${url.substringAfter("soundcloud.com")} -> ${response.code} " +
@@ -225,10 +401,16 @@ class WebBridge @Inject constructor(
         timeoutMs: Long,
     ): BridgeResponse {
         val wv = webView ?: return BridgeResponse(0, "no_webview")
-        val generation = awaitPage(wv) ?: return BridgeResponse(0, "page_unavailable")
+        if (System.currentTimeMillis() < pageUnhealthyUntil) return BridgeResponse(0, "page_unavailable")
+        val generation = awaitPage(wv) ?: run {
+            pageUnhealthyUntil = System.currentTimeMillis() + PAGE_UNHEALTHY_MS
+            return BridgeResponse(0, "page_unavailable")
+        }
         if (webView !== wv || pageGeneration != generation) return BridgeResponse(0, "page_reloaded")
 
-        val clientId = clientIdProvider.cached() ?: clientIdProvider.refresh().orEmpty()
+        // An empty `client_id=` is a request the server refuses; say why instead of sending it.
+        val clientId = clientIdProvider.cached() ?: clientIdProvider.refresh()
+        if (clientId.isNullOrBlank()) return BridgeResponse(0, "no_client_id")
         val fullUrl = buildString {
             append(url)
             append(if ('?' in url) '&' else '?')
@@ -316,6 +498,14 @@ class WebBridge @Inject constructor(
         return null
     }
 
+    /**
+     * Loads the bridge page again. A page load is where the edge reissues its cookies, so this is what a
+     * caller does before asking a refused write again.
+     */
+    suspend fun refreshPage() {
+        reloadPage()
+    }
+
     private suspend fun reloadPage() {
         val wv = webView ?: return
         withContext(Dispatchers.Main) { wv.loadUrl(BRIDGE_PAGE) }
@@ -343,8 +533,46 @@ class WebBridge @Inject constructor(
 
     private companion object {
         const val TAG = "NorppaBridge"
+
+        /** Counts animation frames for ~90 ms: a painted page ticks, an occluded one does not. */
+        const val PROBE_JS =
+            "(function () {" +
+                "  var d = {" +
+                "    w: window.innerWidth, h: window.innerHeight," +
+                "    dpr: Math.round(window.devicePixelRatio || 0)," +
+                "    wd: (navigator.webdriver === true) ? 1 : 0," +
+                "    pl: (navigator.plugins ? navigator.plugins.length : -1)," +
+                "    ch: (window.chrome ? 1 : 0)," +
+                "    uad: (navigator.userAgentData ? 1 : 0)," +
+                "    hw: navigator.hardwareConcurrency || 0," +
+                "    tou: ('ontouchstart' in window) ? 1 : 0," +
+                "    vis: (document.visibilityState === 'visible') ? 1 : 0," +
+                "    raf: -1," +
+                "    ual: (navigator.userAgent || '').length" +
+                "  };" +
+                "  window.__norppaProbe = d;" +
+                "  var n = 0;" +
+                "  var start = Date.now();" +
+                "  var tick = function () {" +
+                "    n++;" +
+                "    if (Date.now() - start < 90) { requestAnimationFrame(tick); }" +
+                "    else { window.__norppaProbe.raf = n; }" +
+                "  };" +
+                "  try { requestAnimationFrame(tick); } catch (e) {}" +
+                "  return 'pending';" +
+                "})()"
+
+        /** Reads the probe back once the frames above have had time to tick. */
+        const val PROBE_READ_JS =
+            "(function () { var d = window.__norppaProbe; return d ? JSON.stringify(d) : null; })()"
         const val BRIDGE_PAGE = "https://soundcloud.com/discover"
+
+        /** The origin every write goes to; its cookie jar is the one that has to hold the session. */
+        const val API_HOST = "https://api-v2.soundcloud.com"
         const val PAGE_WAIT_MS = 8_000L
+
+        /** How long a bridge that failed to load is reported unavailable instead of waited on. */
+        const val PAGE_UNHEALTHY_MS = 20_000L
         val PRE_SEND_FAILURES = setOf("no_webview", "page_unavailable", "page_reloaded")
         /**
          * Must evaluate to a boolean: `evaluateJavascript` hands strings back JSON-quoted, so a

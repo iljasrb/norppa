@@ -2,7 +2,7 @@ package app.norppa.data.remote
 
 import android.content.Context
 import android.content.SharedPreferences
-import app.norppa.di.PlainClient
+import app.norppa.di.ScrapeClient
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -23,7 +23,7 @@ import javax.inject.Singleton
 @Singleton
 class ClientIdProvider @Inject constructor(
     @ApplicationContext context: Context,
-    @PlainClient private val client: OkHttpClient,
+    @ScrapeClient private val client: OkHttpClient,
 ) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("norppa_client_id", Context.MODE_PRIVATE)
@@ -34,7 +34,11 @@ class ClientIdProvider @Inject constructor(
 
     fun cached(): String? = prefs.getString(KEY, null)?.takeIf { it.isNotBlank() }
 
-    suspend fun get(): String = cached() ?: refresh().orEmpty()
+    /**
+     * The id to send, or null when there is none: an empty `client_id=` is a request that the server
+     * will refuse, and a refusal that looks like the edge wall is worse than an obvious failure.
+     */
+    suspend fun get(): String? = cached() ?: refresh()
 
     /**
      * Returns the current id, fetching a fresh one at most every few minutes.
@@ -82,7 +86,7 @@ class ClientIdProvider @Inject constructor(
         return null
     }
 
-    private fun fetch(url: String): String? = runCatching {
+    private fun fetch(url: String): String? = try {
         client.newCall(
             Request.Builder()
                 .url(url)
@@ -90,7 +94,11 @@ class ClientIdProvider @Inject constructor(
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .build()
         ).execute().use { if (it.isSuccessful) it.body?.string() else null }
-    }.getOrNull()
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
 
     private companion object {
         const val KEY = "client_id"
@@ -108,3 +116,19 @@ class ClientIdProvider @Inject constructor(
 
 internal const val BROWSER_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+/**
+ * The user agent a WebView on this device would report, built from the engine's own version.
+ *
+ * A WebView must not present a desktop one: its JavaScript reports an Android engine, the screen size
+ * and the touch support of a phone, and a desktop Chrome string on top of that is a mismatch — which
+ * is exactly the signal bot detection reads. The login screen has always used this; the bridge did
+ * not, and the bridge is the client the edge kept challenging.
+ */
+internal fun androidWebUserAgent(): String {
+    val major = runCatching {
+        android.webkit.WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.')
+    }.getOrNull() ?: "131"
+    return "Mozilla/5.0 (Linux; Android ${android.os.Build.VERSION.RELEASE}; ${android.os.Build.MODEL}) " +
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Mobile Safari/537.36"
+}

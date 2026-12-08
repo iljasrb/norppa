@@ -7,6 +7,7 @@ import app.norppa.data.remote.GRAPHQL_ENDPOINT
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.WebBridge
+import app.norppa.data.remote.attempt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -63,8 +64,7 @@ class CommentRepository @Inject constructor(
             val text = body.trim().take(MAX_BODY)
             if (text.isEmpty()) return@withContext null
             val timestamp = atMs?.takeIf { it > 0L }
-            runCatching { webBridge.request("POST", createUrl(trackId, text, timestamp)) }
-                .getOrNull()
+            attempt { webBridge.request("POST", createUrl(trackId, text, timestamp)) }
                 ?.takeIf { it.ok }
                 ?.let { decode(it.body) }
         }
@@ -75,7 +75,7 @@ class CommentRepository @Inject constructor(
      */
     suspend fun delete(commentId: Long): Boolean = withContext(Dispatchers.IO) {
         val path = "https://api-v2.soundcloud.com/comments/$commentId"
-        val viaBridge = runCatching { webBridge.request("DELETE", path) }.getOrNull()
+        val viaBridge = attempt { webBridge.request("DELETE", path) }
         when {
             viaBridge == null -> deleteDirect(commentId)
             accepted(viaBridge.code) -> true
@@ -91,8 +91,7 @@ class CommentRepository @Inject constructor(
     suspend fun setLiked(trackId: Long, comment: Comment, liked: Boolean): Boolean =
         withContext(Dispatchers.IO) {
             val payload = graph.reaction(trackId, comment.urn, liked)
-            runCatching { webBridge.request("POST", GRAPHQL_ENDPOINT, payload) }
-                .getOrNull()
+            attempt { webBridge.request("POST", GRAPHQL_ENDPOINT, payload) }
                 ?.takeIf { it.ok }
                 ?.let { graphAccepted(it.body) }
                 ?: false
@@ -109,10 +108,10 @@ class CommentRepository @Inject constructor(
         timestamp?.let { append("&timestamp=").append(it) }
     }
 
-    private suspend fun deleteDirect(commentId: Long): Boolean = runCatching {
+    private suspend fun deleteDirect(commentId: Long): Boolean = attempt {
         val response = api.deleteComment(commentId)
         response.isSuccessful || response.code() == 404
-    }.getOrDefault(false)
+    } ?: false
 
     private fun accepted(code: Int): Boolean = code in 200..299 || code == 404
 

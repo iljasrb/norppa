@@ -38,6 +38,23 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context) {
         get() = prefs.getString(KEY_COOKIES, null)
         set(value) = prefs.edit().putString(KEY_COOKIES, value).apply()
 
+    /**
+     * Swap one `name=value` pair inside the stored cookie string, keeping every other cookie as it is.
+     *
+     * The plain HTTP client sends this string verbatim, so a cookie the WebView earns is invisible to it
+     * until it is written here. That is exactly the case after a captcha is answered: the WebView's jar
+     * gets a usable `datadome`, and the plain client would otherwise keep presenting the challenge token
+     * it stored before — refused, with no visible reason why.
+     */
+    fun replaceCookie(pair: String) {
+        val name = pair.substringBefore('=')
+        if (name.isBlank() || '=' !in pair) return
+        val current = cookies.orEmpty()
+        val parts = current.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+        val without = parts.filterNot { it.substringBefore('=') == name }
+        cookies = (without + pair).joinToString("; ")
+    }
+
     /** "Just looking" — the user chose to browse without signing in. */
     var guest: Boolean
         get() = prefs.getBoolean(KEY_GUEST, false)

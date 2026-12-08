@@ -6,17 +6,35 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.norppa.data.remote.ReadOnlyReason
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.WebBridge
 import app.norppa.playback.PlaybackConnection
 import app.norppa.ui.AppRoot
+import app.norppa.data.remote.ChallengeGate
+import app.norppa.ui.ChallengeSheet
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.LocalSession
 import app.norppa.ui.theme.NorppaTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -25,6 +43,8 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var playback: PlaybackConnection
     @Inject lateinit var webBridge: WebBridge
     @Inject lateinit var session: SessionStore
+    @Inject lateinit var challengeGate: ChallengeGate
+    @Inject lateinit var debugActions: DebugActions
 
     /**
      * The address the activity was last opened with. A link arrives whenever someone taps one —
@@ -45,13 +65,33 @@ class MainActivity : ComponentActivity() {
         // throw that away. Only the intent that actually started this process is followed.
         if (savedInstanceState == null) link.value = intent.viewedAddress()
 
+        // Debug builds only: a probe extra runs one write through the real repositories, so the bridge
+        // and the edge's check can be verified from a script instead of a finger.
+        if (debugActions.requested(intent)) lifecycleScope.launch { debugActions.run(intent) }
+
         setContent {
             val currentLink by link.collectAsStateWithLifecycle()
+            // A write the edge answered with its check: show it, and take the cookie the answer earns.
+            val challenge by challengeGate.pending.collectAsStateWithLifecycle()
+            challenge?.let { pending ->
+                ChallengeSheet(
+                    challenge = pending,
+                    onPassed = { cookie -> lifecycleScope.launch { challengeGate.onPassed(cookie) } },
+                    onBlocked = { challengeGate.onBlocked() },
+                    onDismiss = { challengeGate.onDismissed() },
+                )
+            }
+            // Writes that cannot be saved right now (the edge refused a check, or refused outright):
+            // said once, in one line, instead of a button that silently does nothing.
+            val writeState by challengeGate.readOnly.collectAsStateWithLifecycle()
             CompositionLocalProvider(
                 LocalPlayback provides playback,
                 LocalSession provides session,
             ) {
                 NorppaTheme {
+                    Box(
+                        Modifier.fillMaxSize(),
+                    ) {
                     AppRoot(
                         startSignedIn = session.accessToken != null,
                         startAsGuest = session.guest,
@@ -61,6 +101,37 @@ class MainActivity : ComponentActivity() {
                         // a flow only emits when the value changes, and this one would not.
                         onLinkTaken = { link.value = null },
                     )
+                    writeState?.let { reason ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 88.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = when (reason) {
+                                        ReadOnlyReason.BLOCKED ->
+                                            "SoundCloud is refusing writes from this network right now. " +
+                                                "Likes and playlist edits cannot be saved until it lifts."
+                                        ReadOnlyReason.CHECK_LOOP ->
+                                            "That check did not unblock saving. Writes are paused for now."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { challengeGate.clearReadOnly() },
+                                ) { Text("OK") }
+                            }
+                        }
+                    }
+                    }
                 }
             }
         }

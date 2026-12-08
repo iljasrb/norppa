@@ -29,6 +29,15 @@ annotation class PlainClient
 @Retention(AnnotationRetention.BINARY)
 annotation class ApiClient
 
+/**
+ * For the `client_id` scrape and nothing else. It gets its own client because it is the one call that
+ * runs while an api-v2 request is already in flight, waiting on it: a bundle that never answers must
+ * not hold an OkHttp dispatcher thread for a read timeout of 30 s, let alone for four of them.
+ */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class ScrapeClient
+
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class ApplicationScope
@@ -60,6 +69,18 @@ object AppModule {
     fun plainClient(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .cache(null)
+        .build()
+
+    @Provides
+    @Singleton
+    @ScrapeClient
+    fun scrapeClient(): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        // One scrape is a page plus at most four bundles; past this it is not going to finish.
+        .callTimeout(12, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .cache(null)
         .build()
 

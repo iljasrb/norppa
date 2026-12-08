@@ -1,10 +1,15 @@
 package app.norppa.data.repo
 
 import android.util.Log
+import app.norppa.data.DiagnosticEvent
+import app.norppa.data.EventLog
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
+import app.norppa.data.remote.ChallengeGate
+import app.norppa.data.remote.ReactionGraph
+import app.norppa.data.remote.attempt
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.BridgeResponse
@@ -22,6 +27,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.OffsetDateTime
@@ -45,6 +52,9 @@ class LibraryRepository @Inject constructor(
     private val music: MusicRepository,
     private val webBridge: WebBridge,
     private val normalizer: TrackNormalizer,
+    private val eventLog: EventLog,
+    private val reactions: ReactionGraph,
+    private val challenge: ChallengeGate,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -161,19 +171,34 @@ class LibraryRepository @Inject constructor(
         // A DELETE that finds nothing is the state we wanted, so 404 counts as done for un-likes.
         fun accepted(code: Int): Boolean = code in 200..299 || (!liked && code == 404)
 
-        val viaBridge = runCatching { webBridge.request(method, path) }.getOrNull()
-        val ok = when {
-            viaBridge != null && accepted(viaBridge.code) -> true
-            // Either the bridge could not run at all, or it ran and SoundCloud's edge refused it —
-            // the usual reason being a captcha challenge, which this WebView cannot answer. A plain
-            // client is refused more often than not, but a refusal there is no worse than the one
-            // just received, and when the WebView is being challenged it is the only route left. Not
-            // falling back here is what made every like fail once the bridge started working.
+        // Three rungs, cheapest first:
+        //  1. the player's own mutation on graph.soundcloud.com;
+        //  2. api-v2's `PUT users/{me}/track_likes/{id}`;
+        //  3. the WebView.
+        // Any of them can be answered with the edge's check while this network is in challenge state —
+        // measured on all three — so rung 3 is where the check is shown and answered, and it repeats the
+        // write with the cookie the answer earned.
+        suspend fun once(): Boolean = when {
+            reactions.setLiked(track.id, liked) -> {
+                logRoute("graph", method, path, 200)
+                true
+            }
             else -> {
-                debugRefusal(method, path, viaBridge)
-                okHttpWrite(me, track.id, liked)
+                val viaPlain = okHttpWrite(me, track.id, liked)
+                logRoute("plain", method, path, viaPlain)
+                if (accepted(viaPlain)) {
+                    true
+                } else {
+                    val viaBridge = attempt { webBridge.request(method, path) }
+                    if (viaBridge != null && accepted(viaBridge.code)) true
+                    else {
+                        debugRefusal(method, path, viaBridge)
+                        false
+                    }
+                }
             }
         }
+        val ok = writeWithRetries { once() }
         if (!ok) db.setLiked(track.id, !liked, System.currentTimeMillis())
         normalizer.invalidate()
         ok
@@ -188,11 +213,36 @@ class LibraryRepository @Inject constructor(
         Log.w(TAG, "$method ${path.substringAfter("soundcloud.com")} refused: $why")
     }
 
-    private suspend fun okHttpWrite(me: Long, trackId: Long, liked: Boolean): Boolean =
-        runCatching {
-            val response = if (liked) api.likeTrack(me, trackId) else api.unlikeTrack(me, trackId)
-            response.isSuccessful || (!liked && response.code() == 404)
-        }.getOrDefault(false)
+    /**
+     * Runs one write.
+     *
+     * There is exactly one attempt per rung and no sleep between them. The edge's refusal is not a
+     * timing problem — measured: the same `PUT` is refused seconds after a page load, right after a
+     * cookie and storage wipe, and from three different clients on the same network, all with the same
+     * `initialCid`. So the useful answer to a refusal is the check the bridge puts on screen, not a
+     * retry that spends another refusal. If nothing lands, the caller's optimistic state rolls back and
+     * the tap shows as not saved, which is the truth.
+     */
+    private suspend fun writeWithRetries(attempt: suspend () -> Boolean): Boolean = attempt()
+
+    /**
+     * What the plain client answered for a write. The bridge writes its own answer into the export
+     * ([DiagnosticEvent.SOUNDCLOUD_WEB_REQUEST]); this is the route that has to carry the write, so a
+     * 403 here is the verdict on the session rather than on the request.
+     */
+    private fun logRoute(route: String, method: String, path: String, code: Int) {
+        eventLog.diagnostic(DiagnosticEvent.WRITE_ROUTE, code = code) {
+            put("route", route)
+            put("method", method)
+            put("path", path.substringAfter("soundcloud.com"))
+        }
+    }
+
+    /** The plain client's answer as a status code, `0` when the call never got one. */
+    private suspend fun okHttpWrite(me: Long, trackId: Long, liked: Boolean): Int = attempt {
+        val response = if (liked) api.likeTrack(me, trackId) else api.unlikeTrack(me, trackId)
+        response.code()
+    } ?: 0
 
     suspend fun toggleLike(track: Track): Boolean = setLiked(track, !isLiked(track.id))
 
@@ -218,14 +268,28 @@ class LibraryRepository @Inject constructor(
         fun accepted(code: Int): Boolean = code in 200..299 || (!reposted && code == 404)
 
         _repostedIds.update { if (reposted) it + track.id else it - track.id }
-        val viaBridge = runCatching { webBridge.request(method, path) }.getOrNull()
-        val ok = when {
-            viaBridge != null && accepted(viaBridge.code) -> true
+        // See [setLiked] for the order of the rungs, the measurements behind it, and the check.
+        suspend fun once(): Boolean = when {
+            reactions.setReposted(track.id, reposted) -> {
+                logRoute("graph", method, path, 200)
+                true
+            }
             else -> {
-                debugRefusal(method, path, viaBridge)
-                okHttpRepost(track.id, reposted)
+                val viaPlain = okHttpRepost(track.id, reposted)
+                logRoute("plain", method, path, viaPlain)
+                if (accepted(viaPlain)) {
+                    true
+                } else {
+                    val viaBridge = attempt { webBridge.request(method, path) }
+                    if (viaBridge != null && accepted(viaBridge.code)) true
+                    else {
+                        debugRefusal(method, path, viaBridge)
+                        false
+                    }
+                }
             }
         }
+        val ok = writeWithRetries { once() }
         if (ok && reposted) {
             caption?.trim()?.takeIf { it.isNotEmpty() }?.let { line ->
                 val captionPath = "$path/caption"
@@ -252,16 +316,21 @@ class LibraryRepository @Inject constructor(
             fun accepted(code: Int): Boolean = code in 200..299 || (!reposted && code == 404)
 
             repostedPlaylists.update { if (reposted) it + playlist.id else it - playlist.id }
-            val viaBridge = runCatching { webBridge.request(method, path) }.getOrNull()
+            val viaPlain = attempt {
+                val response =
+                    if (reposted) api.repostPlaylist(playlist.id) else api.unrepostPlaylist(playlist.id)
+                response.code()
+            } ?: 0
+            logRoute("plain", method, path, viaPlain)
             val ok = when {
-                viaBridge != null && accepted(viaBridge.code) -> true
+                accepted(viaPlain) -> true
                 else -> {
-                    debugRefusal(method, path, viaBridge)
-                    runCatching {
-                        val response =
-                            if (reposted) api.repostPlaylist(playlist.id) else api.unrepostPlaylist(playlist.id)
-                        response.isSuccessful || (!reposted && response.code() == 404)
-                    }.getOrDefault(false)
+                    val viaBridge = attempt { webBridge.request(method, path) }
+                    if (viaBridge != null && accepted(viaBridge.code)) true
+                    else {
+                        debugRefusal(method, path, viaBridge)
+                        false
+                    }
                 }
             }
             if (!ok) {
@@ -272,11 +341,10 @@ class LibraryRepository @Inject constructor(
 
     suspend fun toggleRepost(track: Track): Boolean = setTrackReposted(track, !isReposted(track.id))
 
-    private suspend fun okHttpRepost(trackId: Long, reposted: Boolean): Boolean =
-        runCatching {
-            val response = if (reposted) api.repostTrack(trackId) else api.unrepostTrack(trackId)
-            response.isSuccessful || (!reposted && response.code() == 404)
-        }.getOrDefault(false)
+    private suspend fun okHttpRepost(trackId: Long, reposted: Boolean): Int = attempt {
+        val response = if (reposted) api.repostTrack(trackId) else api.unrepostTrack(trackId)
+        response.code()
+    } ?: 0
 
     /** The smallest JSON string escape; the caption is free text and may hold quotes and newlines. */
     private fun quote(text: String): String = buildString(text.length + 2) {
@@ -305,25 +373,29 @@ class LibraryRepository @Inject constructor(
         // Unfollowing someone you do not follow is the state we wanted, so 404 counts as done.
         fun accepted(code: Int): Boolean = code in 200..299 || (!follow && code == 404)
 
-        val viaBridge = runCatching { webBridge.request(method, path) }.getOrNull()
+        val viaPlain = okHttpFollow(targetUserId, follow)
+        logRoute("plain", method, path, viaPlain)
         val ok = when {
-            viaBridge != null && accepted(viaBridge.code) -> true
-            // See [setLiked]: a refused bridge answer is the edge, not the request, so the plain
-            // client gets its one attempt either way.
+            accepted(viaPlain) -> true
+            // See [setLiked]: the plain client is the route that works, and the WebView only gets the
+            // write once that route has refused it.
             else -> {
-                debugRefusal(method, path, viaBridge)
-                okHttpFollow(targetUserId, follow)
+                val viaBridge = attempt { webBridge.request(method, path) }
+                if (viaBridge != null && accepted(viaBridge.code)) true
+                else {
+                    debugRefusal(method, path, viaBridge)
+                    false
+                }
             }
         }
         if (ok) music.forgetFollowings()
         ok
     }
 
-    private suspend fun okHttpFollow(targetUserId: Long, follow: Boolean): Boolean =
-        runCatching {
-            val response = if (follow) api.follow(targetUserId) else api.unfollow(targetUserId)
-            response.isSuccessful || (!follow && response.code() == 404)
-        }.getOrDefault(false)
+    private suspend fun okHttpFollow(targetUserId: Long, follow: Boolean): Int = attempt {
+        val response = if (follow) api.follow(targetUserId) else api.unfollow(targetUserId)
+        response.code()
+    } ?: 0
 
     suspend fun myPlaylists(): List<Playlist> = withContext(Dispatchers.IO) {
         val me = session.userId.value ?: return@withContext emptyList()
@@ -393,23 +465,61 @@ class LibraryRepository @Inject constructor(
         }
 
     /**
-     * Every playlist call is a bridge call, and the bridge sends the session's cookies with it. A
-     * `PUT` without them is answered 403 while the `GET` before it is answered 200: the edge weighs
-     * the web session per request, and it weighs a write more than a read.
+     * A playlist call: the plain client first, the bridge second, and the edge's check when both are
+     * refused.
+     *
+     * The order is about cost, not about who is trusted: the plain call needs no page, and it is the one
+     * that carries the write whenever the session is clean. When it is refused, the bridge asks again
+     * from a real browser context — and if the answer is the edge's check, [WebBridge] puts it on screen,
+     * waits for it, and repeats the call with the cookie it earned. Playlist edits are the writes that
+     * need this most: they are a `PUT playlists/{id}` with the whole track list, the player's own route,
+     * and there is no GraphQL mutation for them to fall back on (checked in the player's own bundle: the
+     * playlist model saves through `playlistUpdate`/`playlistCreate`, both api-v2).
+     *
+     * A create answers with the new playlist, so the body is carried back either way.
      */
-    private suspend fun playlistRequest(method: String, path: String = "", payload: JSONObject? = null): BridgeResponse =
-        try {
-            webBridge.request(
-                method,
-                "https://api-v2.soundcloud.com/playlists$path",
-                jsonBody = payload?.let { JSONObject().put("playlist", it).toString() },
-            )
+    private suspend fun playlistRequest(method: String, path: String = "", payload: JSONObject? = null): BridgeResponse {
+        val body = payload?.let { JSONObject().put("playlist", it).toString() }
+        val viaPlain = plainPlaylistRequest(method, path, body)
+        logRoute("plain", method, "/playlists$path", viaPlain.code)
+        if (viaPlain.ok) return viaPlain
+        val url = "https://api-v2.soundcloud.com/playlists$path"
+        val viaBridge = try {
+            webBridge.request(method, url, jsonBody = body)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             Log.w(TAG, "Playlist $method failed", failure)
             BridgeResponse(0, "playlist_request_failed")
         }
+        if (viaBridge.ok) return viaBridge
+        debugRefusal(method, url, viaBridge)
+        // Both rungs refused. WebBridge has already shown the check and asked once more with the cookie
+        // it earned, so this answer is the edge's final word for this attempt: report the edit honestly
+        // rather than pretending, and let the caller roll its optimistic state back.
+        return viaPlain
+    }
+
+    /**
+     * The same call over OkHttp, with the same body — the web player wraps the playlist in
+     * `{"playlist": …}` and both routes send exactly that, so an answer here means what an answer
+     * from the bridge would mean.
+     */
+    private suspend fun plainPlaylistRequest(method: String, path: String, body: String?): BridgeResponse =
+        attempt {
+            val id = path.trim('/').substringBefore('?').toLongOrNull()
+            val payload = body?.toRequestBody(JSON_MEDIA_TYPE)
+            val response = when (method) {
+                "POST" -> api.createPlaylistPlain(payload ?: return@attempt BridgeResponse(0, "no_body"))
+                "PUT" -> api.updatePlaylistPlain(
+                    id ?: return@attempt BridgeResponse(0, "no_playlist_id"),
+                    payload ?: return@attempt BridgeResponse(0, "no_body"),
+                )
+                "DELETE" -> api.deletePlaylistPlain(id ?: return@attempt BridgeResponse(0, "no_playlist_id"))
+                else -> return@attempt BridgeResponse(0, "unsupported_method")
+            }
+            BridgeResponse(response.code(), attempt { response.body()?.string() }.orEmpty())
+        } ?: BridgeResponse(0, "playlist_fallback_failed")
 
     suspend fun logout() {
         // Order matters: drop the WebView's own session first, then the app's, so nothing can be
@@ -425,5 +535,8 @@ class LibraryRepository @Inject constructor(
 
         /** Tag for a refused write, so a captcha challenge can be told from a broken session. */
         const val TAG = "NorppaWrite"
+
+        /** Playlist edits go out as JSON on both routes, so both send the same bytes. */
+        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

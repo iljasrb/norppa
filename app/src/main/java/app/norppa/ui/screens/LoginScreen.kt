@@ -424,7 +424,7 @@ private fun buildLoginWebView(
     // Google refuses its OAuth flow in an embedded browser. The system UA gives that away twice
     // (`; wv` and `Version/4.0`), so present a plain Chrome-for-Android UA instead — SoundCloud's
     // own sign-in form does not care either way.
-    settings.userAgentString = chromeLikeUserAgent(context)
+    settings.userAgentString = app.norppa.data.remote.androidWebUserAgent()
     CookieManager.getInstance().setAcceptCookie(true)
     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
     webViewClient = client
@@ -441,10 +441,4 @@ private fun stripQuery(url: Uri?): String {
  * `Mozilla/5.0 (Linux; Android 16; <model>) AppleWebKit/537.36 (KHTML, like Gecko)
  * Chrome/<webview major>.0.0.0 Mobile Safari/537.36` — what Chrome for Android sends.
  */
-private fun chromeLikeUserAgent(context: Context): String {
-    val major = runCatching {
-        WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.')
-    }.getOrNull() ?: "131"
-    return "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; ${Build.MODEL}) " +
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Mobile Safari/537.36"
-}
+

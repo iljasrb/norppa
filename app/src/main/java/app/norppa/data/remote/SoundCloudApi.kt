@@ -13,6 +13,8 @@ import app.norppa.data.model.User
 import app.norppa.data.model.WebProfile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import okhttp3.RequestBody
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -294,6 +296,26 @@ interface SoundCloudApi {
 
     @DELETE("me/playlist_reposts/{id}")
     suspend fun unrepostPlaylist(@Path("id") playlistId: Long): Response<Unit>
+
+    /*
+     * Playlist edits, for the plain client. The bridge runs them first (see [WebBridge]) because a
+     * `PUT` is the one verb the edge answers with a challenge instead of a verdict, but the bridge
+     * being challenged is not the request being wrong: measured on api-v2, a `PUT` from this client
+     * is answered 200/204 while the identical call from the WebView is answered 403 with DataDome's
+     * captcha page. Playlist edits used to have no route but the bridge, which is why adding to a
+     * playlist was the one write that never landed.
+     *
+     * The raw response body is kept because a create answers with the new playlist and the caller
+     * decodes it, exactly as it does with the bridge's answer.
+     */
+    @POST("playlists")
+    suspend fun createPlaylistPlain(@Body body: RequestBody): Response<ResponseBody>
+
+    @PUT("playlists/{id}")
+    suspend fun updatePlaylistPlain(@Path("id") id: Long, @Body body: RequestBody): Response<ResponseBody>
+
+    @DELETE("playlists/{id}")
+    suspend fun deletePlaylistPlain(@Path("id") id: Long): Response<ResponseBody>
 
     /**
      * Every track this account has reposted, as ids, in one call — the repost button's state, the way
