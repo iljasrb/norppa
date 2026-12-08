@@ -93,7 +93,16 @@ What the app does about it:
    "the button does nothing". Fixed; a refused write now returns in ~2 s.
 6. When the check turns out to be the block page rather than a captcha, the sheet says so, closes, and the
    app shows one line — writes cannot be saved from this network until the edge lifts it — instead of a
-   button that silently fails.
+   button that silently fails. That call is made on structure, not wording (`EdgePageSignals`): both of
+   the edge's templates carry the same support form (`data-dd-captcha-contact-form`, `#show-human-auth`),
+   so the form only says "this is an edge template"; what separates them is whether the page offers
+   **something to answer** — an `iframe`, `[role=slider]`, `[class*=captcha__slider]`, `[id*=ddv1]`, or the
+   `ct.captcha-delivery.com` bundle loading. Nothing to answer, on one of those templates, still showing
+   that shape after a 2.5 s settle window, is a block. Anything else — still loading, an unfamiliar or
+   translated template — is `UNDECIDED` and the check stays on screen, because withdrawing it on a guess
+   would deny the person the one thing that unblocks them. Validated against the captured block page
+   (`data-dd-captcha-contact-form` present, no `iframe`, no `[role=slider]`) and covered by
+   `EdgePageSignalsTest`.
 
 `datadome` is never sent by the plain client (`AuthInterceptor.withoutEdgeToken`). It is minted for the
 client that earned it, and a plain call presenting it is a client wearing someone else's token.

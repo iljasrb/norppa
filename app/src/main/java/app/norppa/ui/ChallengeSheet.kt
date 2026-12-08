@@ -31,6 +31,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.norppa.data.remote.ChallengeGate
+import app.norppa.data.remote.EdgePage
+import app.norppa.data.remote.EdgePageSignals
 import app.norppa.data.remote.PendingChallenge
 import app.norppa.data.remote.androidWebUserAgent
 import kotlinx.coroutines.delay
@@ -68,6 +70,9 @@ fun ChallengeSheet(
     var attempt by remember(challenge.url) { mutableIntStateOf(0) }
     // The token the edge refused with: a pass shows up as a *different* value in the jar.
     val openedWith = remember(challenge.url, attempt, framed) { jarToken() }
+    // When the document on screen finished loading, so "nothing to answer" is only believed once the page
+    // has had time to mount whatever it was going to mount.
+    var loadedAt by remember(challenge.url, attempt, framed) { mutableStateOf(0L) }
 
     LaunchedEffect(webView, challenge.url, attempt, framed) {
         val view = webView ?: return@LaunchedEffect
@@ -83,9 +88,17 @@ fun ChallengeSheet(
                 onPassed("datadome=$now")
                 return@LaunchedEffect
             }
-            if (!framed && isBlockPage(view)) {
-                onBlocked()
-                return@LaunchedEffect
+            // Only in full-page mode: the document on screen is then the check itself, so its own
+            // structure is readable. Framed, the widget is a different origin and nothing can be read.
+            if (!framed) {
+                val signals = readEdgePage(view, loadedAt)
+                if (signals != null) {
+                    if (signals.loaded && loadedAt == 0L) loadedAt = android.os.SystemClock.elapsedRealtime()
+                    if (signals.page == EdgePage.BLOCKED) {
+                        onBlocked()
+                        return@LaunchedEffect
+                    }
+                }
             }
         }
     }
@@ -181,18 +194,36 @@ private suspend fun hostCookie(view: WebView): String? {
     }.getOrNull()
 }
 
-/** True when the document the sheet is showing is the edge's block page, not a check. */
-private suspend fun isBlockPage(view: WebView): Boolean {
-    val raw = evaluate(
-        view,
-        "(function(){ try { return (document.body ? document.body.innerText : '').slice(0, 400); }" +
-            " catch (e) { return ''; } })()",
-    ).orEmpty()
-    val text = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull().orEmpty()
-    return BLOCK_MARKERS.any { text.contains(it, ignoreCase = true) }
+/**
+ * Reads what the check page is out of its own structure.
+ *
+ * Nothing here matches wording: the edge translates its templates, while the ids and attributes it puts
+ * on them are DataDome's and stay put. A page that is still loading, or one whose shape is not recognised,
+ * comes back `UNDECIDED` — the check stays on screen, because taking it away on a guess would deny the
+ * person the one thing that can unblock them.
+ */
+private suspend fun readEdgePage(view: WebView, loadedAt: Long): EdgePageSignals? {
+    val raw = evaluate(view, EDGE_PAGE_JS) ?: return null
+    val text = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull() ?: return null
+    val payload = runCatching { org.json.JSONObject(text) }.getOrNull() ?: return null
+    val settled = if (loadedAt == 0L) 0L else android.os.SystemClock.elapsedRealtime() - loadedAt
+    return EdgePageSignals(
+        loaded = payload.optBoolean("loaded"),
+        hasAnswerableWidget = payload.optBoolean("widget"),
+        hasTemplateNotice = payload.optBoolean("contact"),
+        settledMs = settled,
+        title = payload.optString("title"),
+    )
 }
 
-private val BLOCK_MARKERS = listOf("you have been blocked", "access denied", "you have been banned")
+private const val EDGE_PAGE_JS =
+    """(function(){ try {
+  var res = performance.getEntriesByType('resource').map(function(e){ return e.name; });
+  var bundle = res.some(function(n){ return n.indexOf('ct.captcha-delivery.com') >= 0 || n.indexOf('captcha.js') >= 0; });
+  var contact = document.querySelector('[data-dd-captcha-contact-form], #show-human-auth') != null;
+  var widget = document.querySelector('IFRAME, [role=slider], [class*=captcha__slider], [id*=ddv1], [data-dd-captcha-widget]') != null || bundle;
+  return JSON.stringify({ loaded: document.readyState === 'complete', contact: contact, widget: widget, title: (document.title || '').slice(0, 80) });
+} catch (e) { return JSON.stringify({ loaded: false, contact: false, widget: false, title: '' }); } })()"""
 
 private suspend fun evaluate(view: WebView, js: String): String? =
     kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
