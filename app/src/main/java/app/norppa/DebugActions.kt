@@ -74,9 +74,12 @@ class DebugActions @Inject constructor(
                         val body = intent?.getStringExtra("body")
                         val ctype = intent?.getStringExtra("ctype").orEmpty().ifBlank { "application/json" }
                         val r = webBridge.request(method, rawUrl, jsonBody = body, contentType = ctype)
-                        "${r.code} ${r.body.take(180)}"
+                        "${r.code} ${r.body.take(900)}"
                     }
-                    "comment" -> comments.post(trackId, title, atMs = null)?.id?.toString() ?: "null"
+                    "comment" -> {
+                        val at = intent?.getLongExtra("at", -1L) ?: -1L
+                        comments.post(trackId, title, atMs = at.takeIf { it >= 0 })?.id?.toString() ?: "null"
+                    }
                     "comment-delete" -> comments.delete(commentId).toString()
                     // Drop the edge's verdict for this client (its `datadome` and the session blob it
                     // keeps in local storage) so the next write is a first sighting rather than a

@@ -100,6 +100,62 @@ class CommentGraph @Inject constructor(
     }
 
     /**
+     * Creates a comment the way the web player does: the `PostTrackComment` mutation on this endpoint.
+     *
+     * Captured from a real post (`comment.har`) and answered `200` there. api-v2's
+     * `POST tracks/{id}/comments` — which this app used to call — answers
+     * `400 Did not get or could not parse multiple missing params` to every shape tried (query params,
+     * form body, JSON body, nested `comment[…]`, urn path, on three tracks): that endpoint is not how the
+     * player writes a comment at all, so no amount of getting the parameters right would have worked.
+     *
+     * The input is `{trackUrn, timestamp, body, token}`; `token` is null for a comment on the track and
+     * not null when it answers another comment. Null comes back only when the server refused, so a caller
+     * can tell "not created" from "created, and this is it".
+     */
+    suspend fun post(trackId: Long, body: String, timestampMs: Long?): Comment? =
+        postPayload(trackId, body, timestampMs)?.let { payload ->
+            withContext(Dispatchers.IO) { send(payload) }?.let { commentFrom(it) }
+        }
+
+    /** The mutation exactly as the player sends it, so a refused call can be repeated unchanged. */
+    fun postPayload(trackId: Long, body: String, timestampMs: Long?): String? = runCatching {
+        json.encodeToString(
+            PostRequest(
+                operationName = "PostTrackComment",
+                query = POST,
+                variables = PostVariables(
+                    input = CreateTrackCommentInput(
+                        trackUrn = "soundcloud:tracks:$trackId",
+                        // Required by `CreateTrackCommentInput`: omitting it answers `200` carrying
+                        // `Variable "$input" got invalid value … Expected type Int!, found null`, which
+                        // reads like a refusal but is a malformed call. A comment on the track itself
+                        // sits at 0; the player sends the playback position.
+                        timestamp = timestampMs ?: 0L,
+                        body = body,
+                    ),
+                ),
+            ),
+        )
+    }.getOrNull()
+
+    /** The created comment out of a mutation answer, or null when the server refused it. */
+    fun commentFrom(payload: String): Comment? = runCatching {
+        json.decodeFromString<PostEnvelope>(payload)
+    }.getOrNull()?.data?.createTrackComment?.comment?.toComment()
+
+    /** One plain call to the endpoint; null when it never answered. */
+    suspend fun send(payload: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            client.newCall(
+                Request.Builder()
+                    .url(GRAPHQL_ENDPOINT)
+                    .post(payload.toRequestBody(JSON))
+                    .build(),
+            ).execute().use { response -> if (response.isSuccessful) response.body?.string() else null }
+        }.getOrNull()
+    }
+
+    /**
      * `upsertInteraction`/`removeInteraction` on the same endpoint, as the web player sends them. A
      * mutation is refused to a plain client by the edge wall, so this only states the URL and body;
      * [app.norppa.data.repo.CommentRepository] runs it through [WebBridge].
@@ -131,7 +187,44 @@ class CommentGraph @Inject constructor(
     private data class Envelope(val data: Data? = null)
 
     @Serializable
-    private data class Data(val trackComments: Page? = null)
+    private data class Data(
+        val trackComments: Page? = null,
+        val createTrackComment: Created? = null,
+    )
+
+    @Serializable
+    private data class Created(val comment: Node? = null)
+
+    @Serializable
+    private data class PostRequest(
+        val operationName: String,
+        val query: String,
+        val variables: PostVariables,
+        val extensions: Extensions = Extensions(),
+    )
+
+    @Serializable
+    private data class Extensions(val clientLibrary: ClientLibrary = ClientLibrary())
+
+    @Serializable
+    private data class ClientLibrary(val name: String = "@apollo/client", val version: String = "4.3.6")
+
+    @Serializable
+    private data class PostVariables(val input: CreateTrackCommentInput)
+
+    @Serializable
+    private data class CreateTrackCommentInput(
+        val trackUrn: String,
+        val timestamp: Long,
+        val body: String,
+        val token: String? = null,
+    )
+
+    @Serializable
+    private data class PostEnvelope(
+        val data: Data? = null,
+        val errors: kotlinx.serialization.json.JsonArray? = null,
+    )
 
     @Serializable
     private data class Page(
@@ -199,6 +292,24 @@ class CommentGraph @Inject constructor(
                   user { urn username avatarUrl }
                 }
                 pageInfo { endCursor }
+              }
+            }
+        """
+
+        /** Verbatim from the player's own post (minus the reply token, which is null here). */
+        const val POST = """
+            mutation PostTrackComment(${'$'}input: CreateTrackCommentInput!) {
+              __typename
+              createTrackComment(input: ${'$'}input) {
+                __typename
+                comment {
+                  __typename
+                  urn
+                  body
+                  createdAt
+                  trackTime
+                  user { __typename urn username permalink avatarUrl }
+                }
               }
             }
         """

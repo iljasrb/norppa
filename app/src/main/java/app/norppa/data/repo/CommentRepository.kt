@@ -64,15 +64,19 @@ class CommentRepository @Inject constructor(
             val text = body.trim().take(MAX_BODY)
             if (text.isEmpty()) return@withContext null
             val timestamp = atMs?.takeIf { it > 0L }
-            // The player's own shape: `commentCreate` is `POST tracks/:track_id/comments` with `body` and
-            // `timestamp` as **query** parameters, no wrapper (measured in the player's endpoint table).
-            // It answers `400 Did not get or could not parse multiple missing params` to this shape and to
-            // every other one tried (form body, JSON body, nested `comment[...]`, urn path) on three
-            // tracks, so creating a comment is refused by api-v2 itself rather than by the edge — unlike
-            // likes, reposts and playlist edits, which answer `200` once the check is answered.
-            attempt { webBridge.request("POST", createUrl(trackId, text, timestamp)) }
-                ?.takeIf { it.ok }
-                ?.let { decode(it.body) }
+            // The player's route, captured from a real post: the `PostTrackComment` mutation on
+            // `graph.soundcloud.com`. It is a create like any other, so it takes the same two rungs —
+            // the plain client first, then the bridge, which is where the edge's check is shown and
+            // answered. api-v2's `POST tracks/{id}/comments` answers
+            // `400 Did not get or could not parse multiple missing params` to every shape tried, so it is
+            // not used at all: that endpoint is simply not how a comment is written.
+            val payload = graph.postPayload(trackId, text, timestamp)
+            payload?.let { graph.send(it) }?.let { graph.commentFrom(it) }?.let { return@withContext it }
+            payload?.let { body ->
+                attempt { webBridge.request("POST", GRAPHQL_ENDPOINT, body) }
+                    ?.takeIf { it.ok }
+                    ?.let { graph.commentFrom(it.body) }
+            }
         }
 
     /**
