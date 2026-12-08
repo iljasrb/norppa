@@ -34,22 +34,25 @@ import app.norppa.data.remote.ChallengeGate
 import app.norppa.data.remote.PendingChallenge
 import app.norppa.data.remote.androidWebUserAgent
 import kotlinx.coroutines.delay
+import org.json.JSONTokener
 
 /**
  * Shows the edge's check, and takes the cookie the answer earns.
  *
- * The check is loaded **top level**, as its own document, which is what a browser does when it is asked
- * this. That detail is load-bearing: framed inside a host page the same URL renders DataDome's "you have
- * been blocked" page instead of the widget a person can answer — measured on this device — and the widget
- * is the only thing that can hand back a usable `datadome`.
+ * Two ways to show the same address, because the edge's two answers need different things:
  *
- * Nothing is scraped from the page (it is a different origin, so nothing could be). The signal that the
- * check was passed is the cookie itself: the sheet remembers the `datadome` it opened with and treats a
- * *different* value in the jar as the answer, which [ChallengeGate] then applies to every origin the app
- * writes to and to the stored session. A reload is offered because a check that errored out is not a
- * refusal, and the page presents the same user agent as the bridge that will make the write — a captcha
- * answered under a different agent earns a token for a different client, which is the same as not
- * answering it at all.
+ *  - **framed** (the default) — the check runs inside a host page on `https://soundcloud.com`. That is
+ *    the integration DataDome expects: when the check is passed it does not redirect, it `postMessage`s
+ *    the cookie it earned to the page that framed it, and the host page writes it into the document. A
+ *    top-level pass has nobody to tell — measured: the slider showed its green tick and the jar was left
+ *    holding the same challenge-state token, so the write was refused again;
+ *  - **full page** (the button) — the address loaded on its own. Framed, the edge sometimes answers with
+ *    its "you have been blocked" page instead of the widget; loaded on its own it draws the widget. There
+ *    is no message to catch in that mode, so the cookie is read from the jar, and the block page is
+ *    recognised and reported instead of being left on screen.
+ *
+ * Both modes poll the jar as well, and the page presents the same user agent as the bridge that will make
+ * the write: a check answered under a different agent earns a token for a different client.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -60,29 +63,40 @@ fun ChallengeSheet(
     onDismiss: () -> Unit,
 ) {
     var webView by remember(challenge.url) { mutableStateOf<WebView?>(null) }
-    // Bumped by "Reload" so the poller below restarts its baseline along with the page.
+    var framed by remember(challenge.url) { mutableStateOf(true) }
+    // Bumped by "Reload" so the poller restarts its baseline along with the page.
     var attempt by remember(challenge.url) { mutableIntStateOf(0) }
-    // The token the edge refused with. A pass shows up as a *different* value in the jar; without this
-    // the challenge-state cookie already in the jar would read as success the moment the sheet opened.
-    val openedWith = remember(challenge.url, attempt) { jarToken() }
+    // The token the edge refused with: a pass shows up as a *different* value in the jar.
+    val openedWith = remember(challenge.url, attempt, framed) { jarToken() }
 
-    LaunchedEffect(webView, challenge.url, attempt) {
+    LaunchedEffect(webView, challenge.url, attempt, framed) {
         val view = webView ?: return@LaunchedEffect
         while (true) {
             delay(400)
+            val fromPage = if (framed) hostCookie(view) else null
+            if (fromPage != null) {
+                onPassed("datadome=$fromPage")
+                return@LaunchedEffect
+            }
             val now = jarToken()
             if (now != null && now != openedWith) {
                 onPassed("datadome=$now")
                 return@LaunchedEffect
             }
-            // What arrived may not be a check at all. The edge answers this client with its "you have
-            // been blocked" page when it has already decided, and there is nothing to answer there — so
-            // that is read off the page (this WebView is on its own document, so its text is readable)
-            // and reported as a block rather than left on screen looking like a captcha nobody can solve.
-            if (isBlockPage(view)) {
+            if (!framed && isBlockPage(view)) {
                 onBlocked()
                 return@LaunchedEffect
             }
+        }
+    }
+
+    // A change of mode is a different document with different rules; load it in the view that is here.
+    LaunchedEffect(framed, webView) {
+        val view = webView ?: return@LaunchedEffect
+        if (framed) {
+            view.loadDataWithBaseURL("https://soundcloud.com/", hostPage(challenge.url), "text/html", "utf-8", null)
+        } else {
+            view.loadUrl(challenge.url)
         }
     }
 
@@ -100,13 +114,20 @@ fun ChallengeSheet(
                     Column(Modifier.padding(end = 8.dp)) {
                         Text("One-time check", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "SoundCloud asks this before a like, a repost or a playlist edit is saved. " +
-                                "Answer it and the tap goes through; reads never need it.",
+                            if (framed) {
+                                "SoundCloud asks this before a like, a repost or a playlist edit is saved. " +
+                                    "Answer it and the tap goes through."
+                            } else {
+                                "Opened as its own page: answer the check, and the tap goes through."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Row {
+                        TextButton(onClick = { framed = !framed }) {
+                            Text(if (framed) "Full page" else "Framed")
+                        }
                         TextButton(onClick = { attempt++; webView?.reload() }) { Text("Reload") }
                         TextButton(onClick = onDismiss) { Text("Close") }
                     }
@@ -129,16 +150,18 @@ fun ChallengeSheet(
                                         view: WebView,
                                         request: WebResourceRequest,
                                     ): Boolean = false
-                                    // A site page after the check means it was answered and the edge
-                                    // redirected back to it; the poller picks the cookie up.
-                                    override fun onPageStarted(
-                                        view: WebView,
-                                        url: String?,
-                                        favicon: android.graphics.Bitmap?,
-                                    ) = Unit
                                 }
-                                // The same address the app was refused with, loaded as a document.
-                                loadUrl(challenge.url)
+                                if (framed) {
+                                    loadDataWithBaseURL(
+                                        "https://soundcloud.com/",
+                                        hostPage(challenge.url),
+                                        "text/html",
+                                        "utf-8",
+                                        null,
+                                    )
+                                } else {
+                                    loadUrl(challenge.url)
+                                }
                                 webView = this
                             }
                         },
@@ -150,20 +173,31 @@ fun ChallengeSheet(
     }
 }
 
+/** The cookie the host page caught from the frame, if it has caught one yet. */
+private suspend fun hostCookie(view: WebView): String? {
+    val raw = evaluate(view, "window.__norppaChallengeCookie") ?: return null
+    return runCatching {
+        ChallengeGate.cookieValue(JSONTokener(raw).nextValue() as? String ?: "")
+    }.getOrNull()
+}
+
 /** True when the document the sheet is showing is the edge's block page, not a check. */
 private suspend fun isBlockPage(view: WebView): Boolean {
-    val text = runCatching {
-        kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
-            view.evaluateJavascript(
-                "(function(){ try { return (document.body ? document.body.innerText : '').slice(0, 400); }" +
-                    " catch (e) { return ''; } })()",
-            ) { value -> continuation.resumeWith(Result.success(value.orEmpty())) }
-        }
-    }.getOrNull().orEmpty()
+    val raw = evaluate(
+        view,
+        "(function(){ try { return (document.body ? document.body.innerText : '').slice(0, 400); }" +
+            " catch (e) { return ''; } })()",
+    ).orEmpty()
+    val text = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull().orEmpty()
     return BLOCK_MARKERS.any { text.contains(it, ignoreCase = true) }
 }
 
 private val BLOCK_MARKERS = listOf("you have been blocked", "access denied", "you have been banned")
+
+private suspend fun evaluate(view: WebView, js: String): String? =
+    kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+        view.evaluateJavascript(js) { value -> continuation.resumeWith(Result.success(value)) }
+    }
 
 private fun jarToken(): String? {
     val raw = runCatching { CookieManager.getInstance().getCookie("https://soundcloud.com") }
@@ -171,3 +205,45 @@ private fun jarToken(): String? {
     val pair = raw.split(';').map { it.trim() }.firstOrNull { it.startsWith("datadome=") } ?: return null
     return ChallengeGate.cookieValue(pair)
 }
+
+/**
+ * A page whose only job is to frame the check and catch what it says when it is passed.
+ *
+ * The message is trusted by origin, not by shape: only `captcha-delivery.com` frames can set the slot,
+ * and the value must be a `datadome` cookie. Once accepted it is written into this document as a
+ * domain-wide cookie, which is what puts it in the jar the bridge's own requests read.
+ */
+private fun hostPage(challengeUrl: String): String = """
+    <!doctype html>
+    <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+      html,body{margin:0;height:100%;background:#fff}
+      iframe{position:fixed;top:0;left:0;border:0;width:100%;height:100%}
+    </style></head><body>
+    <iframe src="${escapeAttribute(challengeUrl)}" allow="cross-origin-isolated"></iframe>
+    <script>
+      window.__norppaChallengeCookie = null;
+      window.addEventListener('message', function (event) {
+        var origin = '';
+        try { origin = new URL(event.origin).hostname; } catch (e) { return; }
+        if (!/(^|\.)captcha-delivery\.com$/.test(origin)) return;
+        var data = event.data;
+        try { if (typeof data === 'string') data = JSON.parse(data); } catch (e) { return; }
+        if (!data || typeof data.cookie !== 'string') return;
+        var match = /(?:^|;\s*)datadome=([^;]+)/.exec(data.cookie);
+        if (!match) return;
+        var value = match[1];
+        try {
+          document.cookie = 'datadome=' + value + '; domain=.soundcloud.com; path=/; secure; samesite=lax';
+        } catch (e) {}
+        window.__norppaChallengeCookie = 'datadome=' + value;
+      });
+    </script>
+    </body></html>
+""".trimIndent()
+
+private fun escapeAttribute(value: String): String = value
+    .replace("&", "&amp;")
+    .replace("\"", "&quot;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")

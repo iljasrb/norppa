@@ -106,6 +106,50 @@ State is optimistic, plus one bulk read. `GET me/track_reposts/ids` is pulled on
 session knows about. Playlists have no such list, so a playlist's repost state is only what this session
 wrote.
 
+### What actually makes a write land
+
+In order, measured end to end on a signed-in account (ThinkPhone `ZY22JQ7XL7`, 2026-12-08):
+
+1. the write is refused — `403` + `https://geo.captcha-delivery.com/captcha/?…`;
+2. while the client's `datadome` carries a **block** verdict, that address renders DataDome's "you have
+   been blocked" page in both modes and there is nothing to answer. `WebBridge.resetEdgeIdentity()` drops
+   the `datadome` cookie on all three origins plus the `ddSession` blob in local storage, which makes the
+   next ask a first sighting;
+3. the same address then renders the **slider** ("Verification Required … Slide right"), inside a host page
+   on `https://soundcloud.com`. It has to be framed: answered top level, the slider shows its green tick
+   and nothing is handed back — measured, the jar still held the challenge token and the retry was refused;
+4. the frame `postMessage`s the cookie it earned, the host page writes it into the document, so it lands in
+   the jar for `.soundcloud.com`; `ChallengeGate.onPassed` also writes it to `api-v2` and `graph`, and into
+   the stored session;
+5. the bridge page is reloaded against the new token and the refused write is repeated once:
+
+```
+14:03:57.789  PUT /users/…/track_likes/2213922554 -> 403 in 2143ms
+14:04:10.453  PUT /users/…/track_likes/2213922554 -> 200 in  257ms  "OK"
+```
+
+After that the token is good and the rest of the writes go straight through:
+
+| action | probe op | result | server state afterwards |
+|---|---|---|---|
+| like | `like` | `true` | `me/track_likes/ids` contains the track |
+| unlike | `unlike` | `true` | it does not (count back to 10) |
+| repost | `repost` | `true` | `me/track_reposts/ids` contains it |
+| unrepost | `unrepost` | `true` | it does not |
+| playlist: add a track | `playlist-add` | `true` | `playlists/2341258371` grew to 5 and contained it |
+| playlist: remove a track | `playlist-remove` | `true` | back to 4 |
+| playlist: create | `playlist-create` | id `2341809690` | readable, title as asked |
+| playlist: rename | `playlist-rename` | `true` | — |
+| playlist: delete | `playlist-delete` | `true` | `GET` answers `404` |
+| follow / unfollow | `follow` / `unfollow` | `true` / `true` | `users/{me}/followings/ids` toggles |
+
+**One write is still refused, and not by the edge**: creating a comment. `POST tracks/{id}/comments`
+answers `400 {"errors":["Did not get or could not parse multiple missing params"]}` — the same answer for
+the player's own shape (`?body=…&timestamp=…`, from `commentCreate` in the player's endpoint table), a
+form body, a JSON body, a nested `comment[…]`, and the urn path, on three different tracks. So it is
+api-v2 refusing the call itself, not DataDome: something the player sends is still missing. Deletes of
+comments are unaffected (`DELETE comments/{id}` is served).
+
 ### Verifying a write on a device
 
 A debuggable build runs one action through the same repositories the buttons use, so the ladder and the

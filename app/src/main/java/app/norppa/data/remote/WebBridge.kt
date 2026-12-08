@@ -86,6 +86,9 @@ class WebBridge @Inject constructor(
      */
     @Volatile private var pageUnhealthyUntil = 0L
 
+    private val resetLock = Any()
+    @Volatile private var lastEdgeReset = 0L
+
     /**
      * Parks the bridge in [activity]'s window. Attaching twice to the same activity is a no-op;
      * attaching to a different one (a rotation, a re-created window) replaces the parked WebView,
@@ -328,21 +331,60 @@ class WebBridge @Inject constructor(
         jsonBody: String? = null,
         timeoutMs: Long = 10_000L,
         solveChallenge: Boolean = method != "GET",
+        contentType: String = "application/json",
     ): BridgeResponse {
         // `attempt` takes the lock itself. Wrapping it in the same mutex here deadlocked every write:
         // the mutex is not reentrant, so the coroutine parked on itself and the button never resolved.
-        val first = attempt(method, url, jsonBody, timeoutMs)
+        val first = attempt(method, url, jsonBody, timeoutMs, contentType)
         if (method == "GET") return first
         challenge.recordWrite(first.code, first.body, afterSolve = false)
-        val challengeUrl = ChallengeGate.challengeUrlIn(first.code, first.body) ?: return first
+        val refused = ChallengeGate.challengeUrlIn(first.code, first.body) ?: return first
         if (!solveChallenge) return first
-        if (!challenge.solve(challengeUrl)) return first
+
+        // A block verdict is not a question. While the client's `datadome` carries one, every ask is
+        // answered with the block page, which has nothing to answer — so drop the verdict first and let
+        // the rest of this run ask a client the edge has not seen. Measured: with the verdict, the sheet
+        // shows "you have been blocked"; after the drop, the same address draws the slider, and answering
+        // it makes the write land. One reset per cooldown, so a refusal cannot become a reset loop.
+        if (challenge.readOnly.value == ReadOnlyReason.BLOCKED && claimEdgeReset()) {
+            resetEdgeIdentity()
+            return askOnceAfterReset(method, url, jsonBody, timeoutMs, contentType)
+        }
+
+        if (!challenge.solve(refused)) return first
         // The answer put a new `datadome` in the jar; this document was written under the old one, and
         // its own scripts (the site's, and the edge's) only see the new token on a fresh load.
         reloadPage()
-        val retried = attempt(method, url, jsonBody, timeoutMs)
+        val retried = attempt(method, url, jsonBody, timeoutMs, contentType)
         challenge.recordWrite(retried.code, retried.body, afterSolve = true)
         return retried
+    }
+
+    /**
+     * The write once, on a client whose verdict has just been dropped: if the edge still wants a
+     * question answered, ask it here rather than making the person tap twice.
+     */
+    private suspend fun askOnceAfterReset(
+        method: String,
+        url: String,
+        jsonBody: String?,
+        timeoutMs: Long,
+        contentType: String,
+    ): BridgeResponse {
+        val fresh = attempt(method, url, jsonBody, timeoutMs, contentType)
+        val asked = ChallengeGate.challengeUrlIn(fresh.code, fresh.body)
+        if (asked == null) {
+            challenge.recordWrite(fresh.code, fresh.body, afterSolve = false)
+            return fresh
+        }
+        if (!challenge.solve(asked)) {
+            challenge.recordWrite(fresh.code, fresh.body, afterSolve = false)
+            return fresh
+        }
+        reloadPage()
+        val answered = attempt(method, url, jsonBody, timeoutMs, contentType)
+        challenge.recordWrite(answered.code, answered.body, afterSolve = true)
+        return answered
     }
 
     /**
@@ -354,18 +396,19 @@ class WebBridge @Inject constructor(
         url: String,
         jsonBody: String?,
         timeoutMs: Long,
+        contentType: String = "application/json",
     ): BridgeResponse = callMutex.withLock {
         val startedAt = System.currentTimeMillis()
-        var response = executeOnce(method, url, jsonBody, timeoutMs)
+        var response = executeOnce(method, url, jsonBody, timeoutMs, contentType)
         if (response.transport && (method != "POST" || response.body in PRE_SEND_FAILURES)) {
             if (response.body == "page_unavailable") reloadPage()
-            response = executeOnce(method, url, jsonBody, timeoutMs)
+            response = executeOnce(method, url, jsonBody, timeoutMs, contentType)
         }
         // A rotated client_id is the usual reason a write comes back 401; a 403 is the edge wall and
         // repeating it unchanged would only spend the same refusal twice.
         if (response.code == 401) {
             clientIdProvider.refresh(force = true)
-            response = executeOnce(method, url, jsonBody, timeoutMs)
+            response = executeOnce(method, url, jsonBody, timeoutMs, contentType)
         }
         eventLog.diagnostic(
             DiagnosticEvent.SOUNDCLOUD_WEB_REQUEST,
@@ -399,6 +442,7 @@ class WebBridge @Inject constructor(
         url: String,
         jsonBody: String?,
         timeoutMs: Long,
+        contentType: String = "application/json",
     ): BridgeResponse {
         val wv = webView ?: return BridgeResponse(0, "no_webview")
         if (System.currentTimeMillis() < pageUnhealthyUntil) return BridgeResponse(0, "page_unavailable")
@@ -433,7 +477,9 @@ class WebBridge @Inject constructor(
             session.accessToken?.takeIf { it.isNotBlank() }?.let {
                 append("    xhr.setRequestHeader('Authorization', ${JSONObject.quote("OAuth $it")});\n")
             }
-            if (jsonBody != null) append("    xhr.setRequestHeader('Content-Type', 'application/json');\n")
+            if (jsonBody != null) {
+                append("    xhr.setRequestHeader('Content-Type', ${JSONObject.quote(contentType)});\n")
+            }
             append("    function finish(code, body, error) {\n")
             append("      if (!window.$slot) return;\n")
             append("      window.$slot.result = JSON.stringify({ code: code, body: body, error: error });\n")
@@ -506,6 +552,40 @@ class WebBridge @Inject constructor(
         reloadPage()
     }
 
+    /**
+     * Forgets the edge's own identity for this client and starts a fresh one.
+     *
+     * `datadome` is not a login cookie — it is the verdict DataDome has reached about this client, and a
+     * client holding a "blocked" one is answered with the block page until that verdict ages out. Dropping
+     * it (here, on every origin a write goes to, and the session blob the edge keeps in local storage)
+     * makes the next page load a first sighting, which is the only state in which the edge asks a question
+     * instead of refusing outright. Measured: with the verdict still in the jar every create is refused
+     * with the block page; after this, the same write is answered with the check a person can answer.
+     */
+    suspend fun resetEdgeIdentity() {
+        withContext(Dispatchers.Main) {
+            runCatching {
+                val jar = CookieManager.getInstance()
+                for (origin in EDGE_ORIGINS) {
+                    jar.setCookie(origin, "datadome=; Max-Age=0; Domain=.soundcloud.com; Path=/")
+                    jar.setCookie(origin, "datadome=; Max-Age=0; Path=/")
+                }
+                jar.flush()
+            }
+            webView?.let { wv ->
+                runCatching {
+                    wv.evaluateJavascript(
+                        "(function(){ try { localStorage.removeItem('ddSession');" +
+                            " sessionStorage.removeItem('ddSession'); } catch (e) {} })()",
+                        null,
+                    )
+                }
+            }
+        }
+        eventLog.diagnostic(DiagnosticEvent.BRIDGE_SESSION) { put("edge_reset", true) }
+        reloadPage()
+    }
+
     private suspend fun reloadPage() {
         val wv = webView ?: return
         withContext(Dispatchers.Main) { wv.loadUrl(BRIDGE_PAGE) }
@@ -529,6 +609,14 @@ class WebBridge @Inject constructor(
         val result = CompletableDeferred<String?>()
         wv.evaluateJavascript(js) { value -> result.complete(value?.takeIf { it != "null" }) }
         withTimeoutOrNull(3_000) { result.await() }
+    }
+
+    /** One edge-identity reset per [EDGE_RESET_COOLDOWN_MS], however many writes are refused. */
+    private fun claimEdgeReset(): Boolean = synchronized(resetLock) {
+        val now = System.currentTimeMillis()
+        if (now - lastEdgeReset < EDGE_RESET_COOLDOWN_MS) return false
+        lastEdgeReset = now
+        true
     }
 
     private companion object {
@@ -569,6 +657,12 @@ class WebBridge @Inject constructor(
 
         /** The origin every write goes to; its cookie jar is the one that has to hold the session. */
         const val API_HOST = "https://api-v2.soundcloud.com"
+
+        /** Every origin the edge can hand a `datadome` to. */
+        val EDGE_ORIGINS = listOf("https://soundcloud.com", "https://api-v2.soundcloud.com", "https://graph.soundcloud.com")
+
+        /** How long after a reset the app will not try another: a verdict needs time to be re-reached. */
+        const val EDGE_RESET_COOLDOWN_MS = 10 * 60_000L
         const val PAGE_WAIT_MS = 8_000L
 
         /** How long a bridge that failed to load is reported unavailable instead of waited on. */

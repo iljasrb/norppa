@@ -64,6 +64,12 @@ class CommentRepository @Inject constructor(
             val text = body.trim().take(MAX_BODY)
             if (text.isEmpty()) return@withContext null
             val timestamp = atMs?.takeIf { it > 0L }
+            // The player's own shape: `commentCreate` is `POST tracks/:track_id/comments` with `body` and
+            // `timestamp` as **query** parameters, no wrapper (measured in the player's endpoint table).
+            // It answers `400 Did not get or could not parse multiple missing params` to this shape and to
+            // every other one tried (form body, JSON body, nested `comment[...]`, urn path) on three
+            // tracks, so creating a comment is refused by api-v2 itself rather than by the edge — unlike
+            // likes, reposts and playlist edits, which answer `200` once the check is answered.
             attempt { webBridge.request("POST", createUrl(trackId, text, timestamp)) }
                 ?.takeIf { it.ok }
                 ?.let { decode(it.body) }
@@ -122,5 +128,6 @@ class CommentRepository @Inject constructor(
         /** The web player's own limit: its form refuses anything past this. */
         const val MAX_BODY = 1_000
         private const val PAGE_SIZE = 50
+
     }
 }
