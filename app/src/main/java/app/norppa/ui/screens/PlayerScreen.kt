@@ -471,13 +471,17 @@ fun PlayerScreen(
             val fontScale = LocalDensity.current.fontScale
             val scrollControls = maxHeight < 400.dp || (fontScale > 1.65f && maxHeight < 500.dp)
             val scrollTrack = scrollControls && !showQueue
+            val sectionGap = if (scrollControls) PlayerSectionGap else {
+                (maxHeight * 0.03f).coerceIn(PlayerSectionGap, 26.dp)
+            }
             val paneHeight = maxHeight
             val queueDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
             Column(
-                Modifier.fillMaxSize().then(
-                    if (scrollTrack) Modifier.verticalScroll(rememberScrollState()) else Modifier,
-                ),
-                verticalArrangement = Arrangement.spacedBy(PlayerSectionGap),
+                Modifier
+                    .fillMaxSize()
+                    .padding(bottom = sectionGap - PlayerSectionGap)
+                    .then(if (scrollTrack) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                verticalArrangement = Arrangement.spacedBy(sectionGap),
             ) {
                 AnimatedContent(
                     targetState = showQueue,
