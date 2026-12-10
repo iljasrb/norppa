@@ -10,10 +10,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.os.SystemClock
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -75,6 +78,9 @@ class WebBridge @Inject constructor(
     @Volatile private var pageGeneration = 0
     private val callMutex = Mutex()
     private var nextCallId = 0
+    private var lastSessionRefreshAt: Long? = null
+    private var lastRejectedToken: String? = null
+    @Volatile private var sessionRefresh: CompletableDeferred<String>? = null
 
     @Volatile private var versionForGeneration = -1
     @Volatile private var appVersion: String? = null
@@ -113,14 +119,40 @@ class WebBridge @Inject constructor(
             isFocusable = false
             isFocusableInTouchMode = false
             webViewClient = object : WebViewClient() {
+                @Volatile private var trustedPage = false
+
                 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    trustedPage = url?.startsWith("https://soundcloud.com/") == true ||
+                        url?.startsWith("https://m.soundcloud.com/") == true
                     if (view === webView || webView == null) pageGeneration++
                     versionForGeneration = -1
                 }
 
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    val refresh = sessionRefresh
+                    if (refresh != null && trustedPage && view === webView &&
+                        request.url.scheme == "https" && request.url.host == "api-v2.soundcloud.com"
+                    ) {
+                        val header = request.requestHeaders.entries
+                            .firstOrNull { it.key.equals("Authorization", ignoreCase = true) }?.value
+                        oauthTokenFromHeader(header)?.takeIf { it != session.accessToken }?.let(refresh::complete)
+                    }
+                    return null
+                }
+
                 override fun onPageFinished(view: WebView, url: String?) {
+                    if (view !== webView || !trustedPage) return
                     pageUnhealthyUntil = 0L
                     syncSessionFromCookies()
+                    val refresh = sessionRefresh
+                    val previous = session.accessToken
+                    if (refresh != null && previous != null) {
+                        view.evaluateJavascript(readSoundCloudPageToken) { raw ->
+                            if (view === webView && refresh === sessionRefresh) {
+                                decodePageToken(raw)?.takeIf { it != previous }?.let(refresh::complete)
+                            }
+                        }
+                    }
                     logBridgeSession()
                     // Asked on its own coroutine: a page-load callback must not wait on the evaluator.
                     scope.launch { probeEnvironment() }
@@ -136,7 +168,6 @@ class WebBridge @Inject constructor(
                     }
                 }
             }
-            loadUrl(BRIDGE_PAGE)
         }
         // Full size, and behind the activity's own content rather than a 1x1 box in the corner. A
         // WebView whose viewport is one pixel is not a browser: the page's own scripts can measure
@@ -172,6 +203,7 @@ class WebBridge @Inject constructor(
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
         webView = wv
         pageGeneration++
+        wv.loadUrl(BRIDGE_PAGE)
     }
 
     /**
@@ -201,9 +233,12 @@ class WebBridge @Inject constructor(
         appVersion = null
     }
 
-    fun detach() {
+    fun detach(activity: Activity? = null) {
+        if (activity != null && webView?.context !== activity) return
         webView?.let { wv ->
-            (wv.parent as? ViewGroup)?.removeView(wv)
+            val container = wv.parent as? ViewGroup
+            container?.removeView(wv)
+            (container?.parent as? ViewGroup)?.removeView(container)
             wv.destroy()
         }
         webView = null
@@ -218,19 +253,47 @@ class WebBridge @Inject constructor(
     private fun syncSessionFromCookies() {
         // Signing out clears cookies asynchronously; a page that finishes loading in between must
         // not write a token back into a session the user just ended.
-        if (session.accessToken == null) return
+        val previous = session.accessToken ?: return
         val cookie = CookieManager.getInstance().getCookie("https://soundcloud.com") ?: return
         if (cookie.isBlank()) return
-        val token = cookie.split(';')
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("oauth_token=") }
-            ?.substringAfter('=')
-            ?.takeIf { it.length > 20 && !it.startsWith("null") }
-        if (token != null && token != session.accessToken) {
-            session.accessToken = token
-            android.util.Log.d(TAG, "session token refreshed from cookies")
+        val token = oauthTokenFromCookies(cookie)
+        if (token != null && token != previous && token != lastRejectedToken) {
+            sessionRefresh?.complete(token) ?: session.refreshToken(previous, token)
         }
         if (cookie != session.cookies) session.cookies = cookie
+    }
+
+    /** A single page reload for concurrent 401s. The site can supply a token through a cookie or its own API calls. */
+    suspend fun recoverSession(rejectedToken: String): String? = callMutex.withLock {
+        recoverSessionLocked(rejectedToken)
+    }
+
+    private suspend fun recoverSessionLocked(rejectedToken: String): String? = withContext(Dispatchers.Main) {
+        session.accessToken?.takeIf { it != rejectedToken }?.let { return@withContext it }
+        val wv = webView ?: return@withContext null
+        if (wv.windowVisibility != View.VISIBLE || session.accessToken != rejectedToken) return@withContext null
+        val now = SystemClock.elapsedRealtime()
+        if (lastRejectedToken == rejectedToken && lastSessionRefreshAt?.let { now - it < SESSION_REFRESH_COOLDOWN_MS } == true) {
+            return@withContext null
+        }
+        lastRejectedToken = rejectedToken
+        lastSessionRefreshAt = now
+        val refresh = CompletableDeferred<String>()
+        sessionRefresh = refresh
+        val token = try {
+            syncSessionFromCookies()
+            if (!refresh.isCompleted) {
+                pageUnhealthyUntil = 0L
+                pageGeneration++
+                wv.loadUrl(BRIDGE_PAGE)
+            }
+            withTimeoutOrNull(SESSION_REFRESH_WAIT_MS) { refresh.await() }
+        } finally {
+            sessionRefresh = null
+        }
+        if (token != null && wv === webView) session.refreshToken(rejectedToken, token)
+        eventLog.diagnostic(DiagnosticEvent.BRIDGE_SESSION) { put("session_refreshed", token != null && wv === webView) }
+        session.accessToken?.takeIf { it != rejectedToken }
     }
 
     /**
@@ -399,16 +462,23 @@ class WebBridge @Inject constructor(
         contentType: String = "application/json",
     ): BridgeResponse = callMutex.withLock {
         val startedAt = System.currentTimeMillis()
-        var response = executeOnce(method, url, jsonBody, timeoutMs, contentType)
+        var token = session.accessToken
+        var response = executeOnce(method, url, jsonBody, timeoutMs, contentType, token)
         if (response.transport && (method != "POST" || response.body in PRE_SEND_FAILURES)) {
             if (response.body == "page_unavailable") reloadPage()
-            response = executeOnce(method, url, jsonBody, timeoutMs, contentType)
+            token = session.accessToken
+            response = executeOnce(method, url, jsonBody, timeoutMs, contentType, token)
         }
-        // A rotated client_id is the usual reason a write comes back 401; a 403 is the edge wall and
-        // repeating it unchanged would only spend the same refusal twice.
         if (response.code == 401) {
-            clientIdProvider.refresh(force = true)
-            response = executeOnce(method, url, jsonBody, timeoutMs, contentType)
+            val rejected = token
+            val updated = rejected?.let { recoverSessionLocked(it) }
+            val clientId = clientIdProvider.cached()
+            val changedId = updated == null && clientIdProvider.refresh(force = true) != clientId
+            if (updated != null || changedId) {
+                token = session.accessToken
+                response = executeOnce(method, url, jsonBody, timeoutMs, contentType, token)
+            }
+            if (response.code == 401) token?.let(session::requireSignIn)
         }
         eventLog.diagnostic(
             DiagnosticEvent.SOUNDCLOUD_WEB_REQUEST,
@@ -431,8 +501,8 @@ class WebBridge @Inject constructor(
         }
         android.util.Log.d(
             TAG,
-            "$method ${url.substringAfter("soundcloud.com")} -> ${response.code} " +
-                "in ${System.currentTimeMillis() - startedAt}ms ${response.body.take(80)}",
+            "$method ${url.substringAfter("soundcloud.com").substringBefore('?')} -> ${response.code} " +
+                "in ${System.currentTimeMillis() - startedAt}ms (${bodyKind(response.body)})",
         )
         response
     }
@@ -443,6 +513,7 @@ class WebBridge @Inject constructor(
         jsonBody: String?,
         timeoutMs: Long,
         contentType: String = "application/json",
+        token: String?,
     ): BridgeResponse {
         val wv = webView ?: return BridgeResponse(0, "no_webview")
         if (System.currentTimeMillis() < pageUnhealthyUntil) return BridgeResponse(0, "page_unavailable")
@@ -474,7 +545,7 @@ class WebBridge @Inject constructor(
             append("    xhr.withCredentials = true;\n")
             append("    xhr.timeout = ${timeoutMs - 500};\n")
             append("    xhr.setRequestHeader('Accept', 'application/json, text/javascript, */*; q=0.1');\n")
-            session.accessToken?.takeIf { it.isNotBlank() }?.let {
+            token?.takeIf { it.isNotBlank() }?.let {
                 append("    xhr.setRequestHeader('Authorization', ${JSONObject.quote("OAuth $it")});\n")
             }
             if (jsonBody != null) {
@@ -664,6 +735,8 @@ class WebBridge @Inject constructor(
         /** How long after a reset the app will not try another: a verdict needs time to be re-reached. */
         const val EDGE_RESET_COOLDOWN_MS = 10 * 60_000L
         const val PAGE_WAIT_MS = 8_000L
+        const val SESSION_REFRESH_WAIT_MS = 4_000L
+        const val SESSION_REFRESH_COOLDOWN_MS = 60_000L
 
         /** How long a bridge that failed to load is reported unavailable instead of waited on. */
         const val PAGE_UNHEALTHY_MS = 20_000L

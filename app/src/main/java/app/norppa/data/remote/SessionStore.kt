@@ -23,16 +23,29 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context) {
 
     private val _loggedIn = MutableStateFlow(accessToken != null)
     val loggedIn: StateFlow<Boolean> = _loggedIn.asStateFlow()
+    private val _signInRequired = MutableStateFlow(false)
+    val signInRequired: StateFlow<Boolean> = _signInRequired.asStateFlow()
 
     private val _userId = MutableStateFlow(prefs.getLong(KEY_USER_ID, 0L).takeIf { it > 0L })
     val userId: StateFlow<Long?> = _userId.asStateFlow()
 
     var accessToken: String?
         get() = prefs.getString(KEY_TOKEN, null)
-        set(value) {
+        @Synchronized set(value) {
             prefs.edit().putString(KEY_TOKEN, value).apply()
             _loggedIn.value = value != null
+            _signInRequired.value = false
         }
+
+    @Synchronized
+    fun refreshToken(previous: String, replacement: String) {
+        if (previous != replacement && accessToken == previous) accessToken = replacement
+    }
+
+    @Synchronized
+    fun requireSignIn(rejectedToken: String) {
+        if (accessToken == rejectedToken) _signInRequired.value = true
+    }
 
     var cookies: String?
         get() = prefs.getString(KEY_COOKIES, null)
@@ -81,9 +94,11 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context) {
         _userId.value = id
     }
 
+    @Synchronized
     fun clear() {
         prefs.edit().clear().apply()
         _loggedIn.value = false
+        _signInRequired.value = false
         _userId.value = null
     }
 

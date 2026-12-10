@@ -143,11 +143,12 @@ fun HistoryScreen(
 
         when {
             state.loading && state.items.isEmpty() -> item { LoadingBox() }
-            state.items.isEmpty() -> item { EmptyState("Tracks you play show up here") }
+            state.items.isEmpty() -> item { EmptyState("No playback history") }
             else -> {
                 itemsIndexed(state.items, key = { _, item -> item.track.id }) { index, item ->
                     TrackRow(
                         track = item.track,
+                        modifier = Modifier.animateItem(),
                         isCurrent = playbackState.current?.id == item.track.id,
                         isPlaying = playbackState.isPlaying,
                         onClick = { actions.play(state.items.map { it.track }, index, false) },

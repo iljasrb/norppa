@@ -1,10 +1,11 @@
 package app.norppa.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -16,7 +17,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,7 +32,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -40,12 +41,15 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Whatshot
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +57,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,17 +65,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -78,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -113,7 +120,7 @@ import app.norppa.ui.screens.SearchScreen
 import app.norppa.ui.screens.TrackMenuViewModel
 import app.norppa.ui.screens.SettingsScreen
 import app.norppa.ui.theme.Dimens
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.delay
 
 val LocalPlayback = staticCompositionLocalOf<PlaybackConnection> { error("no PlaybackConnection") }
 val LocalSession = staticCompositionLocalOf<SessionStore> { error("no SessionStore") }
@@ -160,6 +167,9 @@ private val tabs = listOf(
     Tab("library", "Library", Icons.Filled.LibraryMusic),
 )
 
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.isTabSwitch(): Boolean =
+    tabs.any { it.route == initialState.destination.route } && tabs.any { it.route == targetState.destination.route }
+
 @Composable
 fun AppRoot(
     startSignedIn: Boolean,
@@ -175,13 +185,14 @@ fun AppRoot(
     val playback = LocalPlayback.current
     val playbackState by playback.state.collectAsStateWithLifecycle()
 
-    val start = if (startSignedIn || startAsGuest) "home" else "login"
+    val start = rememberSaveable { if (startSignedIn || startAsGuest) "home" else "login" }
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
     // Tabs stay visible on detail screens too (album, playlist, artist, downloads, settings); only
     // the sign-in flow is chromeless.
-    val showTabs = route != null && route != "login"
-    val showingPlayer = playbackState.current != null
+    val onSignInPage = route == "login" || route == "reauth"
+    val showTabs = route != null && !onSignInPage
+    val showingPlayer = !onSignInPage && playbackState.current != null
     // The player is an overlay rather than a nav destination: Home (or whichever screen you came
     // from) stays composed underneath, so pulling the player down reveals it instead of black.
     //
@@ -197,6 +208,7 @@ fun AppRoot(
     val menuPlaylists by menuViewModel.playlists.collectAsStateWithLifecycle()
     var afterSignIn by rememberSaveable { mutableStateOf<String?>(null) }
     val session = LocalSession.current
+    val signInRequired by session.signInRequired.collectAsStateWithLifecycle()
 
     val actions = remember(nav, playback, session) {
         fun openCollection(target: String) {
@@ -228,6 +240,16 @@ fun AppRoot(
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(signInRequired, onSignInPage) {
+        if (!signInRequired || onSignInPage) return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
+        val result = snackbarHostState.showSnackbar(
+            message = "Sign in to SoundCloud again.",
+            actionLabel = "Sign in",
+            duration = SnackbarDuration.Long,
+        )
+        if (result == SnackbarResult.ActionPerformed) nav.navigate("reauth") { launchSingleTop = true }
+    }
     LaunchedEffect(playbackState.message) {
         val message = playbackState.message ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
@@ -248,7 +270,7 @@ fun AppRoot(
         val target = deepLink.target ?: return@LaunchedEffect
         // A link that arrives before sign-in waits: signing in replaces the whole stack, so opening
         // it now would only be undone a moment later. This effect runs again on the new route.
-        if (route == null || route == "login") return@LaunchedEffect
+        if (route == null || onSignInPage) return@LaunchedEffect
         when (target) {
             is LinkTarget.Track -> {
                 // The player is the app's track screen; it is an overlay, so the link opens it over
@@ -320,16 +342,20 @@ fun AppRoot(
                 // page follows your finger and then settles. Small offsets on purpose: a full-width
                 // push reads as sluggish next to the system's own app-open animation.
                 enterTransition = {
-                    slideInHorizontally(tween(220)) { it / 8 } + fadeIn(tween(220))
+                    if (isTabSwitch()) fadeIn(tween(180, delayMillis = 30))
+                    else slideInHorizontally(tween(220)) { it / 8 } + fadeIn(tween(220))
                 },
                 exitTransition = {
-                    slideOutHorizontally(tween(220)) { -it / 24 } + fadeOut(tween(160))
+                    if (isTabSwitch()) fadeOut(tween(100))
+                    else slideOutHorizontally(tween(220)) { -it / 24 } + fadeOut(tween(160))
                 },
                 popEnterTransition = {
-                    slideInHorizontally(tween(220)) { -it / 24 } + fadeIn(tween(220))
+                    if (isTabSwitch()) fadeIn(tween(180, delayMillis = 30))
+                    else slideInHorizontally(tween(220)) { -it / 24 } + fadeIn(tween(220))
                 },
                 popExitTransition = {
-                    slideOutHorizontally(tween(220)) { it / 8 } + fadeOut(tween(160))
+                    if (isTabSwitch()) fadeOut(tween(100))
+                    else slideOutHorizontally(tween(220)) { it / 8 } + fadeOut(tween(160))
                 },
             ) {
                 composable("login") {
@@ -349,6 +375,13 @@ fun AppRoot(
                         onShown = onLoginScreenShown,
                     )
                 }
+                composable("reauth") {
+                    LoginScreen(
+                        onSignedIn = { nav.popBackStack() },
+                        onShown = onLoginScreenShown,
+                        onBack = { nav.popBackStack() },
+                    )
+                }
                 composable("home") { HomeScreen() }
                 composable("feed") { FeedScreen() }
                 composable("search") { SearchScreen() }
@@ -361,6 +394,9 @@ fun AppRoot(
                     SettingsScreen(
                         onBack = { nav.popBackStack() },
                         onScrobbling = { nav.navigate("scrobbling") },
+                        onSignInAgain = if (signInRequired) {
+                            { nav.navigate("reauth") { launchSingleTop = true } }
+                        } else null,
                     )
                 }
                 composable("scrobbling") { ScrobblingScreen(onBack = { nav.popBackStack() }) }
@@ -571,7 +607,6 @@ private fun NowPlayingBarContent(
                 .fillMaxSize()
                 .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             AnimatedContent(
                 targetState = track.id,
@@ -586,7 +621,7 @@ private fun NowPlayingBarContent(
                     radius = Dimens.nowPlayingCoverCorner,
                 )
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             AnimatedContent(
                 targetState = track.id,
                 modifier = Modifier.weight(1f),
@@ -612,27 +647,12 @@ private fun NowPlayingBarContent(
                 }
             }
             Spacer(Modifier.width(8.dp))
-            BarButton(onClick = onToggle) {
-                AnimatedContent(
-                    targetState = state.playWhenReady,
-                    transitionSpec = { barGlyphMorph() },
-                    label = "nowPlayingPlay",
-                ) { playing ->
-                    Icon(
-                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (playing) "Pause" else "Play",
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.width(6.dp))
-            BarButton(onClick = onNext) {
-                Icon(
-                    Icons.Filled.SkipNext,
-                    contentDescription = "Next",
-                    modifier = Modifier.size(22.dp),
-                )
-            }
+            NowPlayingControls(
+                playWhenReady = state.playWhenReady,
+                buffering = state.buffering,
+                onToggle = onToggle,
+                onNext = onNext,
+            )
         }
         // The one progress line, on the card's bottom edge, where a bar's progress belongs.
         PlayedLine(
@@ -647,36 +667,98 @@ private fun NowPlayingBarContent(
     }
 }
 
-/** A tonal, circular media control with a full-size touch target. */
 @Composable
-private fun BarButton(onClick: () -> Unit, content: @Composable () -> Unit) {
-    val press = remember { MutableInteractionSource() }
-    val scale = remember { Animatable(1f) }
-    LaunchedEffect(press) {
-        press.interactions.collectLatest { interaction ->
-            when (interaction) {
-                is PressInteraction.Press ->
-                    scale.animateTo(0.90f, spring(dampingRatio = 0.85f, stiffness = 700f))
-                is PressInteraction.Release, is PressInteraction.Cancel ->
-                    scale.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 550f))
-            }
+private fun NowPlayingControls(
+    playWhenReady: Boolean,
+    buffering: Boolean,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val play = remember { MutableInteractionSource() }
+    val next = remember { MutableInteractionSource() }
+    val playPressed by play.collectIsPressedAsState()
+    val nextPressed by next.collectIsPressedAsState()
+    var clicked by remember { mutableStateOf<MutableInteractionSource?>(null) }
+    var clickSequence by remember { mutableIntStateOf(0) }
+    LaunchedEffect(clickSequence) {
+        if (clicked != null) {
+            if (coroutineContext[MotionDurationScale]?.scaleFactor != 0f) delay(180)
+            clicked = null
         }
     }
-    Surface(
-        onClick = onClick,
-        interactionSource = press,
-        modifier = Modifier.size(Dimens.nowPlayingButton),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-    ) {
-        Box(
-            Modifier.fillMaxSize().graphicsLayer {
-                scaleX = scale.value
-                scaleY = scale.value
+    val active = when {
+        playPressed -> play
+        nextPressed -> next
+        else -> clicked
+    }
+    val minWidth = Dimens.nowPlayingButton
+    val maxWidth = minWidth + 16.dp
+    val playWidth = animateDpAsState(
+        targetValue = when (active) {
+            play -> maxWidth
+            next -> minWidth
+            else -> minWidth + 8.dp
+        },
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
+        label = "Mini-player control width",
+    )
+    fun activate(source: MutableInteractionSource, action: () -> Unit) {
+        clicked = source
+        clickSequence++
+        action()
+    }
+
+    val playLabel = if (playWhenReady) "Pause" else "Play"
+    val loading = buffering && playWhenReady
+    val playSize = playWidth.value.coerceIn(minWidth, maxWidth)
+    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Surface(
+            onClick = { activate(play, onToggle) },
+            interactionSource = play,
+            modifier = Modifier.size(playSize, minWidth).semantics {
+                contentDescription = playLabel
+                if (loading) stateDescription = "Buffering"
             },
-            contentAlignment = Alignment.Center,
-        ) { content() }
+            shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = 8.dp, bottomEnd = 8.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                AnimatedContent(
+                    targetState = playWhenReady.takeUnless { loading },
+                    modifier = Modifier.clearAndSetSemantics {},
+                    contentAlignment = Alignment.Center,
+                    transitionSpec = { barGlyphMorph() },
+                    label = "Mini-player playback icon",
+                ) { playing ->
+                    if (playing == null) {
+                        CircularProgressIndicator(
+                            Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    } else {
+                        Icon(
+                            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Surface(
+            onClick = { activate(next, onNext) },
+            interactionSource = next,
+            modifier = Modifier.size(minWidth + maxWidth - playSize, minWidth).semantics { contentDescription = "Next" },
+            shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 24.dp, bottomEnd = 24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(24.dp))
+            }
+        }
     }
 }
 

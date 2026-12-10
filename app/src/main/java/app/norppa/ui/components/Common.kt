@@ -1,5 +1,11 @@
 package app.norppa.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -35,11 +41,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -48,6 +54,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
@@ -92,14 +101,14 @@ fun Artwork(
 
 @Composable
 fun PlayingIndicator(playing: Boolean, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.primary) {
-    val transition = rememberInfiniteTransition(label = "bars")
+    val transition = if (playing) rememberInfiniteTransition(label = "Playing indicator") else null
     Row(
         modifier = modifier.height(14.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         repeat(3) { index ->
-            val animated by transition.animateFloat(
+            val animated = transition?.animateFloat(
                 initialValue = 0.25f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
@@ -108,11 +117,14 @@ fun PlayingIndicator(playing: Boolean, modifier: Modifier = Modifier, tint: Colo
                 ),
                 label = "bar$index",
             )
-            val fraction = if (playing) animated else 0.35f
             Box(
                 Modifier
                     .width(3.dp)
-                    .height(14.dp * fraction)
+                    .height(14.dp)
+                    .graphicsLayer {
+                        scaleY = animated?.value ?: 0.35f
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                    }
                     .background(tint, RoundedCornerShape(1.dp))
             )
         }
@@ -211,7 +223,7 @@ fun TrackRow(
     ) {
         Box {
             Artwork(track.artwork_url, Dimens.thumbnail)
-            if (isCurrent) {
+            this@Row.AnimatedVisibility(visible = isCurrent, enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
                 Box(
                     Modifier
                         .size(Dimens.thumbnail)
@@ -252,12 +264,22 @@ fun TrackRow(
 
 @Composable
 fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
-    IconButton(onClick = onToggle, modifier = Modifier.size(40.dp)) {
-        Icon(
-            if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-            contentDescription = if (liked) "Unlike" else "Like",
-            tint = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    IconButton(
+        onClick = onToggle,
+        modifier = Modifier.semantics { contentDescription = if (liked) "Unlike" else "Like" },
+    ) {
+        AnimatedContent(
+            targetState = liked,
+            transitionSpec = { (fadeIn(tween(160)) + scaleIn(tween(160), initialScale = 0.8f)) togetherWith fadeOut(tween(100)) },
+            modifier = Modifier.clearAndSetSemantics {},
+            label = "Like state",
+        ) { selected ->
+            Icon(
+                if (selected) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -397,9 +419,9 @@ fun countLabel(count: Int, noun: String): String = if (count == 1) "1 $noun" els
 fun trackCountLabel(count: Int): String = countLabel(count, "track")
 
 @Composable
-fun PlaylistRow(playlist: Playlist, onClick: () -> Unit) {
+fun PlaylistRow(playlist: Playlist, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .height(Dimens.listRowHeight)
             .clickable(onClick = onClick)
@@ -424,9 +446,9 @@ fun PlaylistRow(playlist: Playlist, onClick: () -> Unit) {
 }
 
 @Composable
-fun ArtistRow(user: User, onClick: () -> Unit) {
+fun ArtistRow(user: User, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .height(Dimens.listRowHeight)
             .clickable(onClick = onClick)

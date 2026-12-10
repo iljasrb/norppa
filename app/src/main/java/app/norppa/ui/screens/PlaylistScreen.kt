@@ -100,7 +100,7 @@ fun PlaylistScreen(
         AlertDialog(
             onDismissRequest = { viewModel.dismissFailure() },
             title = { Text("SoundCloud refused that change") },
-            text = { Text("Nothing was modified. Try again in a moment.") },
+            text = { Text("Try again.") },
             confirmButton = {
                 TextButton(onClick = { viewModel.dismissFailure() }) { Text("OK") }
             },
@@ -216,6 +216,7 @@ fun PlaylistScreen(
             else -> items(state.tracks, key = { it.id }) { track ->
                 TrackRow(
                     track = track,
+                    modifier = Modifier.animateItem(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { actions.play(state.tracks, state.tracks.indexOf(track), false) },

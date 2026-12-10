@@ -60,6 +60,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.R
+import app.norppa.data.remote.decodePageToken
+import app.norppa.data.remote.oauthTokenFromCookies
+import app.norppa.data.remote.oauthTokenFromHeader
+import app.norppa.data.remote.readSoundCloudPageToken
 import app.norppa.ui.LocalSession
 import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicBoolean
@@ -75,11 +79,12 @@ import java.util.concurrent.atomic.AtomicReference
 fun LoginScreen(
     onSignedIn: () -> Unit,
     onShown: () -> Unit,
+    onBack: (() -> Unit)? = null,
     viewModel: LoginViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val session = LocalSession.current
-    var showWeb by rememberSaveable { mutableStateOf(false) }
+    var showWeb by rememberSaveable { mutableStateOf(onBack != null) }
     var guest by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { onShown() }
@@ -94,7 +99,11 @@ fun LoginScreen(
         if (showWeb) {
             SoundCloudLoginWeb(
                 onClose = { showWeb = false },
-                onSession = { token, cookies -> viewModel.onSessionCaptured(token, cookies) },
+                rejectedToken = if (onBack != null) session.accessToken else null,
+                onSession = { token, cookies ->
+                    showWeb = false
+                    viewModel.onSessionCaptured(token, cookies)
+                },
             )
         } else {
             Column(
@@ -110,14 +119,8 @@ fun LoginScreen(
                     contentDescription = "norppa",
                     modifier = Modifier
                         .width(190.dp)
-                        .height(108.dp),
-                )
-                Text(
-                    "A small SoundCloud client.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 40.dp),
+                        .height(108.dp)
+                        .padding(bottom = 16.dp),
                 )
                 if (state.busy) {
                     CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
@@ -128,15 +131,19 @@ fun LoginScreen(
                             .fillMaxWidth()
                             .width(280.dp),
                     ) {
-                        Text("Sign in with SoundCloud")
+                        Text(if (onBack == null) "Sign in to SoundCloud" else "Sign in again")
                     }
                     TextButton(
                         onClick = {
-                            guest = true
-                            viewModel.browseAsGuest()
+                            if (onBack != null) {
+                                onBack()
+                            } else {
+                                guest = true
+                                viewModel.browseAsGuest()
+                            }
                         },
                     ) {
-                        Text("Browse without an account")
+                        Text(if (onBack == null) "Browse without an account" else "Cancel")
                     }
                 }
                 state.error?.let { error ->
@@ -148,13 +155,6 @@ fun LoginScreen(
                         modifier = Modifier.padding(top = 24.dp),
                     )
                 }
-                Text(
-                    "Your credentials are entered on soundcloud.com inside this screen — norppa never sees them.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 48.dp),
-                )
             }
         }
     }
@@ -166,10 +166,12 @@ private const val SIGNIN_URL = "https://soundcloud.com/signin"
 @Composable
 private fun SoundCloudLoginWeb(
     onClose: () -> Unit,
+    rejectedToken: String?,
     onSession: (String, String?) -> Unit,
 ) {
     val captured = remember { AtomicReference<String?>(null) }
     val delivered = remember { AtomicBoolean(false) }
+    val closed = remember { AtomicBoolean(false) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val main = remember { AtomicReference<WebView?>(null) }
     val popup = remember { AtomicReference<WebView?>(null) }
@@ -178,19 +180,13 @@ private fun SoundCloudLoginWeb(
     var pageError by remember { mutableStateOf<String?>(null) }
     var visitedUrl by remember { mutableStateOf(SIGNIN_URL) }
 
-    fun cookieToken(url: String?): String? = CookieManager.getInstance()
-        .getCookie(url ?: "https://soundcloud.com/")
-        ?.split(';')
-        ?.map { it.trim() }
-        ?.firstOrNull { it.startsWith("oauth_token=") }
-        ?.substringAfter('=')
-        ?.takeIf { it.length > 20 }
+    fun cookieToken(): String? = oauthTokenFromCookies(CookieManager.getInstance().getCookie("https://soundcloud.com/"))
+        ?.takeIf { it != rejectedToken }
 
     fun deliver(token: String) {
-        if (captured.get() != null) return
-        captured.set(token)
+        if (token == rejectedToken || !captured.compareAndSet(null, token)) return
         mainHandler.post {
-            if (delivered.compareAndSet(false, true)) {
+            if (!closed.get() && delivered.compareAndSet(false, true)) {
                 onSession(token, CookieManager.getInstance().getCookie("https://soundcloud.com/"))
             }
         }
@@ -202,7 +198,7 @@ private fun SoundCloudLoginWeb(
         var done = captured.get() != null
         while (!done) {
             delay(600)
-            val token = cookieToken("https://soundcloud.com/")
+            val token = cookieToken()
             if (token != null) {
                 deliver(token)
                 done = true
@@ -218,15 +214,11 @@ private fun SoundCloudLoginWeb(
                 view: WebView,
                 request: WebResourceRequest,
             ): WebResourceResponse? {
-                if (request.url.host == "api-v2.soundcloud.com") {
+                if (request.url.scheme == "https" && request.url.host == "api-v2.soundcloud.com") {
                     val auth = request.requestHeaders.entries
                         .firstOrNull { it.key.equals("Authorization", ignoreCase = true) }
                         ?.value
-                    val token = auth
-                        ?.takeIf { it.startsWith("OAuth ") }
-                        ?.removePrefix("OAuth ")
-                        ?.trim()
-                    if (token != null && token.length > 20) deliver(token)
+                    oauthTokenFromHeader(auth)?.let(::deliver)
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -237,13 +229,16 @@ private fun SoundCloudLoginWeb(
                     url?.let { visitedUrl = it }
                     pageError = null
                 }
-                cookieToken(url)?.let { deliver(it) }
+                cookieToken()?.let(::deliver)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
                 Log.d("NorppaLogin", "finished $url (popup=${view === popup.get()})")
-                cookieToken(url)?.let { deliver(it) }
+                cookieToken()?.let(::deliver)
+                if (captured.get() == null) {
+                    view.evaluateJavascript(readSoundCloudPageToken) { raw -> decodePageToken(raw)?.let(::deliver) }
+                }
             }
 
             override fun onReceivedError(
@@ -343,7 +338,9 @@ private fun SoundCloudLoginWeb(
                 }
             },
             onRelease = { frame ->
+                closed.set(true)
                 val children = (0 until frame.childCount).map { frame.getChildAt(it) }
+                frame.removeAllViews()
                 children.forEach { if (it is WebView) it.destroy() }
             },
         )
@@ -385,7 +382,7 @@ private fun SoundCloudLoginWeb(
         // Google sometimes still refuses an in-app browser; say what to do instead of leaving the
         // user staring at "This browser or app may not be secure".
         Text(
-            "Google can refuse sign-in inside apps — your SoundCloud email and password always works.",
+            "If Google blocks sign-in here, use your SoundCloud email and password.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier

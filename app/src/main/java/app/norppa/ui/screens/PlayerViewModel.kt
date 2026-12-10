@@ -174,7 +174,8 @@ class PlayerViewModel @Inject constructor(
             _repostNote.value = when {
                 ok && adding -> "Reposted to your profile"
                 ok -> "Repost removed"
-                else -> "SoundCloud refused that — try again in a moment"
+                adding -> "Could not repost this track."
+                else -> "Could not remove the repost."
             }
         }
     }
@@ -195,7 +196,7 @@ class PlayerViewModel @Inject constructor(
             _repostNote.value = if (ok) {
                 "Reposted to your profile"
             } else {
-                "SoundCloud refused that — try again in a moment"
+                "Could not repost this track."
             }
         }
     }

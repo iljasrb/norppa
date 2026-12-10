@@ -6,6 +6,7 @@ import app.norppa.data.SearchHistoryStore
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
+import app.norppa.data.remote.attempt
 import app.norppa.data.repo.MusicRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -38,6 +39,7 @@ data class SearchUiState(
     val albums: List<Playlist> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val category: SearchCategory = SearchCategory.TRACKS,
+    val failed: Boolean = false,
 )
 
 /** One answer to one tab. Each tab reads a different shape, so the payload carries its own home. */
@@ -100,6 +102,8 @@ class SearchViewModel @Inject constructor(
 
     fun clearRecent() = history.clear()
 
+    fun retry() = search(_state.value.query.trim(), _state.value.category)
+
     fun onTabChange(category: SearchCategory) {
         val query = _state.value.query.trim()
         _state.update { it.copy(category = category) }
@@ -109,19 +113,25 @@ class SearchViewModel @Inject constructor(
     private fun search(query: String, category: SearchCategory, debounce: Boolean = false) {
         job?.cancel()
         if (query.isBlank() || category in loadedTabs) {
-            _state.update { it.copy(loading = false) }
+            _state.update { it.copy(loading = false, failed = false) }
             return
         }
-        _state.update { it.copy(loading = true) }
+        _state.update { it.copy(loading = true, failed = false) }
         job = viewModelScope.launch {
             if (debounce) delay(320)
-            val results = when (category) {
-                SearchCategory.TRACKS -> SearchResults.Tracks(music.searchTracks(query))
-                SearchCategory.PEOPLE -> SearchResults.People(music.searchUsers(query))
-                SearchCategory.ALBUMS -> SearchResults.Albums(music.searchAlbums(query))
-                SearchCategory.PLAYLISTS -> SearchResults.Playlists(music.searchPlaylists(query))
+            val results = attempt {
+                when (category) {
+                    SearchCategory.TRACKS -> SearchResults.Tracks(music.searchTracks(query))
+                    SearchCategory.PEOPLE -> SearchResults.People(music.searchUsers(query))
+                    SearchCategory.ALBUMS -> SearchResults.Albums(music.searchAlbums(query))
+                    SearchCategory.PLAYLISTS -> SearchResults.Playlists(music.searchPlaylists(query))
+                }
             }
             ensureActive()
+            if (results == null) {
+                _state.update { it.copy(loading = false, failed = true) }
+                return@launch
+            }
             loadedTabs += category
             _state.update { it.withResults(results).copy(loading = false) }
         }

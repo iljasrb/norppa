@@ -510,6 +510,7 @@ class LibraryRepository @Inject constructor(
             val id = path.trim('/').substringBefore('?').toLongOrNull()
             val payload = body?.toRequestBody(JSON_MEDIA_TYPE)
             val response = when (method) {
+                "GET" -> api.playlistForEdit(id ?: return@attempt BridgeResponse(0, "no_playlist_id"))
                 "POST" -> api.createPlaylistPlain(payload ?: return@attempt BridgeResponse(0, "no_body"))
                 "PUT" -> api.updatePlaylistPlain(
                     id ?: return@attempt BridgeResponse(0, "no_playlist_id"),

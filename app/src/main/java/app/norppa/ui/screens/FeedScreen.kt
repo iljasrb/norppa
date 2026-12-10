@@ -72,11 +72,12 @@ fun FeedScreen(viewModel: FeedViewModel = hiltViewModel()) {
         when {
             state.loading -> item { LoadingBox() }
             state.tracks.isEmpty() -> item {
-                EmptyState("Follow some artists and their new uploads land here")
+                EmptyState("No uploads from artists you follow")
             }
             else -> items(state.tracks, key = { it.id }) { track ->
                 TrackRow(
                     track = track,
+                    modifier = Modifier.animateItem(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { actions.play(state.tracks, state.tracks.indexOf(track), true) },

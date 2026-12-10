@@ -9,6 +9,7 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -18,6 +19,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -62,7 +65,6 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -108,6 +110,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -115,6 +118,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -122,14 +126,19 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -160,15 +169,12 @@ import app.norppa.ui.components.trackCountLabel
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import app.norppa.ui.theme.Dimens
-import androidx.compose.animation.core.SpringSpec
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalConfiguration
-import kotlinx.coroutines.flow.collectLatest
 import coil.compose.AsyncImage
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -365,8 +371,6 @@ fun PlayerScreen(
             )
         }
     }
-    val fraction = if (drag != null || pendingSeekMs != null) targetFraction else smoothFraction.value
-
     val queueState = rememberLazyListState()
     // Which pane the pill in the top bar is on.
     var showQueue by rememberSaveable { mutableStateOf(false) }
@@ -379,7 +383,7 @@ fun PlayerScreen(
 
     val seekRow: @Composable () -> Unit = {
         SeekBlock(
-            fraction = fraction,
+            fraction = if (drag != null || pendingSeekMs != null) targetFraction else smoothFraction.value,
             positionLabel = formatDuration(shownPositionMs),
             durationLabel = if (duration > 0) formatDuration(duration) else "–:––",
             enabled = canSeek,
@@ -395,16 +399,15 @@ fun PlayerScreen(
         TransportGroup(
             playWhenReady = state.playWhenReady,
             buffering = state.buffering,
+            liked = track.id in likedIds,
             onPrevious = playback::previous,
             onToggle = playback::togglePlayPause,
+            onLike = { viewModel.toggleLike(track) },
             onNext = playback::next,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
     }
 
-    // Top bar, then the middle area, then the two fixed rows that may never be pushed off the
-    // screen: transport and actions. Inside the middle, the cover block and the seek row are
-    // spaced evenly, which is what puts the seek bar exactly between the words and the transport.
     Column(
         Modifier
             .fillMaxSize()
@@ -421,6 +424,10 @@ fun PlayerScreen(
 
         val actionRow: @Composable () -> Unit = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RepostNote(repostNote, signedIn) {
+                    onBack()
+                    actions.openLogin()
+                }
                 TrackActions(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     track = track,
@@ -463,49 +470,36 @@ fun PlayerScreen(
         ) {
             val fontScale = LocalDensity.current.fontScale
             val scrollControls = maxHeight < 400.dp || (fontScale > 1.65f && maxHeight < 500.dp)
-            AnimatedContent(
-                targetState = showQueue,
-                transitionSpec = { paneChange() },
-                modifier = Modifier.fillMaxSize(),
-                label = "pane",
-            ) { queue ->
-                if (queue) {
-                    // The queue takes the whole area; the controls stay pinned underneath it.
-                    Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f)) {
-                            QueuePane(
-                                queue = state.queue,
-                                playing = playing,
-                                isPlaying = state.isPlaying,
-                                listState = queueState,
-                                onPlayAt = { position -> playback.playAt(position) },
-                                onMove = { from, to -> playback.moveUpcoming(state.queue, from, to) },
-                            )
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            RepostNote(repostNote, signedIn) {
-                                onBack()
-                                actions.openLogin()
-                            }
-                            seekRow()
-                            transportRow()
-                            actionRow()
-                        }
-                    }
-                } else {
-                    // Words, seek bar, play controls, action row: spaced evenly, so every gap
-                    // between them is the same by construction.
-                    Column(
-                        Modifier.fillMaxSize().then(
-                            if (scrollControls) Modifier.verticalScroll(rememberScrollState()) else Modifier,
-                        ),
-                        verticalArrangement = if (scrollControls) Arrangement.spacedBy(10.dp) else Arrangement.SpaceEvenly,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
+            val scrollTrack = scrollControls && !showQueue
+            val paneHeight = maxHeight
+            val queueDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+            Column(
+                Modifier.fillMaxSize().then(
+                    if (scrollTrack) Modifier.verticalScroll(rememberScrollState()) else Modifier,
+                ),
+                verticalArrangement = Arrangement.spacedBy(PlayerSectionGap),
+            ) {
+                AnimatedContent(
+                    targetState = showQueue,
+                    transitionSpec = { paneChange(if (targetState) queueDirection else -queueDirection) },
+                    modifier = Modifier.fillMaxWidth().then(
+                        if (scrollTrack) Modifier else Modifier.weight(1f),
+                    ),
+                    label = "Player pane",
+                ) { queue ->
+                    if (queue) {
+                        QueuePane(
+                            modifier = Modifier.heightIn(max = paneHeight),
+                            queue = state.queue,
+                            playing = playing,
+                            isPlaying = state.isPlaying,
+                            listState = queueState,
+                            onPlayAt = playback::playAt,
+                            onMove = { from, to -> playback.moveUpcoming(state.queue, from, to) },
+                        )
+                    } else {
                         NowPlayingPane(
                             track = track,
-                            liked = track.id in likedIds,
-                            onToggleLike = { viewModel.toggleLike(track) },
                             onOpenArtist = { artistId ->
                                 actions.openArtist(artistId)
                                 onBack()
@@ -517,15 +511,11 @@ fun PlayerScreen(
                                 captionFor = track
                             },
                         )
-                        RepostNote(repostNote, signedIn) {
-                            onBack()
-                            actions.openLogin()
-                        }
-                        seekRow()
-                        transportRow()
-                        actionRow()
                     }
                 }
+                seekRow()
+                transportRow()
+                actionRow()
             }
         }
     }
@@ -548,143 +538,129 @@ private const val PositionTickMs = 500
 private const val SmoothingSnapMs = 3_000f
 
 private val CoverSizeMax = 420.dp
-private val CoverSizeMin = 96.dp
+private val PlayerSectionGap = 12.dp
 
 @Composable
 private fun NowPlayingPane(
     track: Track,
-    liked: Boolean,
-    onToggleLike: () -> Unit,
     onOpenArtist: (Long) -> Unit,
     reposted: Boolean,
     onToggleRepost: () -> Unit,
     onRepostWithCaption: () -> Unit,
 ) {
-    BoxWithConstraints(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp),
-    ) {
-        // The cover is capped by width and by a share of the screen, since this block no longer
-        // knows how tall the area around it is — the column it sits in spaces its children evenly.
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val boundedHeight = constraints.hasBoundedHeight
         val heightCap = LocalConfiguration.current.screenHeightDp.dp * 0.42f
-        val side = minOf(maxWidth, heightCap).coerceIn(CoverSizeMin, CoverSizeMax)
+        var coverMenu by remember(track.id) { mutableStateOf(false) }
+        val context = LocalContext.current
         Column(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().then(if (boundedHeight) Modifier.fillMaxHeight() else Modifier),
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Bottom,
         ) {
-            // Long-pressing the cover opens the track's own little menu: who made it, and sharing
-            // the link — the two things a cover says but the screen never asked about.
-            var coverMenu by remember { mutableStateOf(false) }
-            val context = LocalContext.current
-            Box(Modifier.size(side)) {
-                AnimatedContent(
-                    targetState = track,
-                    modifier = Modifier.matchParentSize(),
-                    transitionSpec = { coverChange() },
-                    label = "cover",
-                ) { shown ->
-                    PlayerCover(shown.artwork_url)
-                }
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .combinedClickable(onClick = {}, onLongClick = { coverMenu = true }),
-                )
-                DropdownMenu(expanded = coverMenu, onDismissRequest = { coverMenu = false }) {
-                    if (track.user != null) {
+            BoxWithConstraints(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp).then(
+                    if (boundedHeight) Modifier.weight(1f, fill = false) else Modifier,
+                ),
+                contentAlignment = Alignment.Center,
+            ) {
+                val side = minOf(maxWidth, maxHeight, heightCap, CoverSizeMax)
+                Box(Modifier.size(side)) {
+                    AnimatedContent(
+                        targetState = track.artwork_url,
+                        modifier = Modifier.matchParentSize(),
+                        transitionSpec = { coverChange() },
+                        label = "cover",
+                    ) { shown ->
+                        PlayerCover(shown)
+                    }
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .combinedClickable(onClick = {}, onLongClick = { coverMenu = true }),
+                    )
+                    DropdownMenu(expanded = coverMenu, onDismissRequest = { coverMenu = false }) {
+                        if (track.user != null) {
+                            DropdownMenuItem(
+                                text = { Text("Go to artist") },
+                                onClick = {
+                                    coverMenu = false
+                                    onOpenArtist(track.user.id)
+                                },
+                                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                            )
+                        }
                         DropdownMenuItem(
-                            text = { Text("Go to artist") },
+                            text = { Text(if (reposted) "Remove repost" else "Repost") },
                             onClick = {
                                 coverMenu = false
-                                onOpenArtist(track.user.id)
+                                onToggleRepost()
                             },
-                            leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                            leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null) },
+                        )
+                        // A caption is part of the repost, so it is only offered when there is a repost
+                        // to hang it on — or when reposting with a caption creates it.
+                        DropdownMenuItem(
+                            text = { Text("Repost with a caption…") },
+                            onClick = {
+                                coverMenu = false
+                                onRepostWithCaption()
+                            },
+                            leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Share track") },
+                            onClick = {
+                                coverMenu = false
+                                shareLink(context, TrackLinks.permalink(track), track.title)
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
                         )
                     }
-                    DropdownMenuItem(
-                        text = { Text(if (reposted) "Remove repost" else "Repost") },
-                        onClick = {
-                            coverMenu = false
-                            onToggleRepost()
-                        },
-                        leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null) },
-                    )
-                    // A caption is part of the repost, so it is only offered when there is a repost
-                    // to hang it on — or when reposting with a caption creates it.
-                    DropdownMenuItem(
-                        text = { Text("Repost with a caption…") },
-                        onClick = {
-                            coverMenu = false
-                            onRepostWithCaption()
-                        },
-                        leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Share track") },
-                        onClick = {
-                            coverMenu = false
-                            shareLink(context, TrackLinks.permalink(track), track.title)
-                        },
-                        leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                    )
                 }
             }
-            Spacer(Modifier.height(20.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AnimatedContent(
-                    targetState = track,
-                    modifier = Modifier.weight(1f),
-                    transitionSpec = { wordChange() },
-                    label = "title",
-                ) { shown ->
-                    Column {
-                        Text(
-                            shown.title,
-                            style = MaterialTheme.typography.headlineSmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val artistId = shown.user?.id
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .then(
-                                    if (artistId != null) {
-                                        Modifier.clickable { onOpenArtist(artistId) }
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .padding(vertical = 2.dp, horizontal = 1.dp),
-                        ) {
-                            Text(
-                                shown.artist,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (artistId != null) {
-                                Icon(
-                                    Icons.Filled.ChevronRight,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                LikeButton(liked = liked, onToggle = onToggleLike)
+            Spacer(Modifier.height(PlayerSectionGap))
+            AnimatedContent(
+                targetState = track,
+                contentKey = { Triple(it.id, it.title, it.artist) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                transitionSpec = { wordChange() },
+                label = "title",
+            ) { shown ->
+                TrackMetadata(shown, onOpenArtist)
             }
         }
+    }
+}
+
+@Composable
+private fun TrackMetadata(track: Track, onOpenArtist: (Long) -> Unit) {
+    val artistId = track.user?.id
+    val artistLink = if (artistId != null) {
+        Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Open artist profile") {
+            onOpenArtist(artistId)
+        }
+    } else {
+        Modifier
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            track.title,
+            modifier = Modifier.fillMaxWidth(),
+            style = MaterialTheme.typography.headlineSmall,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            track.artist,
+            modifier = Modifier.fillMaxWidth().then(artistLink).padding(vertical = 2.dp),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -696,24 +672,21 @@ private fun QueuePane(
     listState: LazyListState,
     onPlayAt: (Int) -> Unit,
     onMove: (Int, Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val firstUpcoming = playing + 1
     val current = queue.getOrNull(playing)
     // The list also holds the two headers, so a list index is a queue index only after this many items.
     val headers = if (current != null) 2 else 1
 
-    /**
-     * A row's identity, independent of its place in the queue.
-     *
-     * The reorder moves rows as the finger passes them, and a key that carried the position would
-     * recreate the row under the finger — which ends the gesture that is moving it. So the key is the
-     * track and which of its occurrences it is.
-     */
-    fun rowKey(position: Int): String {
-        val track = queue[position]
-        var seen = 0
-        for (i in firstUpcoming until position) if (queue[i].id == track.id) seen++
-        return "${track.id}:$seen"
+    // Occurrences include the playback history so duplicate tracks keep their keys as the queue advances.
+    val rowKeys = remember(queue) {
+        val occurrences = mutableMapOf<Long, Int>()
+        queue.map { track ->
+            val occurrence = occurrences.getOrDefault(track.id, 0)
+            occurrences[track.id] = occurrence + 1
+            "${track.id}:$occurrence"
+        }
     }
 
     // The gesture, the scroll at the edges of the list and the way the passed rows move aside all come
@@ -729,30 +702,59 @@ private fun QueuePane(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
     ) {
         if (current != null) {
             item(key = "queue-current") {
-                SectionHeader("Now playing")
-                TrackRow(
-                    track = current,
-                    isCurrent = true,
-                    isPlaying = isPlaying,
-                    onClick = { onPlayAt(playing) },
-                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Column(Modifier.padding(top = 6.dp)) {
+                        SectionHeader("Now playing")
+                        AnimatedContent(
+                            targetState = current,
+                            contentKey = { Triple(it.id, it.title, it.artist) },
+                            transitionSpec = { wordChange() },
+                            label = "Current queue track",
+                        ) { shown ->
+                            TrackRow(
+                                track = shown,
+                                isCurrent = true,
+                                isPlaying = isPlaying && shown.id == current.id,
+                                onClick = { if (shown.id == current.id) onPlayAt(playing) },
+                            )
+                        }
+                    }
+                }
             }
         }
         item(key = "queue-header") {
             val upcoming = (queue.size - firstUpcoming).coerceAtLeast(0)
-            SectionHeader("Up next", subtitle = if (upcoming > 0) trackCountLabel(upcoming) else "Nothing queued")
+            AnimatedContent(
+                targetState = upcoming,
+                transitionSpec = { wordChange() },
+                label = "Upcoming track count",
+            ) { count ->
+                SectionHeader("Up next", subtitle = if (count > 0) trackCountLabel(count) else "No upcoming tracks")
+            }
         }
         itemsIndexed(
             items = queue.drop(firstUpcoming),
-            key = { offset, _ -> rowKey(firstUpcoming + offset) },
+            key = { offset, _ -> rowKeys[firstUpcoming + offset] },
         ) { offset, track ->
             val position = firstUpcoming + offset
-            ReorderableItem(reorder, key = rowKey(position)) { isDragging ->
+            ReorderableItem(
+                reorder,
+                key = rowKeys[position],
+                animateItemModifier = Modifier.animateItem(
+                    fadeInSpec = tween(160),
+                    placementSpec = spring(dampingRatio = 0.85f, stiffness = 520f),
+                    fadeOutSpec = tween(120),
+                ),
+            ) { isDragging ->
                 QueueRow(
                     track = track,
                     dragged = isDragging,
@@ -781,14 +783,19 @@ private fun QueueRow(
     onClick: () -> Unit,
     handle: @Composable () -> Unit,
 ) {
+    val lift = animateFloatAsState(if (dragged) 1.02f else 1f, TransportSpring, label = "Queue row lift")
+    val background by animateColorAsState(
+        if (dragged) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
+        tween(140),
+        label = "Queue row background",
+    )
     Box(
         Modifier
             .graphicsLayer {
-                // The row in the air is slightly larger, so it reads as picked up rather than pushed.
-                val lift = if (dragged) 1.02f else 1f
-                scaleX = lift
-                scaleY = lift
+                scaleX = lift.value
+                scaleY = lift.value
             }
+            .background(background, RoundedCornerShape(14.dp))
             .zIndex(if (dragged) 1f else 0f),
     ) {
         TrackRow(
@@ -827,18 +834,11 @@ private fun ReorderHandle(modifier: Modifier) {
 }
 
 /** The two panes trade places; the one leaving lifts away, the one arriving rises into the gap. */
-private fun paneChange(): ContentTransform = ContentTransform(
-    targetContentEnter = fadeIn(tween(220)) +
-        slideInVertically(
-            animationSpec = spring(dampingRatio = 0.9f, stiffness = 480f),
-            initialOffsetY = { height -> height / 12 },
-        ),
-    initialContentExit = fadeOut(tween(140)) +
-        slideOutVertically(
-            animationSpec = spring(dampingRatio = 0.9f, stiffness = 480f),
-            targetOffsetY = { height -> -height / 24 },
-        ),
-    sizeTransform = SizeTransform(clip = false),
+private fun paneChange(direction: Int): ContentTransform = ContentTransform(
+    targetContentEnter = fadeIn(tween(180, delayMillis = 35)) +
+        slideInHorizontally(tween(210)) { direction * it / 12 },
+    initialContentExit = fadeOut(tween(110)) + slideOutHorizontally(tween(160)) { -direction * it / 24 },
+    sizeTransform = null,
 )
 
 // ---------------------------------------------------------------------------------------------
@@ -934,10 +934,10 @@ private fun TrackActions(
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val columns = if (maxWidth >= 318.dp) 6 else 3
         FlowRow(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)),
             maxItemsInEachRow = columns,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             ActionPill(
                 label = if (commentCount > 0) "Comments, $commentCount" else "Comments",
@@ -1239,11 +1239,7 @@ private fun PaneSegments(
                     shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
                     colors = ShuffleRepeatColors,
                     icon = {
-                        Icon(
-                            Icons.Filled.Headphones,
-                            contentDescription = null,
-                            modifier = Modifier.size(ButtonDefaults.IconSize),
-                        )
+                        PaneIcon(Icons.Filled.Headphones, selected = !showQueue)
                     },
                 ) {
                     Text("Track", style = MaterialTheme.typography.labelLarge, maxLines = 1)
@@ -1269,11 +1265,7 @@ private fun PaneSegments(
                     shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
                     colors = ShuffleRepeatColors,
                     icon = {
-                        Icon(
-                            Icons.AutoMirrored.Filled.QueueMusic,
-                            contentDescription = null,
-                            modifier = Modifier.size(ButtonDefaults.IconSize),
-                        )
+                        PaneIcon(Icons.AutoMirrored.Filled.QueueMusic, selected = showQueue)
                     },
                 ) {
                     Text("Queue", style = MaterialTheme.typography.labelLarge, maxLines = 1)
@@ -1291,6 +1283,23 @@ private fun PaneSegments(
             },
         )
     }
+}
+
+@Composable
+private fun PaneIcon(icon: ImageVector, selected: Boolean) {
+    val scale = animateFloatAsState(
+        if (selected) 1.12f else 0.94f,
+        animationSpec = TransportSpring,
+        label = "Active pane icon",
+    )
+    Icon(
+        icon,
+        contentDescription = null,
+        modifier = Modifier.size(ButtonDefaults.IconSize).graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+        },
+    )
 }
 
 @Composable
@@ -1374,202 +1383,220 @@ private fun ShuffleRepeatGroup(
     }
 }
 
-/** How tall the transport row is, and how far apart its three buttons sit. */
 private val TransportHeight = 68.dp
-
-/**
- * The gap between play/pause and the two skip buttons: far enough that they are three buttons rather
- * than one long pill, close enough that they are still one row. At 10dp the two skips keep a 48dp
- * touch target on a 360dp phone, which is the floor a thumb wants.
- */
 private val TransportGap = 10.dp
+private val TransportSpring = spring<Float>(dampingRatio = 0.6f, stiffness = 500f)
 
-/**
- * Previous, play/pause and next in one row, each its own button.
- *
- * The shapes are the ones the transport had as a connected button group, button by button: the skips
- * round their outer end and square their inner one, the play/pause button is a rounded slab. Only the
- * 10dp gap between them and the spring below are new.
- *
- * A press makes the button under the finger *take room* and its neighbours give way — the play button
- * widens, the skips squeeze — and the row springs back through its resting share before it settles.
- * The spring is the one Metrolist's player uses for its transport (damping 0.6, stiffness 500): a
- * visible overshoot of about a tenth of the step, which is what makes a tap feel like it moved a
- * physical button instead of repainting one.
- *
- * What is animated is each button's *weight*, not its size, so the three always fill the row exactly
- * and the row can never be pushed wider than the screen. Press state is read from each button's own
- * [interactionSource], so ripples, clicks and haptics are untouched.
- */
+private enum class TransportButton { PREVIOUS, PLAY_PAUSE, LIKE, NEXT }
+
 @Composable
 private fun TransportGroup(
     playWhenReady: Boolean,
     buffering: Boolean,
+    liked: Boolean,
     onPrevious: () -> Unit,
     onToggle: () -> Unit,
+    onLike: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val previous = remember { MutableInteractionSource() }
     val play = remember { MutableInteractionSource() }
+    val like = remember { MutableInteractionSource() }
     val next = remember { MutableInteractionSource() }
     val previousPressed by previous.collectIsPressedAsState()
     val playPressed by play.collectIsPressedAsState()
+    val likePressed by like.collectIsPressedAsState()
     val nextPressed by next.collectIsPressedAsState()
+    var clickedButton by remember { mutableStateOf<TransportButton?>(null) }
+    var clickSequence by remember { mutableIntStateOf(0) }
+    LaunchedEffect(clickSequence) {
+        if (clickedButton == null) return@LaunchedEffect
+        // A quick tap can release before the spring has made any visible change to the row.
+        if (coroutineContext[MotionDurationScale]?.scaleFactor != 0f) delay(180)
+        clickedButton = null
+    }
+    val activeButton = when {
+        previousPressed -> TransportButton.PREVIOUS
+        playPressed -> TransportButton.PLAY_PAUSE
+        likePressed -> TransportButton.LIKE
+        nextPressed -> TransportButton.NEXT
+        else -> clickedButton
+    }
+    fun activate(button: TransportButton, action: () -> Unit) {
+        clickedButton = button
+        clickSequence++
+        action()
+    }
 
-    // Resting shares: the middle button is worth about three skips, as it was when the three were
-    // welded together. What changes on a press is the ratio, never the total.
-    val previousWeight by animateFloatAsState(
-        targetValue = when {
-            previousPressed -> 1f
-            playPressed -> 0.4f
-            nextPressed -> 0.5f
-            else -> 0.62f
+    val previousWeight = animateFloatAsState(
+        when (activeButton) {
+            TransportButton.PREVIOUS -> 0.9f
+            TransportButton.PLAY_PAUSE -> 0.4f
+            TransportButton.NEXT -> 0.5f
+            TransportButton.LIKE, null -> 0.6f
         },
         animationSpec = TransportSpring,
-        label = "previousWeight",
+        label = "Previous width",
     )
-    val playWeight by animateFloatAsState(
-        targetValue = when {
-            playPressed -> 2.2f
-            previousPressed || nextPressed -> 1.3f
-            else -> 1.9f
+    val playWeight = animateFloatAsState(
+        when (activeButton) {
+            TransportButton.PLAY_PAUSE -> 2.2f
+            TransportButton.PREVIOUS, TransportButton.NEXT -> 1.3f
+            TransportButton.LIKE -> 1.65f
+            null -> 1.9f
         },
         animationSpec = TransportSpring,
-        label = "playWeight",
+        label = "Play width",
     )
-    val nextWeight by animateFloatAsState(
-        targetValue = when {
-            nextPressed -> 1f
-            playPressed -> 0.4f
-            previousPressed -> 0.5f
-            else -> 0.62f
+    val nextWeight = animateFloatAsState(
+        when (activeButton) {
+            TransportButton.NEXT -> 0.9f
+            TransportButton.PLAY_PAUSE -> 0.4f
+            TransportButton.PREVIOUS -> 0.5f
+            TransportButton.LIKE, null -> 0.6f
         },
         animationSpec = TransportSpring,
-        label = "nextWeight",
+        label = "Next width",
     )
+    val likeWidth = animateDpAsState(
+        if (activeButton == TransportButton.LIKE) 72.dp else 60.dp,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "Like width",
+    )
+    val centerCorner by animateDpAsState(
+        when {
+            activeButton == TransportButton.PLAY_PAUSE -> 5.dp
+            playWhenReady -> 9.dp
+            else -> 14.dp
+        },
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "Play corner",
+    )
+    val playLabel = if (playWhenReady) "Pause" else "Play"
 
-    Row(
-        modifier = modifier.height(TransportHeight),
-        horizontalArrangement = Arrangement.spacedBy(TransportGap),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FilledTonalIconButton(
-            onClick = onPrevious,
-            interactionSource = previous,
-            modifier = Modifier
-                .weight(previousWeight)
-                .fillMaxHeight(),
-            shape = ButtonGroupDefaults.connectedLeadingButtonShape,
-        ) {
-            Icon(
-                Icons.Filled.SkipPrevious,
-                contentDescription = "Previous",
-                modifier = Modifier.size(30.dp),
-            )
-        }
-        Button(
-            onClick = onToggle,
-            interactionSource = play,
-            modifier = Modifier
-                .weight(playWeight)
-                .fillMaxHeight(),
-            shape = ButtonGroupDefaults.connectedMiddleButtonShapes().shape,
-            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-        ) {
-            if (buffering) {
-                CircularProgressIndicator(
-                    Modifier.size(30.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary,
+    BoxWithConstraints(modifier.height(TransportHeight)) {
+        val showLabel = maxWidth >= 296.dp && LocalDensity.current.fontScale <= 1.3f
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                FilledTonalIconButton(
+                    onClick = { activate(TransportButton.PREVIOUS, onPrevious) },
+                    interactionSource = previous,
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RoundedCornerShape(
+                        topStart = 28.dp, bottomStart = 28.dp, topEnd = 8.dp, bottomEnd = 8.dp,
+                    ),
+                ) {
+                    Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous", modifier = Modifier.size(28.dp))
+                }
+                Button(
+                    onClick = { activate(TransportButton.PLAY_PAUSE, onToggle) },
+                    interactionSource = play,
+                    modifier = Modifier.fillMaxSize().semantics { contentDescription = playLabel },
+                    shape = RoundedCornerShape(centerCorner),
+                    contentPadding = PaddingValues(horizontal = 4.dp),
+                ) {
+                    AnimatedContent(
+                        targetState = playWhenReady.takeUnless { buffering },
+                        modifier = Modifier.size(28.dp),
+                        contentAlignment = Alignment.Center,
+                        transitionSpec = { glyphChange() },
+                        label = "Playback icon",
+                    ) { playing ->
+                        if (playing == null) {
+                            CircularProgressIndicator(
+                                Modifier.size(22.dp).semantics { contentDescription = "Buffering" },
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        } else {
+                            Icon(
+                                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+                    if (showLabel) {
+                        Spacer(Modifier.width(6.dp))
+                        AnimatedContent(
+                            targetState = playLabel,
+                            modifier = Modifier.clearAndSetSemantics {},
+                            transitionSpec = { wordChange() },
+                            label = "Playback label",
+                        ) { label ->
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                LikeButton(
+                    liked = liked,
+                    onToggle = { activate(TransportButton.LIKE, onLike) },
+                    interaction = like,
+                    modifier = Modifier.fillMaxSize(),
                 )
-            } else {
-                AnimatedContent(
-                    targetState = playWhenReady,
-                    transitionSpec = {
-                        ContentTransform(
-                            targetContentEnter = scaleIn(
-                                animationSpec = spring(dampingRatio = 0.5f, stiffness = 700f),
-                                initialScale = 0.55f,
-                            ) + fadeIn(tween(90)),
-                            initialContentExit = scaleOut(
-                                animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f),
-                                targetScale = 0.55f,
-                            ) + fadeOut(tween(90)),
-                            sizeTransform = SizeTransform(clip = false),
-                        )
-                    },
-                    label = "transportGlyph",
-                ) { playing ->
-                    Icon(
-                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        // Same 30dp as the previous/next glyphs in this row.
-                        modifier = Modifier.size(30.dp),
-                    )
+                FilledTonalIconButton(
+                    onClick = { activate(TransportButton.NEXT, onNext) },
+                    interactionSource = next,
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RoundedCornerShape(
+                        topStart = 8.dp, bottomStart = 8.dp, topEnd = 28.dp, bottomEnd = 28.dp,
+                    ),
+                ) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "Next", modifier = Modifier.size(28.dp))
+                }
+            },
+        ) { buttons, constraints ->
+            val gap = minOf(TransportGap.roundToPx(), constraints.maxWidth / 3)
+            val available = constraints.maxWidth - 3 * gap
+            val minimum = minOf(48.dp.roundToPx(), available / 4)
+            val heartWidth = likeWidth.value.roundToPx().coerceIn(minimum, available - minimum * 3)
+            val playbackSpace = available - heartWidth
+            val totalWeight = previousWeight.value + playWeight.value + nextWeight.value
+            val previousWidth = (playbackSpace * previousWeight.value / totalWeight).roundToInt()
+                .coerceIn(minimum, playbackSpace - minimum * 2)
+            val nextWidth = (playbackSpace * nextWeight.value / totalWeight).roundToInt()
+                .coerceIn(minimum, playbackSpace - previousWidth - minimum)
+            val widths = listOf(previousWidth, playbackSpace - previousWidth - nextWidth, heartWidth, nextWidth)
+            val measured = buttons.mapIndexed { index, button ->
+                button.measure(Constraints.fixed(widths[index], constraints.maxHeight))
+            }
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                var x = 0
+                measured.forEach { button ->
+                    button.placeRelative(x, 0)
+                    x += button.width + gap
                 }
             }
-            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-            Text(
-                if (playWhenReady) "Pause" else "Play",
-                style = MaterialTheme.typography.titleMedium,
-                // Beside the 30dp glyphs, but not louder than them.
-                fontSize = 20.sp,
-                lineHeight = 22.sp,
-                maxLines = 1,
-            )
-        }
-        FilledTonalIconButton(
-            onClick = onNext,
-            interactionSource = next,
-            modifier = Modifier
-                .weight(nextWeight)
-                .fillMaxHeight(),
-            shape = ButtonGroupDefaults.connectedTrailingButtonShape,
-        ) {
-            Icon(
-                Icons.Filled.SkipNext,
-                contentDescription = "Next",
-                modifier = Modifier.size(30.dp),
-            )
         }
     }
 }
 
-/**
- * The transport's own spring: the same damping and stiffness Metrolist animates its player controls
- * with, so a tap overshoots by roughly a tenth of the step and settles in about a third of a second.
- */
-private val TransportSpring: SpringSpec<Float> = spring(dampingRatio = 0.6f, stiffness = 500f)
+private fun glyphChange(): ContentTransform = ContentTransform(
+    targetContentEnter = fadeIn(tween(110)) + scaleIn(spring(stiffness = 620f), initialScale = 0.78f),
+    initialContentExit = fadeOut(tween(80)) + scaleOut(tween(100), targetScale = 0.82f),
+    sizeTransform = null,
+)
 
-/**
- * The favourite button beside the title: a big rounded square that swells when it takes, on a spring
- * with real overshoot, so liking a track feels like it landed.
- */
 @Composable
-private fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
-    val bounce = remember { Animatable(1f) }
-    val press = remember { MutableInteractionSource() }
-    var settled by remember { mutableStateOf(false) }
-    LaunchedEffect(liked) {
-        if (!settled) {
-            // Opening the player on an already-liked track must not bounce at you.
-            settled = true
-            return@LaunchedEffect
-        }
-        bounce.snapTo(1.45f)
-        bounce.animateTo(1f, spring(dampingRatio = 0.28f, stiffness = 480f))
-    }
-    LaunchedEffect(press) {
-        press.interactions.collectLatest { interaction ->
-            when (interaction) {
-                is PressInteraction.Press ->
-                    bounce.animateTo(0.86f, spring(dampingRatio = 0.5f, stiffness = 900f))
-                is PressInteraction.Release, is PressInteraction.Cancel ->
-                    bounce.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = 700f))
-            }
-        }
-    }
+private fun LikeButton(
+    liked: Boolean,
+    onToggle: () -> Unit,
+    interaction: MutableInteractionSource,
+    modifier: Modifier = Modifier,
+) {
+    val pressed by interaction.collectIsPressedAsState()
+    val scale = animateFloatAsState(
+        if (pressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 620f),
+        label = "Like press",
+    )
     val container by animateColorAsState(
         targetValue = if (liked) {
             MaterialTheme.colorScheme.primaryContainer
@@ -1589,24 +1616,30 @@ private fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
         label = "likeTint",
     )
     Surface(
-        onClick = onToggle,
-        interactionSource = press,
-        modifier = Modifier.size(58.dp),
-        shape = RoundedCornerShape(20.dp),
+        checked = liked,
+        onCheckedChange = { onToggle() },
+        interactionSource = interaction,
+        modifier = modifier.semantics { contentDescription = if (liked) "Unlike" else "Like" },
+        shape = RoundedCornerShape(14.dp),
         color = container,
         contentColor = tint,
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Icon(
-                if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                contentDescription = if (liked) "Unlike" else "Like",
-                modifier = Modifier
-                    .size(26.dp)
-                    .graphicsLayer {
-                        scaleX = bounce.value
-                        scaleY = bounce.value
-                    },
-            )
+            AnimatedContent(
+                targetState = liked,
+                modifier = Modifier.size(30.dp).graphicsLayer {
+                    scaleX = scale.value
+                    scaleY = scale.value
+                },
+                transitionSpec = { glyphChange() },
+                label = "Like icon",
+            ) { selected ->
+                Icon(
+                    if (selected) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    contentDescription = null,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
         }
     }
 }
@@ -1696,6 +1729,13 @@ private fun ActionPill(
     enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale = animateFloatAsState(
+        if (pressed) 0.86f else 1f,
+        animationSpec = TransportSpring,
+        label = "Track action press",
+    )
     val container by animateColorAsState(
         targetValue = if (selected) {
             MaterialTheme.colorScheme.secondaryContainer
@@ -1716,16 +1756,20 @@ private fun ActionPill(
     )
     Surface(
         onClick = onClick,
+        interactionSource = interaction,
         modifier = modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .semantics { contentDescription = label },
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(7.dp),
         color = container,
         contentColor = tint,
         enabled = enabled,
     ) {
         Box(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            },
             contentAlignment = Alignment.Center,
         ) { content() }
     }
@@ -1803,6 +1847,7 @@ private fun CommentsSheetContent(
                 items(state.comments, key = { it.id }) { comment ->
                     CommentRow(
                         comment = comment,
+                        modifier = Modifier.animateItem(),
                         mine = state.myUserId != null && comment.user?.id == state.myUserId,
                         canReply = state.canPost,
                         onSeek = onSeek,
@@ -1863,9 +1908,10 @@ private fun CommentRow(
     onDelete: () -> Unit,
     onLike: () -> Unit,
     onProfile: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
     ) {
@@ -1880,7 +1926,7 @@ private fun CommentRow(
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    comment.user?.username ?: "someone",
+                    comment.user?.username ?: "Unknown user",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,

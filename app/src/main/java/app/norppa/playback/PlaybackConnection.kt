@@ -15,6 +15,7 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import app.norppa.data.SettingsStore
 import app.norppa.data.model.Track
 import app.norppa.data.repo.MusicRepository
@@ -119,6 +120,9 @@ class PlaybackConnection @Inject constructor(
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
     private var controller: MediaController? = null
+    private var pendingController: ListenableFuture<MediaController>? = null
+    private var uiVisible = false
+    private var keepForActivity = true
 
     /** The queue the listener sees: the list that was tapped, from the track that was tapped. */
     private var queue: List<Track> = emptyList()
@@ -135,7 +139,7 @@ class PlaybackConnection @Inject constructor(
     private var repeatAll = false
 
     /** One resolution ahead at a time; a tap, a tick and a transition must not race each other. */
-    private var resolvingAhead = false
+    private var resolvingAheadFor: Int? = null
 
     /**
      * Bumped every time the player's playlist is replaced. A prefetch that was in flight across a
@@ -163,10 +167,12 @@ class PlaybackConnection @Inject constructor(
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
+            updateTicker()
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             _state.update { it.copy(playWhenReady = playWhenReady) }
+            if (!playWhenReady && !keepForActivity) mainScope.launch { releaseIfIdle() }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -209,11 +215,10 @@ class PlaybackConnection @Inject constructor(
             val track = queue.getOrNull(windowStart + item) ?: return
             val dataError = error.cause as? HttpDataSource.HttpDataSourceException
             val http = (dataError as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-            // The URI says whether the manifest or a segment was refused, and with which signature.
             android.util.Log.w(
                 "NorppaPlayback",
                 "${track.id} failed (${http ?: error.errorCodeName}) " +
-                    (dataError?.dataSpec?.uri?.toString() ?: ""),
+                    dataError?.dataSpec?.uri?.path.orEmpty(),
             )
             if (http != null && http in RETRYABLE_HTTP_STATUS && retried.add(track.id)) {
                 // A signed URL that has gone stale answers 401/403/404/410. Ask for a new one once.
@@ -232,45 +237,60 @@ class PlaybackConnection @Inject constructor(
     }
 
     fun connect() {
-        if (controller != null) return
+        if (controller != null || pendingController != null) return
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
+        val future = MediaController.Builder(context, token).setListener(object : MediaController.Listener {
+            override fun onDisconnected(disconnected: MediaController) {
+                if (controller !== disconnected) return
+                controller = null
+                updateTicker()
+                _state.update { it.copy(isPlaying = false, playWhenReady = false, buffering = false) }
+            }
+        }).buildAsync()
+        pendingController = future
         future.addListener({
+            if (pendingController !== future) return@addListener
+            pendingController = null
             val bound = runCatching { future.get() }
             bound.onSuccess { c ->
                 controller = c
                 c.addListener(listener)
                 sync(refreshAudio = true)
-                startTicker()
+                updateTicker()
+                releaseIfIdle()
             }
             // A failed bind used to be invisible: the app just never played anything.
             bound.onFailure { error ->
                 android.util.Log.e("NorppaPlayback", "media session bind failed", error)
-                _state.update { it.copy(message = "Player unavailable: ${error.javaClass.simpleName}") }
+                _state.update { it.copy(message = "Could not open the player. Try again.") }
             }
         }, ContextCompat.getMainExecutor(context))
     }
 
     private var ticker: Job? = null
 
-    private fun startTicker() {
-        ticker?.cancel()
+    private fun updateTicker() {
+        if (controller?.isPlaying != true) {
+            ticker?.cancel()
+            ticker = null
+            return
+        }
+        if (ticker?.isActive == true) return
         ticker = mainScope.launch {
             while (isActive) {
                 delay(500)
                 val c = controller ?: continue
                 if (!c.isPlaying) continue
-                _state.update {
-                    it.copy(
-                        positionMs = c.currentPosition.coerceAtLeast(0L),
-                        durationMs = c.duration.takeIf { d -> d > 0 } ?: it.durationMs,
-                    )
+                val position = c.currentPosition.coerceAtLeast(0L)
+                val duration = c.duration
+                if (uiVisible) {
+                    _state.update { it.copy(positionMs = position, durationMs = duration.takeIf { d -> d > 0 } ?: it.durationMs) }
                 }
-                scrobbler.sample(queue.getOrNull(index), c.isPlaying, c.currentPosition, c.duration)
+                scrobbler.sample(queue.getOrNull(index), true, position, duration)
                 // An unknown duration is C.TIME_UNSET (Long.MIN_VALUE + 1), and subtracting the
                 // position from it overflows. Answering that case first keeps the arithmetic below
                 // between two real numbers, so the comparison cannot be rescued by luck.
-                if (c.duration <= 0 || c.duration - c.currentPosition <= PREFETCH_MS) prepareNext()
+                if (duration <= 0 || duration - position <= PREFETCH_MS) prepareNext()
             }
         }
     }
@@ -337,32 +357,39 @@ class PlaybackConnection @Inject constructor(
      * needed so the transition has no gap. Everything else in the queue stays unresolved, which is
      * what keeps a single tap from spending eight stream quota units.
      */
-    private fun prepareNext() {
+    private fun prepareNext(atEnd: Boolean = false) {
         val c = controller ?: return
-        if (resolvingAhead) return
+        if (resolvingAheadFor == generation) return
         if (c.mediaItemCount > c.currentMediaItemIndex + 1) return
-        if (System.currentTimeMillis() < nextAttemptAt) return
-        resolvingAhead = true
+        if (!atEnd && System.currentTimeMillis() < nextAttemptAt) return
         val playingUnder = generation
+        resolvingAheadFor = playingUnder
         mainScope.launch {
             try {
                 var next = resolveAt(index + 1)
-                if (generation != playingUnder) return@launch
+                if (generation != playingUnder || controller !== c) return@launch
                 if (next == null && autoExtend && !recommenderExhausted) {
                     appendRecommendations()
-                    if (generation != playingUnder) return@launch
+                    if (generation != playingUnder || controller !== c) return@launch
                     next = resolveAt(index + 1)
                 }
-                if (generation != playingUnder) return@launch
+                if (generation != playingUnder || controller !== c) return@launch
                 if (next == null) {
                     // Nothing after this track. Do not ask again on the next tick.
                     nextAttemptAt = System.currentTimeMillis() + EXTEND_BACKOFF_MS
+                    if (c.playbackState == Player.STATE_ENDED && c.playWhenReady && repeatAll) playLogical(0)
                     return@launch
                 }
                 nextAttemptAt = 0L
+                val currentItem = c.currentMediaItemIndex
+                val ended = c.playbackState == Player.STATE_ENDED
                 c.addMediaItem(next.track.toMediaItem(next.stream))
+                if (ended && c.playWhenReady) c.seekToDefaultPosition(currentItem + 1)
             } finally {
-                resolvingAhead = false
+                if (resolvingAheadFor == playingUnder) {
+                    resolvingAheadFor = null
+                    if (controller === c && c.playbackState == Player.STATE_ENDED && !repeatAll) releaseIfIdle()
+                }
             }
         }
     }
@@ -626,20 +653,26 @@ class PlaybackConnection @Inject constructor(
         }
     }
 
-    /** The last item finished: only repeat can keep going, extension has already been asked. */
     private fun onQueueEnded() {
-        if (!repeatAll) return
-        if (queue.isEmpty()) return
-        playLogical(0)
+        if (controller?.playWhenReady != true || queue.isEmpty()) return
+        if (resolvingAheadFor == generation) return
+        if (index < queue.lastIndex || autoExtend && !recommenderExhausted) {
+            prepareNext(atEnd = true)
+        } else if (repeatAll) {
+            playLogical(0)
+        } else {
+            releaseIfIdle()
+        }
     }
 
     /** One re-resolve for the item that failed; skipping on when even that does not work. */
     private fun refreshItem(track: Track, item: Int) {
         val refreshingUnder = generation
+        val position = controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
         mainScope.launch {
             val stream = music.refreshStream(track)
             val c = controller ?: return@launch
-            if (generation != refreshingUnder || item !in 0 until c.mediaItemCount ||
+            if (generation != refreshingUnder || item != c.currentMediaItemIndex || item !in 0 until c.mediaItemCount ||
                 c.getMediaItemAt(item).mediaId != track.id.toString()
             ) return@launch
             if (stream == null) {
@@ -648,8 +681,8 @@ class PlaybackConnection @Inject constructor(
                 return@launch
             }
             c.replaceMediaItem(item, track.toMediaItem(stream))
+            c.seekTo(item, position)
             c.prepare()
-            c.play()
         }
     }
 
@@ -803,16 +836,31 @@ class PlaybackConnection @Inject constructor(
     /** Surfaces a one-off notice in the app's snackbar (library edits use it too). */
     fun showMessage(text: String) = _state.update { it.copy(message = text) }
 
-    /**
-     * Drops the controller when the activity goes away. The scope stays alive: this object is a
-     * singleton and the activity comes back, and a cancelled scope would leave the next bind with a
-     * ticker that never runs and controls that do nothing.
-     */
-    fun release() {
-        runCatching { controller?.release() }
+    fun onUiVisible(visible: Boolean) {
+        uiVisible = visible
+        if (visible) {
+            keepForActivity = true
+            connect()
+            sync()
+        }
+    }
+
+    fun onActivityFinished() {
+        keepForActivity = false
+        releaseIfIdle()
+    }
+
+    private fun releaseIfIdle() {
+        if (keepForActivity || resolvingAheadFor == generation) return
+        val previous = controller
+        if (previous?.playWhenReady == true && previous.playbackState != Player.STATE_ENDED) return
+        val pending = pendingController
+        pendingController = null
+        pending?.let(MediaController::releaseFuture)
         controller = null
-        ticker?.cancel()
-        ticker = null
+        previous?.removeListener(listener)
+        previous?.release()
+        updateTicker()
     }
 }
 

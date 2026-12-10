@@ -167,7 +167,7 @@ fun PlaylistsScreen(
         AlertDialog(
             onDismissRequest = { failure = false },
             title = { Text("Could not create the playlist") },
-            text = { Text("SoundCloud refused the request. Try again in a moment.") },
+            text = { Text("Try again.") },
             confirmButton = { TextButton(onClick = { failure = false }) { Text("OK") } },
         )
     }
@@ -243,10 +243,10 @@ fun PlaylistsScreen(
 
         when {
             state.loading && state.playlists.isEmpty() -> item { LoadingBox() }
-            state.playlists.isEmpty() -> item { EmptyState("Playlists you create show up here") }
+            state.playlists.isEmpty() -> item { EmptyState("No playlists") }
             playlists.isEmpty() -> item { EmptyState("No playlists match your search") }
             else -> items(playlists, key = { it.id }) { playlist ->
-                PlaylistRow(playlist) { actions.openPlaylist(playlist.routeKey) }
+                PlaylistRow(playlist, Modifier.animateItem()) { actions.openPlaylist(playlist.routeKey) }
             }
         }
     }

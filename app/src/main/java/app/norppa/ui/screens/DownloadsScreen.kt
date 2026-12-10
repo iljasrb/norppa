@@ -1,5 +1,10 @@
 package app.norppa.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -90,12 +95,13 @@ fun DownloadsScreen(
             }
         }
         if (state.items.isEmpty()) {
-            item { EmptyState("Downloaded tracks play without a connection") }
+            item { EmptyState("No downloads") }
         }
         items(state.items, key = { it.download.request.id }) { item ->
             val index = playable.indexOfFirst { it.download.request.id == item.download.request.id }
             DownloadRow(
                 item = item,
+                modifier = Modifier.animateItem(),
                 isCurrent = playbackState.current?.id == item.track?.id,
                 isPlaying = playbackState.isPlaying,
                 onPlay = if (index >= 0) {
@@ -113,6 +119,7 @@ fun DownloadsScreen(
 private fun DownloadRow(
     item: DownloadItem,
     onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
     onPlay: (() -> Unit)? = null,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
@@ -121,9 +128,10 @@ private fun DownloadRow(
     val track = item.track
     val percent = (download.percentDownloaded / 100f).coerceIn(0f, 1f)
     val active = download.state == Download.STATE_DOWNLOADING || download.state == Download.STATE_QUEUED
+    val progress by animateFloatAsState(percent, tween(200), label = "Download progress")
 
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .then(if (onPlay != null) Modifier.clickable(onClick = onPlay) else Modifier)
             .padding(horizontal = Dimens.screenPadding, vertical = 6.dp),
@@ -176,12 +184,12 @@ private fun DownloadRow(
                 )
             }
             IconButton(onClick = onRemove) {
-                Icon(Icons.Filled.Delete, contentDescription = "Remove", modifier = Modifier.size(20.dp))
+                Icon(Icons.Filled.Delete, contentDescription = "Remove download", modifier = Modifier.size(20.dp))
             }
         }
-        if (active) {
+        AnimatedVisibility(active, enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
             LinearProgressIndicator(
-                progress = { percent },
+                progress = { progress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp)

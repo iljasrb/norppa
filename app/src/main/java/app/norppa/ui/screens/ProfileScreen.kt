@@ -133,6 +133,7 @@ fun ProfileScreen(
                 TrackTableRow(
                     track = track,
                     rank = index + 1,
+                    modifier = Modifier.animateItem(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { actions.play(state.popular, index, false) },

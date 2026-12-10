@@ -1,5 +1,12 @@
 package app.norppa.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -78,7 +85,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
         TextField(
             value = state.query,
             onValueChange = viewModel::onQueryChange,
-            placeholder = { Text("Tracks, people, albums, playlists") },
+            placeholder = { Text("Search SoundCloud") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
                 if (state.query.isNotEmpty()) {
@@ -105,72 +112,81 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
             modifier = Modifier.fillMaxWidth(),
         )
 
-        if (state.query.isBlank()) {
-            RecentSearches(
-                recent = recent,
-                onPick = { query -> viewModel.submit(query) },
-                onRemove = viewModel::removeRecent,
-                onClear = viewModel::clearRecent,
-                bottom = bottom,
-            )
-            return@Column
-        }
-
-        PrimaryTabRow(
-            selectedTabIndex = state.category.ordinal,
-            containerColor = Color.Transparent,
-            modifier = Modifier.padding(top = 8.dp),
-        ) {
-            SearchCategory.entries.forEach { category ->
-                Tab(
-                    selected = state.category == category,
-                    onClick = { viewModel.onTabChange(category) },
-                    text = { Text(category.label, style = MaterialTheme.typography.labelLarge) },
-                )
-            }
-        }
-
-        if (state.loading) {
-            LoadingBox()
-            return@Column
-        }
-
-        when (state.category) {
-            SearchCategory.TRACKS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
-                if (state.tracks.isEmpty()) {
-                    item { EmptyState("No tracks found") }
-                }
-                itemsIndexed(state.tracks, key = { index, track -> "$index:${track.id}" }) { index, track ->
-                    TrackRow(
-                        track = track,
-                        isCurrent = playbackState.current?.id == track.id,
-                        isPlaying = playbackState.isPlaying,
-                        onClick = { actions.play(state.tracks, index, true) },
+        AnimatedVisibility(state.query.isNotBlank(), enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
+            PrimaryTabRow(
+                selectedTabIndex = state.category.ordinal,
+                containerColor = Color.Transparent,
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                SearchCategory.entries.forEach { category ->
+                    Tab(
+                        selected = state.category == category,
+                        onClick = { viewModel.onTabChange(category) },
+                        text = { Text(category.label, style = MaterialTheme.typography.labelLarge) },
                     )
                 }
             }
-            SearchCategory.PEOPLE -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
-                if (state.people.isEmpty()) {
-                    item { EmptyState("No people found") }
+        }
+
+        AnimatedContent(
+            targetState = state,
+            contentKey = { if (it.query.isBlank()) null else it.category },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            transitionSpec = { fadeIn(tween(180, delayMillis = 40)) togetherWith fadeOut(tween(100)) },
+            label = "Search results",
+        ) { panel ->
+            when {
+                panel.query.isBlank() -> RecentSearches(
+                    recent = recent,
+                    onPick = { query -> viewModel.submit(query) },
+                    onRemove = viewModel::removeRecent,
+                    onClear = viewModel::clearRecent,
+                    bottom = bottom,
+                )
+                panel.loading -> LoadingBox()
+                panel.failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    EmptyState("Could not load search results.")
+                    TextButton(onClick = viewModel::retry) { Text("Try again") }
                 }
-                items(state.people, key = { it.id }) { person ->
-                    ArtistRow(person) { actions.openArtist(person.id) }
-                }
-            }
-            SearchCategory.ALBUMS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
-                if (state.albums.isEmpty()) {
-                    item { EmptyState("No albums found") }
-                }
-                items(state.albums, key = { it.id }) { album ->
-                    PlaylistRow(album) { actions.openPlaylist(album.routeKey) }
-                }
-            }
-            SearchCategory.PLAYLISTS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
-                if (state.playlists.isEmpty()) {
-                    item { EmptyState("No playlists found") }
-                }
-                items(state.playlists, key = { it.id }) { playlist ->
-                    PlaylistRow(playlist) { actions.openPlaylist(playlist.routeKey) }
+                else -> when (panel.category) {
+                    SearchCategory.TRACKS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
+                        if (panel.tracks.isEmpty()) {
+                            item { EmptyState("No tracks found") }
+                        }
+                        itemsIndexed(panel.tracks, key = { index, track -> "$index:${track.id}" }) { index, track ->
+                            TrackRow(
+                                track = track,
+                                modifier = Modifier.animateItem(),
+                                isCurrent = playbackState.current?.id == track.id,
+                                isPlaying = playbackState.isPlaying,
+                                onClick = { actions.play(panel.tracks, index, true) },
+                            )
+                        }
+                    }
+                    SearchCategory.PEOPLE -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
+                        if (panel.people.isEmpty()) {
+                            item { EmptyState("No people found") }
+                        }
+                        items(panel.people, key = { it.id }) { person ->
+                            ArtistRow(person, Modifier.animateItem()) { actions.openArtist(person.id) }
+                        }
+                    }
+                    SearchCategory.ALBUMS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
+                        if (panel.albums.isEmpty()) {
+                            item { EmptyState("No albums found") }
+                        }
+                        items(panel.albums, key = { it.id }) { album ->
+                            PlaylistRow(album, Modifier.animateItem()) { actions.openPlaylist(album.routeKey) }
+                        }
+                    }
+                    SearchCategory.PLAYLISTS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
+                        if (panel.playlists.isEmpty()) {
+                            item { EmptyState("No playlists found") }
+                        }
+                        items(panel.playlists, key = { it.id }) { playlist ->
+                            PlaylistRow(playlist, Modifier.animateItem()) { actions.openPlaylist(playlist.routeKey) }
+                        }
+                    }
                 }
             }
         }

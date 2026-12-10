@@ -227,11 +227,12 @@ fun LikedTracksScreen(
 
         when {
             state.loading && state.tracks.isEmpty() -> item { LoadingBox() }
-            state.tracks.isEmpty() -> item { EmptyState("Tracks you like show up here") }
+            state.tracks.isEmpty() -> item { EmptyState("No liked tracks") }
             tracks.isEmpty() -> item { EmptyState("No liked tracks match your search") }
             else -> itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
                 TrackRow(
                     track = track,
+                    modifier = Modifier.animateItem(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { actions.play(tracks, index, false) },

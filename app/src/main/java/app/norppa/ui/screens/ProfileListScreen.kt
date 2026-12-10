@@ -100,22 +100,24 @@ fun ProfileListScreen(
                         val queue = state.entries.mapNotNull { it.track }
                         TrackRow(
                             track = track,
+                            modifier = Modifier.animateItem(),
                             isCurrent = playbackState.current?.id == track.id,
                             isPlaying = playbackState.isPlaying,
                             onClick = { actions.play(queue, queue.indexOf(track).coerceAtLeast(0), true) },
                         )
                     }
-                    playlist != null -> PlaylistRow(playlist) { actions.openPlaylist(playlist.routeKey) }
+                    playlist != null -> PlaylistRow(playlist, Modifier.animateItem()) { actions.openPlaylist(playlist.routeKey) }
                 }
             }
         } else if (state.section == ProfileSection.PLAYLISTS) {
             items(state.playlists, key = { "pl-${it.id}" }) { playlist ->
-                PlaylistRow(playlist) { actions.openPlaylist(playlist.routeKey) }
+                PlaylistRow(playlist, Modifier.animateItem()) { actions.openPlaylist(playlist.routeKey) }
             }
         } else {
             items(state.tracks, key = { "t-${it.id}" }) { track ->
                 TrackRow(
                     track = track,
+                    modifier = Modifier.animateItem(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { actions.play(state.tracks, state.tracks.indexOf(track), false) },

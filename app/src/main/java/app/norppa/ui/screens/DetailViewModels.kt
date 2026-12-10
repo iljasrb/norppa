@@ -319,7 +319,7 @@ class CommentsViewModel @Inject constructor(
                         total = (state.total - 1).coerceAtLeast(0),
                         draft = state.draft.ifEmpty { current.draft },
                         replyTo = if (state.draft.isEmpty()) current.replyTo else state.replyTo,
-                        message = "SoundCloud refused that comment — try again in a moment",
+                        message = "Could not post the comment.",
                     )
                 } else {
                     // api-v2 states the comment it accepted, date and all; if that one field is

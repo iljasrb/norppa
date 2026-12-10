@@ -62,6 +62,7 @@ class CommentGraph @Inject constructor(
                 client.newCall(
                     Request.Builder()
                         .url(GRAPHQL_ENDPOINT)
+                        .tag(PublicCommentQuery::class.java, PublicCommentQuery)
                         .post(json.encodeToString(request).toRequestBody(JSON))
                         .build(),
                 ).execute().use { response -> if (response.isSuccessful) response.body?.string() else null }

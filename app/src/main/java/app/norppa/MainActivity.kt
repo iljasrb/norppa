@@ -56,7 +56,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        playback.connect()
         // The bridge shares the WebView cookie jar with the login screen, so it has to exist before
         // the first like is tapped. Parking it here also keeps it in a window, which Android requires.
         if (session.accessToken != null) webBridge.attach(this)
@@ -117,17 +116,16 @@ class MainActivity : ComponentActivity() {
                                 Text(
                                     text = when (reason) {
                                         ReadOnlyReason.BLOCKED ->
-                                            "SoundCloud is refusing writes from this network right now. " +
-                                                "Likes and playlist edits cannot be saved until it lifts."
+                                            "SoundCloud blocked changes from this network."
                                         ReadOnlyReason.CHECK_LOOP ->
-                                            "That check did not unblock saving. Writes are paused for now."
+                                            "SoundCloud still blocks changes after verification."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.weight(1f),
                                 )
                                 TextButton(
                                     onClick = { challengeGate.clearReadOnly() },
-                                ) { Text("OK") }
+                                ) { Text("Dismiss") }
                             }
                         }
                     }
@@ -147,11 +145,19 @@ class MainActivity : ComponentActivity() {
     private fun Intent?.viewedAddress(): String? =
         if (this?.action == Intent.ACTION_VIEW) dataString?.takeIf { it.isNotBlank() } else null
 
+    override fun onStart() {
+        super.onStart()
+        playback.onUiVisible(true)
+    }
+
+    override fun onStop() {
+        playback.onUiVisible(false)
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        webBridge.detach(this)
+        if (isFinishing) playback.onActivityFinished()
         super.onDestroy()
-        if (isFinishing) {
-            webBridge.detach()
-            playback.release()
-        }
     }
 }

@@ -154,7 +154,7 @@ class MusicRepository @Inject constructor(
         if (until > rateLimitedUntil) rateLimitedUntil = until
     }
 
-    suspend fun me(): User = api.me().also { user ->
+    suspend fun me(token: String? = null): User = api.me(token?.let { "OAuth $it" }).also { user ->
         session.setUserId(user.id)
         session.username = user.username
         session.avatarUrl = user.avatar_url
@@ -240,11 +240,11 @@ class MusicRepository @Inject constructor(
 
     suspend fun searchTracks(query: String, offset: Int = 0, limit: Int = 20): List<Track> =
         withContext(Dispatchers.IO) {
-            runCatching { api.searchTracks(query, limit, offset).collection }.getOrDefault(emptyList())
+            api.searchTracks(query, limit, offset).collection
         }
 
     suspend fun searchUsers(query: String): List<User> = withContext(Dispatchers.IO) {
-        runCatching { api.searchUsers(query).collection }.getOrDefault(emptyList())
+        api.searchUsers(query).collection
     }
 
     /**
@@ -253,11 +253,11 @@ class MusicRepository @Inject constructor(
      * them — an EP is an album here, which is why the flag is not used to narrow the list further.
      */
     suspend fun searchAlbums(query: String): List<Playlist> = withContext(Dispatchers.IO) {
-        runCatching { api.searchAlbums(query).collection }.getOrDefault(emptyList())
+        api.searchAlbums(query).collection
     }
 
     suspend fun searchPlaylists(query: String): List<Playlist> = withContext(Dispatchers.IO) {
-        runCatching { api.searchPlaylists(query).collection }.getOrDefault(emptyList())
+        api.searchPlaylists(query).collection
     }
 
     suspend fun related(trackId: Long, limit: Int = 20, offset: Int = 0): List<Track> =
@@ -440,12 +440,13 @@ class MusicRepository @Inject constructor(
         // Two callers can want the same track at the same moment (the queue window and the
         // recommender). One fetch, both waiting on it.
         val mine = scope.async(start = CoroutineStart.LAZY) { fetchStream(track) }
-        val running = resolving.putIfAbsent(track.id, mine) ?: mine.also { it.start() }
-        try {
-            running.await()
-        } finally {
-            resolving.remove(track.id, running)
+        val existing = resolving.putIfAbsent(track.id, mine)
+        if (existing != null) {
+            mine.cancel()
+            return@withContext existing.await()
         }
+        mine.invokeOnCompletion { resolving.remove(track.id, mine) }
+        mine.await()
     }
 
     private suspend fun fetchStream(track: Track): PlayableStream? {

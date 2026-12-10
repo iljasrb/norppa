@@ -123,7 +123,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                 title = "Liked tracks",
                 subtitle = when {
                     !state.signedIn -> "Sign in to see your likes"
-                    state.likedCount == 0 -> "Tracks you like show up here"
+                    state.likedCount == 0 -> "No liked tracks"
                     else -> countLabel(state.likedCount, "track")
                 },
                 covers = state.likedCovers,
@@ -136,7 +136,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
             CollectionCard(
                 title = "History",
                 subtitle = when (state.historyCount) {
-                    0 -> "Tracks you play show up here"
+                    0 -> "No playback history"
                     else -> "${countLabel(state.historyCount, "play")} · this device"
                 },
                 covers = state.historyCovers,
@@ -150,7 +150,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                 title = "Playlists",
                 subtitle = when {
                     !state.signedIn -> "Sign in to see your playlists"
-                    state.playlistCount == 0 -> "Playlists you create are listed here"
+                    state.playlistCount == 0 -> "No playlists"
                     else -> countLabel(state.playlistCount, "playlist")
                 },
                 covers = state.playlistCovers,

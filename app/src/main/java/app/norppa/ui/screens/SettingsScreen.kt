@@ -61,6 +61,7 @@ import app.norppa.ui.theme.Dimens
 fun SettingsScreen(
     onBack: () -> Unit,
     onScrobbling: () -> Unit,
+    onSignInAgain: (() -> Unit)? = null,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val stationMode by viewModel.stationMode.collectAsStateWithLifecycle()
@@ -68,6 +69,11 @@ fun SettingsScreen(
     val deviceRecents by viewModel.deviceRecents.collectAsStateWithLifecycle()
 
     SettingsPage(title = "Settings", onBack = onBack) {
+        if (onSignInAgain != null) {
+            SettingsGroup("SoundCloud") {
+                TextButton(onClick = onSignInAgain) { Text("Sign in again") }
+            }
+        }
         SettingsGroup("Playback") {
             SettingSwitch(
                 title = "Start a station from a single track",
@@ -76,8 +82,8 @@ fun SettingsScreen(
                 onCheckedChange = viewModel::setStationMode,
             )
             SettingSwitch(
-                title = "Start a station after the playlist ends",
-                description = "Add similar tracks when you reach the end of a playlist or queue.",
+                title = "Continue after the queue ends",
+                description = "Play similar tracks after the last track in the queue.",
                 checked = continueAfterQueue,
                 onCheckedChange = viewModel::setContinueAfterQueue,
             )
@@ -85,11 +91,11 @@ fun SettingsScreen(
 
         SettingsGroup("Recently played") {
             SettingSwitch(
-                title = "Local history for “Recently Played”",
+                title = "Use playback history from this device",
                 description = if (deviceRecents) {
-                    "Recently played shows what you’ve listened to on this phone."
+                    "Recently played shows tracks you played on this device."
                 } else {
-                    "Recently played follows your SoundCloud listening history, so it needs you signed in."
+                    "Sign in to see tracks from your SoundCloud playback history."
                 },
                 checked = deviceRecents,
                 onCheckedChange = viewModel::setDeviceRecents,

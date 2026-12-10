@@ -19,10 +19,12 @@ import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.PUT
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
+import retrofit2.http.Tag
 import retrofit2.http.Url
 
 /**
@@ -33,7 +35,7 @@ import retrofit2.http.Url
 interface SoundCloudApi {
 
     @GET("me")
-    suspend fun me(): User
+    suspend fun me(@Header("Authorization") authorization: String? = null): User
 
     /**
      * What a permalink names. Takes the address as a person would paste it — never an api-v2 URL —
@@ -311,6 +313,9 @@ interface SoundCloudApi {
     @POST("playlists")
     suspend fun createPlaylistPlain(@Body body: RequestBody): Response<ResponseBody>
 
+    @GET("playlists/{id}?representation=full")
+    suspend fun playlistForEdit(@Path("id") id: Long, @Tag accountRead: AccountRead = AccountRead): Response<ResponseBody>
+
     @PUT("playlists/{id}")
     suspend fun updatePlaylistPlain(@Path("id") id: Long, @Body body: RequestBody): Response<ResponseBody>
 
@@ -336,6 +341,8 @@ interface SoundCloudApi {
     suspend fun reportPlay(@Body body: PlayHistoryEntry): Response<Unit>
 
 }
+
+object AccountRead
 
 /** One row of `GET me/play-history/tracks`: when the play happened, and the track that was played. */
 @Serializable

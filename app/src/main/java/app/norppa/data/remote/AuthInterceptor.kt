@@ -19,11 +19,13 @@ import javax.inject.Singleton
 class AuthInterceptor @Inject constructor(
     private val clientIdProvider: ClientIdProvider,
     private val session: SessionStore,
+    private val webBridge: WebBridge,
 ) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
         if (!isSoundCloud(original.url.host)) return chain.proceed(original)
+        val explicitToken = oauthTokenFromHeader(original.header("Authorization"))
 
         // Scraping the id is a page load plus a few bundles. Never let that wait be unbounded: this
         // runs on an OkHttp dispatcher thread, and the default pool is five calls per host — five
@@ -58,32 +60,42 @@ class AuthInterceptor @Inject constructor(
         // Stream lookups are a public read and a stale OAuth token turns each of them into two
         // requests (401, then the anonymous retry). Ask anonymously from the start; a private track
         // still gets its retry with the token below.
-        val token = session.accessToken
+        val savedToken = explicitToken ?: session.accessToken
         val serverSidePublic = original.url.encodedPath.startsWith("/media/")
-        var response = chain.proceed(
-            if (serverSidePublic) build(id, null, withCookies = false) else build(id, token),
-        )
+        val publicRead = isPublicRead(original)
+        var token = if (serverSidePublic) null else savedToken
+        val withCookies = !serverSidePublic
+        var response = chain.proceed(build(id, token, withCookies))
 
-        if (response.code == 401 || response.code == 403) {
-            val fresh = runBlocking { withTimeoutOrNull(CLIENT_ID_WAIT_MS) { clientIdProvider.refresh(force = true) } }
-            if (fresh != null && fresh != id) {
-                id = fresh
+        if (response.code == 401 && token != null && explicitToken == null && !original.body.isSingleSend()) {
+            val rejected = token
+            val fresh = runBlocking {
+                withTimeoutOrNull(SESSION_WAIT_MS) { webBridge.recoverSession(rejected) }
+            }
+            if (fresh != null) {
+                token = fresh
                 response.close()
                 response = chain.proceed(build(id, token))
             }
         }
-        if (response.code == 403 && !isPublicRead(original)) {
-            // DataDome wall on a write/read we cannot retry anonymously.
-            Log.w(TAG, "blocked ${original.method} ${original.url.encodedPath} (403)")
+        if ((response.code == 401 || response.code == 403 && publicRead) && !original.body.isSingleSend()) {
+            val fresh = runBlocking { withTimeoutOrNull(CLIENT_ID_WAIT_MS) { clientIdProvider.refresh(force = true) } }
+            if (fresh != null && fresh != id) {
+                id = fresh
+                response.close()
+                response = chain.proceed(build(id, token, withCookies))
+            }
         }
-        if (response.code == 401 && isPublicRead(original) && (token != null || session.cookies != null)) {
+        if (response.code == 401 && publicRead && withCookies && (token != null || session.cookies != null)) {
             response.close()
             response = chain.proceed(build(id, null, withCookies = false))
         }
-        if (response.code == 401 && serverSidePublic && token != null) {
+        if (response.code == 401 && serverSidePublic && savedToken != null) {
             // Private or Go+ track: this one does need the session it was asked for.
             response.close()
-            response = chain.proceed(build(id, token))
+            response = chain.proceed(build(id, session.accessToken))
+        } else if (response.code == 401 && explicitToken == null && !publicRead) {
+            token?.let(session::requireSignIn)
         }
         return response
     }
@@ -111,6 +123,8 @@ class AuthInterceptor @Inject constructor(
      * answered 403 with a captcha page, which is then indistinguishable from a broken session.
      */
     private fun isPublicRead(request: okhttp3.Request): Boolean {
+        if (request.tag(AccountRead::class.java) != null) return false
+        if (request.tag(PublicCommentQuery::class.java) != null) return true
         if (request.method != "GET") return false
         val url: HttpUrl = request.url
         val path = url.encodedPath
@@ -129,5 +143,10 @@ class AuthInterceptor @Inject constructor(
 
         /** How long a request may wait for a `client_id` before going out without one. */
         const val CLIENT_ID_WAIT_MS = 6_000L
+        const val SESSION_WAIT_MS = 5_000L
     }
 }
+
+internal object PublicCommentQuery
+
+private fun okhttp3.RequestBody?.isSingleSend() = this != null && (isOneShot() || isDuplex())

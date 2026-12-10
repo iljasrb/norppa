@@ -174,7 +174,7 @@ class ProfileViewModel @Inject constructor(
                     it.copy(
                         following = !target,
                         user = it.user?.copy(followers_count = before),
-                        message = "SoundCloud refused that — try again in a moment",
+                        message = if (target) "Could not follow this artist." else "Could not unfollow this artist.",
                     )
                 }
             }
