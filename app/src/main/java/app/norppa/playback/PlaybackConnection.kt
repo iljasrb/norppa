@@ -62,10 +62,6 @@ data class PlaybackUiState(
     val message: String? = null,
     val audio: AudioStats? = null,
     val playWhenReady: Boolean = false,
-    /** Wall-clock moment a timed sleep timer pauses playback; null when no timed timer is set. */
-    val sleepTimerEndsAtMs: Long? = null,
-    /** Pause when the current track ends rather than advancing to the next one. */
-    val sleepAfterTrack: Boolean = false,
 ) {
     val current: Track? get() = queue.getOrNull(index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
 }
@@ -164,9 +160,6 @@ class PlaybackConnection @Inject constructor(
     /** One re-resolve per track per session; a track that keeps failing should not loop. */
     private val retried = mutableSetOf<Long>()
 
-    /** The pending timed sleep timer, if one is running. */
-    private var sleepJob: Job? = null
-
     // MediaController (like any Player) may only be touched from the thread its application runs on,
     // which for us is the main thread. Everything that talks to it goes through this scope.
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -207,13 +200,6 @@ class PlaybackConnection @Inject constructor(
             val player = controller ?: return
             val logical = windowStart + player.currentMediaItemIndex
             if (logical in queue.indices) index = logical
-            // A sleep-after-track timer stops at the seam: the next item has been handed over but
-            // has not sounded yet, so pause here — and do not count it as played or scrobbled.
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && _state.value.sleepAfterTrack) {
-                finishSleepTimer()
-                sync()
-                return
-            }
             val track = mediaItem?.mediaId?.toLongOrNull()
                 ?.let { id -> queue.firstOrNull { it.id == id } }
             // Scrobbling follows the queue, not the player's window: this is the one place a play
@@ -250,7 +236,6 @@ class PlaybackConnection @Inject constructor(
         // included: with repeat on, "next" at the last track wraps instead of greying out.
         commands.canNext = { queue.isNotEmpty() && (index + 1 < queue.size || autoExtend || repeatAll) }
         commands.canPrevious = { queue.isNotEmpty() && (index > 0 || repeatAll) }
-        restoreSleepTimer()
     }
 
     fun connect() {
@@ -391,13 +376,6 @@ class PlaybackConnection @Inject constructor(
                     next = resolveAt(index + 1)
                 }
                 if (generation != playingUnder || controller !== c) return@launch
-                // An armed after-track timer outranks every restart path: a late prefetch must not
-                // seek past it, and repeat must not wrap past it. onQueueEnded finishes the timer
-                // when the end is reached; this guard covers the race where the prefetch lands first.
-                if (_state.value.sleepAfterTrack && c.playbackState == Player.STATE_ENDED) {
-                    finishSleepTimer()
-                    return@launch
-                }
                 if (next == null) {
                     // Nothing after this track. Do not ask again on the next tick.
                     nextAttemptAt = System.currentTimeMillis() + EXTEND_BACKOFF_MS
@@ -408,9 +386,7 @@ class PlaybackConnection @Inject constructor(
                 val currentItem = c.currentMediaItemIndex
                 val ended = c.playbackState == Player.STATE_ENDED
                 c.addMediaItem(next.track.toMediaItem(next.stream))
-                if (ended && c.playWhenReady && !_state.value.sleepAfterTrack) {
-                    c.seekToDefaultPosition(currentItem + 1)
-                }
+                if (ended && c.playWhenReady) c.seekToDefaultPosition(currentItem + 1)
             } finally {
                 if (resolvingAheadFor == playingUnder) {
                     resolvingAheadFor = null
@@ -588,9 +564,6 @@ class PlaybackConnection @Inject constructor(
         forceStation: Boolean = false,
     ) {
         if (tracks.isEmpty()) return
-        // Starting a new queue is a manual action: an armed after-track timer is disarmed with a
-        // word rather than silently re-targeting itself onto the new queue's first track.
-        disarmAfterTrackOnManualAction()
         mainScope.launch {
             _state.update { it.copy(preparing = true, message = null) }
             // The session is bound asynchronously at startup, so the very first tap after a cold
@@ -711,13 +684,6 @@ class PlaybackConnection @Inject constructor(
     }
 
     private fun onQueueEnded() {
-        // The last track ended with nothing after it: a sleep-after-track timer stops here rather
-        // than letting the recommender (or repeat) start something new. Checked first, before the
-        // in-flight-resolution guard, so a late prefetch cannot talk its way past the timer.
-        if (_state.value.sleepAfterTrack) {
-            finishSleepTimer()
-            return
-        }
         if (controller?.playWhenReady != true || queue.isEmpty()) return
         if (resolvingAheadFor == generation) return
         if (index < queue.lastIndex || autoExtend && !recommenderExhausted) {
@@ -783,7 +749,6 @@ class PlaybackConnection @Inject constructor(
 
     fun next() {
         if (controller == null || queue.isEmpty()) return
-        disarmAfterTrackOnManualAction()
         if (index + 1 < queue.size) {
             playLogical(index + 1)
         } else if (autoExtend) {
@@ -798,7 +763,6 @@ class PlaybackConnection @Inject constructor(
 
     fun previous() {
         val c = controller ?: return
-        disarmAfterTrackOnManualAction()
         if (c.currentPosition > 3_000) {
             c.seekTo(0)
             return
@@ -858,99 +822,6 @@ class PlaybackConnection @Inject constructor(
         _state.update { it.copy(repeatAll = repeatAll) }
     }
 
-    // ---- sleep timer ----
-
-    /**
-     * Pause playback [minutes] from now. The timer is wall-clock, so pausing and resuming in
-     * between does not stretch it, and setting a new timer replaces the old one. Persisted, so it
-     * survives the process dying.
-     */
-    fun setSleepTimer(minutes: Int) {
-        clearSleepTimer()
-        val endsAt = System.currentTimeMillis() + minutes * 60_000L
-        _state.update { it.copy(sleepTimerEndsAtMs = endsAt, sleepAfterTrack = false) }
-        settings.setSleepTimer(endsAt, afterTrack = false)
-        sleepJob = mainScope.launch {
-            delay((endsAt - System.currentTimeMillis()).coerceAtLeast(0L))
-            finishSleepTimer()
-        }
-        showMessage("Sleep timer set for $minutes minutes")
-    }
-
-    /** Pause when the current track ends instead of advancing. Replaces any timed timer. */
-    fun setSleepAfterTrack() {
-        clearSleepTimer()
-        _state.update { it.copy(sleepTimerEndsAtMs = null, sleepAfterTrack = true) }
-        settings.setSleepTimer(0L, afterTrack = true)
-        showMessage("Pausing when this track ends")
-    }
-
-    /** Turn the sleep timer off, whichever kind is running. */
-    fun cancelSleepTimer() {
-        if (_state.value.sleepTimerEndsAtMs == null && !_state.value.sleepAfterTrack) return
-        clearSleepTimer()
-        showMessage("Sleep timer off")
-    }
-
-    private fun clearSleepTimer() {
-        sleepJob?.cancel()
-        sleepJob = null
-        _state.update { it.copy(sleepTimerEndsAtMs = null, sleepAfterTrack = false) }
-        settings.setSleepTimer(0L, afterTrack = false)
-    }
-
-    /**
-     * A manual action never re-targets a timer silently: an armed after-track timer is disarmed
-     * with a word when the listener skips, picks a queue position, or starts a new queue. The
-     * timed timer is wall-clock and keeps running, as documented.
-     */
-    private fun disarmAfterTrackOnManualAction() {
-        if (!_state.value.sleepAfterTrack) return
-        clearSleepTimer()
-        showMessage("Sleep timer off")
-    }
-
-    /**
-     * Re-arm a persisted timer after a process restart. A timed timer that expired while the
-     * process was dead is dropped silently — nothing was playing to pause — and an after-track
-     * flag is restored as armed, applying to whatever plays next.
-     */
-    private fun restoreSleepTimer() {
-        val endsAt = settings.sleepTimerEndsAtMs.value
-        val afterTrack = settings.sleepAfterTrack.value
-        if (afterTrack) {
-            _state.update { it.copy(sleepAfterTrack = true) }
-        }
-        if (endsAt <= 0L) return
-        val remaining = endsAt - System.currentTimeMillis()
-        if (remaining <= 0L) {
-            settings.setSleepTimer(0L, afterTrack)
-            return
-        }
-        _state.update { it.copy(sleepTimerEndsAtMs = endsAt) }
-        sleepJob = mainScope.launch {
-            delay(remaining)
-            finishSleepTimer()
-        }
-    }
-
-    /**
-     * The timer fired: stop and say so, once. Clearing the flags first makes every hook that can
-     * reach this idempotent — a transition and a queue-end arriving together only pause once.
-     */
-    private fun finishSleepTimer() {
-        sleepJob = null
-        settings.setSleepTimer(0L, afterTrack = false)
-        _state.update {
-            it.copy(
-                sleepTimerEndsAtMs = null,
-                sleepAfterTrack = false,
-                message = "Sleep timer ended — playback paused",
-            )
-        }
-        controller?.pause()
-    }
-
     /**
      * Put [track] straight after the one playing, without disturbing the rest of the queue.
      *
@@ -995,10 +866,7 @@ class PlaybackConnection @Inject constructor(
         return true
     }
 
-    fun playAt(position: Int) {
-        disarmAfterTrackOnManualAction()
-        playLogical(position)
-    }
+    fun playAt(position: Int) = playLogical(position)
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
 

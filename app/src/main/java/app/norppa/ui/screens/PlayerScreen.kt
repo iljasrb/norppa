@@ -64,8 +64,6 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -464,14 +462,6 @@ fun PlayerScreen(
                     onRepeat = playback::toggleRepeat,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 )
-                SleepTimerPill(
-                    endsAtMs = state.sleepTimerEndsAtMs,
-                    afterTrack = state.sleepAfterTrack,
-                    onSetMinutes = playback::setSleepTimer,
-                    onAfterTrack = playback::setSleepAfterTrack,
-                    onCancel = playback::cancelSleepTimer,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                )
             }
         }
 
@@ -743,26 +733,24 @@ private fun QueuePane(
     ) {
         if (current != null) {
             item(key = "queue-current") {
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    Column(Modifier.padding(top = 6.dp)) {
-                        SectionHeader("Now playing")
-                        AnimatedContent(
-                            targetState = current,
-                            contentKey = { Triple(it.id, it.title, it.artist) },
-                            transitionSpec = { wordChange() },
-                            label = "Current queue track",
-                        ) { shown ->
-                            TrackRow(
-                                track = shown,
-                                isCurrent = true,
-                                isPlaying = isPlaying && shown.id == current.id,
-                                onClick = { if (shown.id == current.id) onPlayAt(playing) },
-                            )
-                        }
+                // No card under the current track: the row carries the same built-in screen padding
+                // as the up-next rows below, and reserves the same handle room on the right, so the
+                // two lists read as one column with even margins.
+                Column {
+                    SectionHeader("Now playing")
+                    AnimatedContent(
+                        targetState = current,
+                        contentKey = { Triple(it.id, it.title, it.artist) },
+                        transitionSpec = { wordChange() },
+                        label = "Current queue track",
+                    ) { shown ->
+                        TrackRow(
+                            track = shown,
+                            isCurrent = true,
+                            isPlaying = isPlaying && shown.id == current.id,
+                            onClick = { if (shown.id == current.id) onPlayAt(playing) },
+                            trailing = { Spacer(Modifier.width(HandleRoom)) },
+                        )
                     }
                 }
             }
@@ -1399,87 +1387,6 @@ private fun togglePressScale(interaction: MutableInteractionSource): Float {
         animationSpec = TransportSpring,
         label = "Toggle press",
     ).value
-}
-
-/** The durations a sleep timer offers, in minutes. */
-private val SleepTimerMinutes = listOf(5, 10, 15, 30, 45, 60)
-
-/**
- * The sleep timer as one pill under shuffle and repeat. The label counts down while a timed
- * timer runs — the position ticker recomposes the player twice a second, which is plenty for a
- * minute-granularity label — and the menu offers the durations plus "end of this track", the
- * choice for falling asleep to one more song rather than a clock.
- */
-@Composable
-private fun SleepTimerPill(
-    endsAtMs: Long?,
-    afterTrack: Boolean,
-    onSetMinutes: (Int) -> Unit,
-    onAfterTrack: () -> Unit,
-    onCancel: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var menu by remember { mutableStateOf(false) }
-    val active = endsAtMs != null || afterTrack
-    val minutesLeft = endsAtMs?.let {
-        ((it - System.currentTimeMillis()) / 60_000L + 1).coerceAtLeast(1L)
-    }
-    val label = when {
-        afterTrack -> "Sleep after this track"
-        minutesLeft != null -> "Sleep timer, $minutesLeft min left"
-        else -> "Sleep timer"
-    }
-    Box(modifier) {
-        ActionPill(
-            label = label,
-            onClick = { menu = true },
-            modifier = Modifier.fillMaxWidth(),
-            selected = active,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    Icons.Filled.Bedtime,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-            }
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            if (active) {
-                DropdownMenuItem(
-                    text = { Text("Turn off") },
-                    onClick = {
-                        menu = false
-                        onCancel()
-                    },
-                    leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null) },
-                )
-            }
-            SleepTimerMinutes.forEach { minutes ->
-                DropdownMenuItem(
-                    text = { Text("$minutes minutes") },
-                    onClick = {
-                        menu = false
-                        onSetMinutes(minutes)
-                    },
-                )
-            }
-            DropdownMenuItem(
-                text = { Text("End of this track") },
-                onClick = {
-                    menu = false
-                    onAfterTrack()
-                },
-                leadingIcon = {
-                    if (afterTrack) Icon(Icons.Filled.Check, contentDescription = null)
-                },
-            )
-        }
-    }
 }
 
 @Composable
