@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
@@ -43,8 +43,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
+import app.norppa.ui.LocalSession
 import app.norppa.ui.components.Artwork
-import app.norppa.ui.components.OpenInBrowserButton
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LoadingBox
 import app.norppa.ui.components.ShareButton
@@ -61,6 +61,7 @@ fun PlaylistScreen(
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
     val playbackState by playback.state.collectAsStateWithLifecycle()
+    val signedIn by LocalSession.current.loggedIn.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
     val playlist = state.playlist
     var editMenu by remember { mutableStateOf(false) }
@@ -124,26 +125,28 @@ fun PlaylistScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 Spacer(Modifier.weight(1f))
-                // A playlist or album is a page on the site, so it can be shared and opened there.
-                // A generated mix has no permalink and both buttons disappear with it.
+                // A playlist or album is a page on the site, so it can be shared.
+                // A generated mix has no permalink and the button disappears with it.
                 ShareButton(playlist?.permalink_url, playlist?.title)
-                OpenInBrowserButton(playlist?.permalink_url)
                 // Reposting is not editing: the menu is offered for any playlist or album this page
-                // can show, while rename/private/delete stay with the owner's own list.
-                Box {
-                    IconButton(onClick = { repostMenu = true }) {
-                        Icon(Icons.Filled.Repeat, contentDescription = "Repost")
-                    }
-                    DropdownMenu(expanded = repostMenu, onDismissRequest = { repostMenu = false }) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(if (state.reposted) "Remove repost" else "Repost to your profile")
-                            },
-                            onClick = {
-                                repostMenu = false
-                                viewModel.toggleRepost()
-                            },
-                        )
+                // can show, while rename/private/delete stay with the owner's own list. Guests get
+                // no repost button — the write needs an account, so it is not drawn at all.
+                if (signedIn) {
+                    Box {
+                        IconButton(onClick = { repostMenu = true }) {
+                            Icon(Icons.Filled.Repeat, contentDescription = "Repost")
+                        }
+                        DropdownMenu(expanded = repostMenu, onDismissRequest = { repostMenu = false }) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (state.reposted) "Remove repost" else "Repost to your profile")
+                                },
+                                onClick = {
+                                    repostMenu = false
+                                    viewModel.toggleRepost()
+                                },
+                            )
+                        }
                     }
                 }
                 if (state.owned) {
@@ -213,13 +216,13 @@ fun PlaylistScreen(
         when {
             state.loading -> item { LoadingBox() }
             state.tracks.isEmpty() -> item { EmptyState("This playlist is empty") }
-            else -> items(state.tracks, key = { it.id }) { track ->
+            else -> itemsIndexed(state.tracks, key = { _, track -> track.id }) { index, track ->
                 TrackRow(
                     track = track,
                     modifier = Modifier.animateItem(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
-                    onClick = { actions.play(state.tracks, state.tracks.indexOf(track), false) },
+                    onClick = { actions.play(state.tracks, index, false) },
                     trailing = if (state.owned) {
                         { RowMenu(onRemove = { viewModel.removeTrack(track) }) }
                     } else {

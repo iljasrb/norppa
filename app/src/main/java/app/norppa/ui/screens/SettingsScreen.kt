@@ -1,7 +1,5 @@
 package app.norppa.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -55,6 +53,7 @@ import app.norppa.R
 import app.norppa.data.LogExport
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.formatCount
+import app.norppa.ui.components.openExternal
 import app.norppa.ui.theme.Dimens
 
 @Composable
@@ -258,10 +257,7 @@ private fun AboutSection() {
     var unbrowsable by remember { mutableStateOf<String?>(null) }
     fun open(url: String) {
         // A phone without a browser should still get the address instead of a dead tap.
-        val launched = runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }.isSuccess
-        if (!launched) unbrowsable = url
+        if (!openExternal(context, url)) unbrowsable = url
     }
 
     unbrowsable?.let { url ->

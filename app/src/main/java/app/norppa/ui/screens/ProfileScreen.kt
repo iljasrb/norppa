@@ -1,6 +1,5 @@
 package app.norppa.ui.screens
 
-import android.content.Intent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +24,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.FilledTonalButton
@@ -50,7 +50,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.data.model.WebProfile
@@ -62,11 +61,12 @@ import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.CollectionCard
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LoadingBox
-import app.norppa.ui.components.OpenInBrowserButton
 import app.norppa.ui.components.SectionHeader
+import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.TrackTableRow
 import app.norppa.ui.components.countLabel
 import app.norppa.ui.components.formatCount
+import app.norppa.ui.components.openExternal
 import app.norppa.ui.theme.Dimens
 
 /**
@@ -115,13 +115,22 @@ fun ProfileScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 Spacer(Modifier.weight(1f))
-                // The profile's own page, for the things this app cannot do (follow from the site,
-                // message the account, buy the release).
-                OpenInBrowserButton(state.user?.pageUrl)
+                // The profile's own page, handed to whatever app the listener shares it to.
+                ShareButton(state.user?.pageUrl, state.user?.displayName)
             }
         }
 
-        item { ProfileHeader(state, viewModel::toggleFollow) }
+        item {
+            ProfileHeader(
+                state = state,
+                onFollow = viewModel::toggleFollow,
+                // A station needs something to seed it with: the chart is that seed, so the
+                // button only exists once the popular tracks have loaded.
+                onStartStation = state.popular.takeIf { it.isNotEmpty() }?.let { popular ->
+                    { playback.startArtistStation(popular) }
+                },
+            )
+        }
 
         // The chart first: what this act is known for is the reason most profiles are opened.
         if (state.popular.isNotEmpty()) {
@@ -207,7 +216,15 @@ fun ProfileScreen(
                 item { DescriptionCard(description) }
             }
             if (state.links.isNotEmpty()) {
-                item { LinksCard(state.links) { url -> context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) } }
+                item {
+                    LinksCard(state.links) { url ->
+                        // The same guarded opener Settings uses: a phone without a browser gets a
+                        // word instead of a crash.
+                        if (!openExternal(context, url)) {
+                            playback.showMessage("No browser on this phone — $url")
+                        }
+                    }
+                }
             }
         }
 
@@ -232,7 +249,12 @@ private const val POPULAR_ROWS = 5
 private const val DESCRIPTION_PREVIEW = 240
 
 @Composable
-private fun ProfileHeader(state: ProfileUiState, onFollow: () -> Unit) {
+private fun ProfileHeader(
+    state: ProfileUiState,
+    onFollow: () -> Unit,
+    /** Offered when the profile has popular tracks to seed an endless station with. */
+    onStartStation: (() -> Unit)?,
+) {
     val user = state.user
     Column(Modifier.padding(horizontal = Dimens.screenPadding)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -278,16 +300,31 @@ private fun ProfileHeader(state: ProfileUiState, onFollow: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (!state.isMine && user != null) {
+                if ((!state.isMine && user != null) || onStartStation != null) {
                     Spacer(Modifier.height(8.dp))
-                    FilledTonalButton(onClick = onFollow) {
-                        Icon(
-                            if (state.following) Icons.Filled.Check else Icons.Filled.Person,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (state.following) "Following" else "Follow")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        onStartStation?.let { start ->
+                            FilledTonalButton(onClick = start) {
+                                Icon(
+                                    Icons.Filled.Radio,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Station")
+                            }
+                        }
+                        if (!state.isMine && user != null) {
+                            FilledTonalButton(onClick = onFollow) {
+                                Icon(
+                                    if (state.following) Icons.Filled.Check else Icons.Filled.Person,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (state.following) "Following" else "Follow")
+                            }
+                        }
                     }
                 }
             }

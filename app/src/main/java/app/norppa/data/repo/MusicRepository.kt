@@ -285,17 +285,17 @@ class MusicRepository @Inject constructor(
     }
 
     /** The albums an account released: playlists with `is_album`, on their own profile tab. */
-    suspend fun userAlbums(id: Long): List<Playlist> = withContext(Dispatchers.IO) {
-        runCatching { api.userAlbums(id).collection }.getOrDefault(emptyList())
+    suspend fun userAlbums(id: Long, limit: Int = 20, offset: Int = 0): List<Playlist> = withContext(Dispatchers.IO) {
+        runCatching { api.userAlbums(id, limit, offset).collection }.getOrDefault(emptyList())
     }
 
     /**
      * The playlists an account made, minus the albums. `/playlists` mixes both, so a profile that
      * draws the two tabs side by side would list every album twice.
      */
-    suspend fun userPlaylistsOnly(id: Long): List<Playlist> = withContext(Dispatchers.IO) {
-        val answer = runCatching { api.userPlaylistsWithoutAlbums(id) }.getOrNull()
-            ?: return@withContext runCatching { api.userPlaylists(id).collection }
+    suspend fun userPlaylistsOnly(id: Long, limit: Int = 20, offset: Int = 0): List<Playlist> = withContext(Dispatchers.IO) {
+        val answer = runCatching { api.userPlaylistsWithoutAlbums(id, limit, offset) }.getOrNull()
+            ?: return@withContext runCatching { api.userPlaylists(id, limit, offset).collection }
                 .getOrDefault(emptyList())
                 .filterNot { it.isAlbum }
         answer.collection

@@ -52,7 +52,7 @@ import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LikeButton
 import app.norppa.ui.components.LoadingBox
-import app.norppa.ui.components.OpenInBrowserButton
+import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.SoundCloudPages
 import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.trackCountLabel
@@ -203,10 +203,12 @@ fun LikedTracksScreen(
                         }
                     }
                 }
-                // Your likes are a page of your own library on the site, and only your own: a guest
-                // has nothing there, so the button is not drawn at all.
-                OpenInBrowserButton(
+                // Your likes are a page of your own library on the site, and only your own: an empty
+                // list has nothing to share, so the button is not drawn at all. Titled so the link
+                // does not arrive indistinguishable from the playlists one.
+                ShareButton(
                     SoundCloudPages.LIBRARY.takeIf { state.tracks.isNotEmpty() },
+                    "Your likes",
                 )
             }
         }

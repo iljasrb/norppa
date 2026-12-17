@@ -3,7 +3,6 @@ package app.norppa.ui.components
 import android.content.Context
 import android.content.Intent
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -14,12 +13,13 @@ import androidx.core.net.toUri
 import app.norppa.data.model.User
 
 /**
- * Leaving the app on purpose: sharing a link, and opening the site's own page in a browser.
+ * Leaving the app on purpose: sharing a link.
  *
- * Both are the same shape on every screen — an icon that does the one thing, and disappears where
- * there is no address to act on rather than sitting there dead. A page the site does not have (a
- * guest's likes, a generated mix) simply draws no button, which is why every entry point here takes a
- * nullable address.
+ * The same shape on every screen — an icon that does the one thing, and disappears where there is
+ * no address to act on rather than sitting there dead. A page the site does not have (a guest's
+ * likes, a generated mix) simply draws no button, which is why every entry point here takes a
+ * nullable address. The link goes to the system share sheet rather than a browser: the listener
+ * picks the app, and «open in browser» is one of the choices the sheet already offers.
  */
 fun shareLink(context: Context, url: String?, title: String? = null) {
     val link = url?.takeIf { it.isNotBlank() } ?: return
@@ -28,12 +28,6 @@ fun shareLink(context: Context, url: String?, title: String? = null) {
         .putExtra(Intent.EXTRA_TEXT, link)
     title?.takeIf { it.isNotBlank() }?.let { send.putExtra(Intent.EXTRA_SUBJECT, it) }
     context.startActivity(Intent.createChooser(send, null))
-}
-
-fun openInBrowser(context: Context, url: String?) {
-    val link = url?.takeIf { it.isNotBlank() } ?: return
-    // A phone with no browser installed should do nothing, not crash the page it was opened from.
-    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, link.toUri())) }
 }
 
 /** Share [url], or nothing at all when there is no address to share. */
@@ -46,14 +40,16 @@ fun ShareButton(url: String?, title: String? = null, modifier: Modifier = Modifi
     }
 }
 
-/** Open [url] in the phone's browser, or nothing at all when there is no address. */
-@Composable
-fun OpenInBrowserButton(url: String?, modifier: Modifier = Modifier) {
-    if (url.isNullOrBlank()) return
-    val context = LocalContext.current
-    IconButton(onClick = { openInBrowser(context, url) }, modifier = modifier) {
-        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Open in browser")
-    }
+/**
+ * Open [url] in a browser, returning false when the phone has none to hand it to. One guarded
+ * implementation for every external link: an unguarded ACTION_VIEW throws
+ * ActivityNotFoundException on a phone without a browser, which used to crash the profile page.
+ */
+fun openExternal(context: Context, url: String?): Boolean {
+    val link = url?.takeIf { it.isNotBlank() } ?: return false
+    return runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, link.toUri()))
+    }.isSuccess
 }
 
 /**

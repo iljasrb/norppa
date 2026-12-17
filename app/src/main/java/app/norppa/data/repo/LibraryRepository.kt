@@ -84,8 +84,13 @@ class LibraryRepository @Inject constructor(
 
     fun isLiked(trackId: Long): Boolean = trackId in _likedIds.value
 
-    /** Whether there is an account to write as. A write without one is refused before it is sent. */
-    fun isSignedIn(): Boolean = session.userId.value != null
+    /**
+     * Whether there is an account to write as. One predicate for the whole app — the session's
+     * loggedIn flag every screen gates on — so a feature never hides for a session another feature
+     * accepts. (The userId guards inside the write functions stay: they are data the API path
+     * needs, not a second opinion about the session.)
+     */
+    fun isSignedIn(): Boolean = session.loggedIn.value
 
     fun isReposted(trackId: Long): Boolean = trackId in _repostedIds.value
 
@@ -164,6 +169,10 @@ class LibraryRepository @Inject constructor(
     suspend fun setLiked(track: Track, liked: Boolean): Boolean = withContext(Dispatchers.IO) {
         val me = session.userId.value ?: return@withContext false
         music.cacheTracks(listOf(track))
+        // Remember the stamp the row carried: a rollback must restore it exactly, because likes
+        // are ordered by likedAt and re-stamping with now would jump a refused unlike to the top
+        // of the Newest-first list.
+        val previousLikedAt = db.likedAt(track.id)
         db.setLiked(track.id, liked, System.currentTimeMillis())
 
         val path = "https://api-v2.soundcloud.com/users/$me/track_likes/${track.id}"
@@ -199,7 +208,7 @@ class LibraryRepository @Inject constructor(
             }
         }
         val ok = writeWithRetries { once() }
-        if (!ok) db.setLiked(track.id, !liked, System.currentTimeMillis())
+        if (!ok) db.setLiked(track.id, !liked, previousLikedAt ?: 0L)
         normalizer.invalidate()
         ok
     }
@@ -399,7 +408,18 @@ class LibraryRepository @Inject constructor(
 
     suspend fun myPlaylists(): List<Playlist> = withContext(Dispatchers.IO) {
         val me = session.userId.value ?: return@withContext emptyList()
-        runCatching { api.userPlaylists(me, limit = 50).collection }.getOrDefault(emptyList())
+        // Paged like the likes sync: a single 50-row call silently truncated every account with
+        // more playlists than that, in the library and in the add-to-playlist dialog alike.
+        val all = mutableListOf<Playlist>()
+        var offset = 0
+        var guard = 0
+        while (guard++ < 20) {
+            val page = runCatching { api.userPlaylists(me, limit = 50, offset = offset) }.getOrNull() ?: break
+            all += page.collection
+            if (page.next_href == null || page.collection.size < 50) break
+            offset += page.collection.size
+        }
+        all
     }
 
     /** Create a playlist with the web player's numeric track IDs and use the returned playlist. */

@@ -36,6 +36,18 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
     val deviceRecents: StateFlow<Boolean> = _deviceRecents.asStateFlow()
 
     /**
+     * The wall-clock moment a timed sleep timer pauses playback, 0 when none is set. Persisted so a
+     * timer survives the process dying — a timer is precisely the thing a listener expects to
+     * outlive the app.
+     */
+    private val _sleepTimerEndsAtMs = MutableStateFlow(prefs.getLong(KEY_SLEEP_ENDS_AT, 0L))
+    val sleepTimerEndsAtMs: StateFlow<Long> = _sleepTimerEndsAtMs.asStateFlow()
+
+    /** Pause when the current track ends; persisted with the timed timer above. */
+    private val _sleepAfterTrack = MutableStateFlow(prefs.getBoolean(KEY_SLEEP_AFTER_TRACK, false))
+    val sleepAfterTrack: StateFlow<Boolean> = _sleepAfterTrack.asStateFlow()
+
+    /**
      * On (default): the master switch for scrobbling. Off: nothing is sent — no now-playing, no
      * scrobble — and smart scrobbling is off with it, so titles go out exactly as uploaded.
      */
@@ -115,6 +127,15 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         _deviceRecents.value = enabled
     }
 
+    fun setSleepTimer(endsAtMs: Long, afterTrack: Boolean) {
+        prefs.edit()
+            .putLong(KEY_SLEEP_ENDS_AT, endsAtMs)
+            .putBoolean(KEY_SLEEP_AFTER_TRACK, afterTrack)
+            .apply()
+        _sleepTimerEndsAtMs.value = endsAtMs
+        _sleepAfterTrack.value = afterTrack
+    }
+
     fun setStationMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_STATION, enabled).apply()
         _stationMode.value = enabled
@@ -129,6 +150,8 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         const val KEY_STATION = "station_mode"
         const val KEY_CONTINUE = "continue_after_queue"
         const val KEY_DEVICE_RECENTS = "device_recents"
+        const val KEY_SLEEP_ENDS_AT = "sleep_timer_ends_at"
+        const val KEY_SLEEP_AFTER_TRACK = "sleep_after_track"
         const val KEY_SCROBBLING = "scrobbling_enabled"
         const val KEY_NOW_PLAYING = "scrobble_now_playing"
         const val KEY_SCROBBLE_PERCENT = "scrobble_percent"

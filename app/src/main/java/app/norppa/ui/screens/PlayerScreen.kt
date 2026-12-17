@@ -64,6 +64,8 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -77,6 +79,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
@@ -404,6 +407,7 @@ fun PlayerScreen(
             onToggle = playback::togglePlayPause,
             onLike = { viewModel.toggleLike(track) },
             onNext = playback::next,
+            showLike = signedIn,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
     }
@@ -431,7 +435,7 @@ fun PlayerScreen(
                 TrackActions(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     track = track,
-                    onAddToPlaylist = { playlistTrack = track },
+                    onAddToPlaylist = if (signedIn) ({ playlistTrack = track }) else null,
                     onComments = {
                         showComments = true
                         commentsViewModel.load(track.id, track.comment_count ?: 0L)
@@ -447,17 +451,25 @@ fun PlayerScreen(
                     onDetails = { showDetails = true },
                     reposted = track.id in repostedIds,
                     repostBusy = repostBusy,
-                    onRepost = { viewModel.toggleRepost(track) },
-                    onRepostWithCaption = {
+                    onRepost = if (signedIn) ({ viewModel.toggleRepost(track) }) else null,
+                    onRepostWithCaption = if (signedIn) ({
                         captionDraft = ""
                         captionFor = track
-                    },
+                    }) else null,
                 )
                 ShuffleRepeatGroup(
                     shuffle = state.shuffle,
                     repeatAll = state.repeatAll,
                     onShuffle = playback::toggleShuffle,
                     onRepeat = playback::toggleRepeat,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
+                SleepTimerPill(
+                    endsAtMs = state.sleepTimerEndsAtMs,
+                    afterTrack = state.sleepAfterTrack,
+                    onSetMinutes = playback::setSleepTimer,
+                    onAfterTrack = playback::setSleepAfterTrack,
+                    onCancel = playback::cancelSleepTimer,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 )
             }
@@ -508,12 +520,14 @@ fun PlayerScreen(
                                 actions.openArtist(artistId)
                                 onBack()
                             },
+                            onStartStation = { playback.startTrackStation(track) },
                             reposted = track.id in repostedIds,
                             onToggleRepost = { viewModel.toggleRepost(track) },
                             onRepostWithCaption = {
                                 captionDraft = ""
                                 captionFor = track
                             },
+                            showRepost = signedIn,
                         )
                     }
                 }
@@ -548,15 +562,19 @@ private val PlayerSectionGap = 12.dp
 private fun NowPlayingPane(
     track: Track,
     onOpenArtist: (Long) -> Unit,
+    onStartStation: () -> Unit,
     reposted: Boolean,
     onToggleRepost: () -> Unit,
     onRepostWithCaption: () -> Unit,
+    /** Guests get no repost items: the write needs an account. */
+    showRepost: Boolean = true,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val boundedHeight = constraints.hasBoundedHeight
         val heightCap = LocalConfiguration.current.screenHeightDp.dp * 0.42f
         var coverMenu by remember(track.id) { mutableStateOf(false) }
         val context = LocalContext.current
+        val permalink = TrackLinks.permalink(track)
         Column(
             Modifier.fillMaxWidth().then(if (boundedHeight) Modifier.fillMaxHeight() else Modifier),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -584,6 +602,14 @@ private fun NowPlayingPane(
                             .combinedClickable(onClick = {}, onLongClick = { coverMenu = true }),
                     )
                     DropdownMenu(expanded = coverMenu, onDismissRequest = { coverMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Start station") },
+                            onClick = {
+                                coverMenu = false
+                                onStartStation()
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Radio, contentDescription = null) },
+                        )
                         if (track.user != null) {
                             DropdownMenuItem(
                                 text = { Text("Go to artist") },
@@ -594,32 +620,38 @@ private fun NowPlayingPane(
                                 leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
                             )
                         }
-                        DropdownMenuItem(
-                            text = { Text(if (reposted) "Remove repost" else "Repost") },
-                            onClick = {
-                                coverMenu = false
-                                onToggleRepost()
-                            },
-                            leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null) },
-                        )
-                        // A caption is part of the repost, so it is only offered when there is a repost
-                        // to hang it on — or when reposting with a caption creates it.
-                        DropdownMenuItem(
-                            text = { Text("Repost with a caption…") },
-                            onClick = {
-                                coverMenu = false
-                                onRepostWithCaption()
-                            },
-                            leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null) },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Share track") },
-                            onClick = {
-                                coverMenu = false
-                                shareLink(context, TrackLinks.permalink(track), track.title)
-                            },
-                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                        )
+                        if (showRepost) {
+                            DropdownMenuItem(
+                                text = { Text(if (reposted) "Remove repost" else "Repost") },
+                                onClick = {
+                                    coverMenu = false
+                                    onToggleRepost()
+                                },
+                                leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null) },
+                            )
+                            // A caption is part of the repost, so it is only offered when there is a
+                            // repost to hang it on — or when reposting with a caption creates it.
+                            DropdownMenuItem(
+                                text = { Text("Repost with a caption…") },
+                                onClick = {
+                                    coverMenu = false
+                                    onRepostWithCaption()
+                                },
+                                leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null) },
+                            )
+                        }
+                        // No permalink, no share item: a dead entry that silently does nothing is
+                        // worse than no entry, which is the contract every share button keeps.
+                        if (permalink != null) {
+                            DropdownMenuItem(
+                                text = { Text("Share track") },
+                                onClick = {
+                                    coverMenu = false
+                                    shareLink(context, permalink, track.title)
+                                },
+                                leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                            )
+                        }
                     }
                 }
             }
@@ -912,7 +944,8 @@ private fun SeekBlock(
 private fun TrackActions(
     modifier: Modifier,
     track: Track,
-    onAddToPlaylist: () -> Unit,
+    /** Null hides the action — the guest gate: these writes need an account. */
+    onAddToPlaylist: (() -> Unit)?,
     onComments: () -> Unit,
     commentCount: Long,
     download: DownloadStatus?,
@@ -925,8 +958,8 @@ private fun TrackActions(
     onDetails: () -> Unit,
     reposted: Boolean,
     repostBusy: Boolean,
-    onRepost: () -> Unit,
-    onRepostWithCaption: () -> Unit,
+    onRepost: (() -> Unit)?,
+    onRepostWithCaption: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val permalink = TrackLinks.permalink(track)
@@ -1020,45 +1053,51 @@ private fun TrackActions(
                 }
             }
 
-            ActionPill(label = "Add to playlist", onClick = onAddToPlaylist, modifier = Modifier.weight(1f)) {
-                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(20.dp))
+            onAddToPlaylist?.let { addToPlaylist ->
+                ActionPill(label = "Add to playlist", onClick = addToPlaylist, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(20.dp))
+                }
             }
 
-            Box(Modifier.weight(1f)) {
-                ActionPill(
-                    label = when {
-                        repostBusy -> "Updating repost"
-                        reposted -> "Reposted, repost options"
-                        else -> "Repost options"
-                    },
-                    onClick = { repostMenu = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    selected = reposted,
-                    enabled = !repostBusy,
-                ) {
-                    if (repostBusy) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(20.dp))
+            val repost = onRepost
+            val repostCaption = onRepostWithCaption
+            if (repost != null && repostCaption != null) {
+                Box(Modifier.weight(1f)) {
+                    ActionPill(
+                        label = when {
+                            repostBusy -> "Updating repost"
+                            reposted -> "Reposted, repost options"
+                            else -> "Repost options"
+                        },
+                        onClick = { repostMenu = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        selected = reposted,
+                        enabled = !repostBusy,
+                    ) {
+                        if (repostBusy) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(20.dp))
+                        }
                     }
-                }
-                DropdownMenu(expanded = repostMenu, onDismissRequest = { repostMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text(if (reposted) "Remove repost" else "Repost") },
-                        leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null) },
-                        onClick = {
-                            repostMenu = false
-                            onRepost()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Repost with a caption…") },
-                        leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null) },
-                        onClick = {
-                            repostMenu = false
-                            onRepostWithCaption()
-                        },
-                    )
+                    DropdownMenu(expanded = repostMenu, onDismissRequest = { repostMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (reposted) "Remove repost" else "Repost") },
+                            leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null) },
+                            onClick = {
+                                repostMenu = false
+                                repost()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Repost with a caption…") },
+                            leadingIcon = { Icon(Icons.Filled.EditNote, contentDescription = null) },
+                            onClick = {
+                                repostMenu = false
+                                repostCaption()
+                            },
+                        )
+                    }
                 }
             }
 
@@ -1203,15 +1242,30 @@ private fun SoftCircle(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    // The same spring press every other player button carries; without it the close button was
+    // the one control in the top bar that answered a tap with nothing but the click itself.
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale = animateFloatAsState(
+        if (pressed) 0.9f else 1f,
+        animationSpec = TransportSpring,
+        label = "SoftCircle press",
+    )
     Surface(
         onClick = onClick,
+        interactionSource = interaction,
         modifier = modifier,
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
         Box(
-            Modifier.padding(horizontal = 13.dp),
+            Modifier
+                .padding(horizontal = 13.dp)
+                .graphicsLayer {
+                    scaleX = scale.value
+                    scaleY = scale.value
+                },
             contentAlignment = Alignment.Center,
         ) { content() }
     }
@@ -1228,6 +1282,10 @@ private fun PaneSegments(
     onSelect: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val trackInteraction = remember { MutableInteractionSource() }
+    val queueInteraction = remember { MutableInteractionSource() }
+    val trackPress = togglePressScale(trackInteraction)
+    val queuePress = togglePressScale(queueInteraction)
     ButtonGroup(
         overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
         modifier = modifier.height(52.dp),
@@ -1242,11 +1300,20 @@ private fun PaneSegments(
                     modifier = Modifier.height(52.dp),
                     shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
                     colors = ShuffleRepeatColors,
+                    interactionSource = trackInteraction,
                     icon = {
-                        PaneIcon(Icons.Filled.Headphones, selected = !showQueue)
+                        PaneIcon(Icons.Filled.Headphones, selected = !showQueue, pressScale = trackPress)
                     },
                 ) {
-                    Text("Track", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Text(
+                        "Track",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = trackPress
+                            scaleY = trackPress
+                        },
+                    )
                 }
             },
             menuContent = { menuState ->
@@ -1268,11 +1335,24 @@ private fun PaneSegments(
                     modifier = Modifier.height(52.dp),
                     shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
                     colors = ShuffleRepeatColors,
+                    interactionSource = queueInteraction,
                     icon = {
-                        PaneIcon(Icons.AutoMirrored.Filled.QueueMusic, selected = showQueue)
+                        PaneIcon(
+                            Icons.AutoMirrored.Filled.QueueMusic,
+                            selected = showQueue,
+                            pressScale = queuePress,
+                        )
                     },
                 ) {
-                    Text("Queue", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Text(
+                        "Queue",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = queuePress
+                            scaleY = queuePress
+                        },
+                    )
                 }
             },
             menuContent = { menuState ->
@@ -1290,7 +1370,7 @@ private fun PaneSegments(
 }
 
 @Composable
-private fun PaneIcon(icon: ImageVector, selected: Boolean) {
+private fun PaneIcon(icon: ImageVector, selected: Boolean, pressScale: Float = 1f) {
     val scale = animateFloatAsState(
         if (selected) 1.12f else 0.94f,
         animationSpec = TransportSpring,
@@ -1300,10 +1380,106 @@ private fun PaneIcon(icon: ImageVector, selected: Boolean) {
         icon,
         contentDescription = null,
         modifier = Modifier.size(ButtonDefaults.IconSize).graphicsLayer {
-            scaleX = scale.value
-            scaleY = scale.value
+            scaleX = scale.value * pressScale
+            scaleY = scale.value * pressScale
         },
     )
+}
+
+/**
+ * The press scale the player's toggle buttons share: a quick spring down while the finger rests
+ * on the button. Applied to the icon and the word rather than the container, so a connected pair
+ * still reads as one shape — the group's outline never moves under the finger.
+ */
+@Composable
+private fun togglePressScale(interaction: MutableInteractionSource): Float {
+    val pressed by interaction.collectIsPressedAsState()
+    return animateFloatAsState(
+        if (pressed) 0.92f else 1f,
+        animationSpec = TransportSpring,
+        label = "Toggle press",
+    ).value
+}
+
+/** The durations a sleep timer offers, in minutes. */
+private val SleepTimerMinutes = listOf(5, 10, 15, 30, 45, 60)
+
+/**
+ * The sleep timer as one pill under shuffle and repeat. The label counts down while a timed
+ * timer runs — the position ticker recomposes the player twice a second, which is plenty for a
+ * minute-granularity label — and the menu offers the durations plus "end of this track", the
+ * choice for falling asleep to one more song rather than a clock.
+ */
+@Composable
+private fun SleepTimerPill(
+    endsAtMs: Long?,
+    afterTrack: Boolean,
+    onSetMinutes: (Int) -> Unit,
+    onAfterTrack: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var menu by remember { mutableStateOf(false) }
+    val active = endsAtMs != null || afterTrack
+    val minutesLeft = endsAtMs?.let {
+        ((it - System.currentTimeMillis()) / 60_000L + 1).coerceAtLeast(1L)
+    }
+    val label = when {
+        afterTrack -> "Sleep after this track"
+        minutesLeft != null -> "Sleep timer, $minutesLeft min left"
+        else -> "Sleep timer"
+    }
+    Box(modifier) {
+        ActionPill(
+            label = label,
+            onClick = { menu = true },
+            modifier = Modifier.fillMaxWidth(),
+            selected = active,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Bedtime,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (active) {
+                DropdownMenuItem(
+                    text = { Text("Turn off") },
+                    onClick = {
+                        menu = false
+                        onCancel()
+                    },
+                    leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null) },
+                )
+            }
+            SleepTimerMinutes.forEach { minutes ->
+                DropdownMenuItem(
+                    text = { Text("$minutes minutes") },
+                    onClick = {
+                        menu = false
+                        onSetMinutes(minutes)
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("End of this track") },
+                onClick = {
+                    menu = false
+                    onAfterTrack()
+                },
+                leadingIcon = {
+                    if (afterTrack) Icon(Icons.Filled.Check, contentDescription = null)
+                },
+            )
+        }
+    }
 }
 
 @Composable
@@ -1314,6 +1490,10 @@ private fun ShuffleRepeatGroup(
     onRepeat: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val shuffleInteraction = remember { MutableInteractionSource() }
+    val repeatInteraction = remember { MutableInteractionSource() }
+    val shufflePress = togglePressScale(shuffleInteraction)
+    val repeatPress = togglePressScale(repeatInteraction)
     ButtonGroup(
         overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
         modifier = modifier.height(52.dp),
@@ -1330,15 +1510,27 @@ private fun ShuffleRepeatGroup(
                         .height(52.dp),
                     shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
                     colors = ShuffleRepeatColors,
+                    interactionSource = shuffleInteraction,
                     icon = {
                         Icon(
                             Icons.Filled.Shuffle,
                             contentDescription = null,
-                            modifier = Modifier.size(ButtonDefaults.IconSize),
+                            modifier = Modifier.size(ButtonDefaults.IconSize).graphicsLayer {
+                                scaleX = shufflePress
+                                scaleY = shufflePress
+                            },
                         )
                     },
                 ) {
-                    Text("Shuffle", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Text(
+                        "Shuffle",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = shufflePress
+                            scaleY = shufflePress
+                        },
+                    )
                 }
             },
             menuContent = { menuState ->
@@ -1362,15 +1554,27 @@ private fun ShuffleRepeatGroup(
                         .height(52.dp),
                     shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
                     colors = ShuffleRepeatColors,
+                    interactionSource = repeatInteraction,
                     icon = {
                         Icon(
                             Icons.Filled.Repeat,
                             contentDescription = null,
-                            modifier = Modifier.size(ButtonDefaults.IconSize),
+                            modifier = Modifier.size(ButtonDefaults.IconSize).graphicsLayer {
+                                scaleX = repeatPress
+                                scaleY = repeatPress
+                            },
                         )
                     },
                 ) {
-                    Text("Repeat", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Text(
+                        "Repeat",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = repeatPress
+                            scaleY = repeatPress
+                        },
+                    )
                 }
             },
             menuContent = { menuState ->
@@ -1402,6 +1606,8 @@ private fun TransportGroup(
     onToggle: () -> Unit,
     onLike: () -> Unit,
     onNext: () -> Unit,
+    /** Guests get no like to tap: the write needs an account, so the button is not drawn. */
+    showLike: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val previous = remember { MutableInteractionSource() }
@@ -1539,12 +1745,14 @@ private fun TransportGroup(
                         }
                     }
                 }
-                LikeButton(
-                    liked = liked,
-                    onToggle = { activate(TransportButton.LIKE, onLike) },
-                    interaction = like,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                if (showLike) {
+                    LikeButton(
+                        liked = liked,
+                        onToggle = { activate(TransportButton.LIKE, onLike) },
+                        interaction = like,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 FilledTonalIconButton(
                     onClick = { activate(TransportButton.NEXT, onNext) },
                     interactionSource = next,
@@ -1558,16 +1766,27 @@ private fun TransportGroup(
             },
         ) { buttons, constraints ->
             val gap = minOf(TransportGap.roundToPx(), constraints.maxWidth / 3)
-            val available = constraints.maxWidth - 3 * gap
-            val minimum = minOf(48.dp.roundToPx(), available / 4)
-            val heartWidth = likeWidth.value.roundToPx().coerceIn(minimum, available - minimum * 3)
+            // Three buttons for a guest, four with the like; the widths follow the count so the
+            // play button absorbs the heart's space instead of leaving a hole.
+            val slots = if (showLike) 4 else 3
+            val available = constraints.maxWidth - (slots - 1) * gap
+            val minimum = minOf(48.dp.roundToPx(), available / slots)
+            val heartWidth = if (showLike) {
+                likeWidth.value.roundToPx().coerceIn(minimum, available - minimum * 3)
+            } else {
+                0
+            }
             val playbackSpace = available - heartWidth
             val totalWeight = previousWeight.value + playWeight.value + nextWeight.value
             val previousWidth = (playbackSpace * previousWeight.value / totalWeight).roundToInt()
                 .coerceIn(minimum, playbackSpace - minimum * 2)
             val nextWidth = (playbackSpace * nextWeight.value / totalWeight).roundToInt()
                 .coerceIn(minimum, playbackSpace - previousWidth - minimum)
-            val widths = listOf(previousWidth, playbackSpace - previousWidth - nextWidth, heartWidth, nextWidth)
+            val widths = if (showLike) {
+                listOf(previousWidth, playbackSpace - previousWidth - nextWidth, heartWidth, nextWidth)
+            } else {
+                listOf(previousWidth, playbackSpace - previousWidth - nextWidth, nextWidth)
+            }
             val measured = buttons.mapIndexed { index, button ->
                 button.measure(Constraints.fixed(widths[index], constraints.maxHeight))
             }

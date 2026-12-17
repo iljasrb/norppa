@@ -13,8 +13,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,8 +53,12 @@ val LocalTrackMenu = staticCompositionLocalOf<(Track) -> Unit> { {} }
  * The actions a long press on a track offers: what to do with it *next*, and where to go from it.
  *
  * Play next and add to queue are the two that are not reachable from a list otherwise — playing a row
- * starts it and replaces whatever was playing. The rest are here because a long press is where a listener
- * looks for them: adding to a playlist, or opening the act behind the upload.
+ * starts it and replaces whatever was playing. Start station seeds an endless station from the track,
+ * the same recommender a station-mode tap uses, but asked for directly. Like, repost, download and
+ * share used to live only in the player; they are here because a long press on any list is where a
+ * listener looks for them, and each is null when it does not apply (guest, no permalink). The rest are
+ * here because a long press is where a listener looks for them: adding to a playlist, or opening the
+ * act behind the upload.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,8 +67,17 @@ fun TrackMenuSheet(
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onPlayNow: () -> Unit,
+    onStartStation: () -> Unit,
     onAddToPlaylist: (() -> Unit)?,
     onOpenArtist: (() -> Unit)?,
+    /** Write actions, null when they do not apply (guest, no permalink, nothing to remove). */
+    onLike: (() -> Unit)? = null,
+    liked: Boolean = false,
+    onRepost: (() -> Unit)? = null,
+    reposted: Boolean = false,
+    onDownload: (() -> Unit)? = null,
+    downloaded: Boolean = false,
+    onShare: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -92,6 +111,29 @@ fun TrackMenuSheet(
             MenuAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Play next", onPlayNext)
             MenuAction(Icons.AutoMirrored.Filled.QueueMusic, "Add to queue", onAddToQueue)
             MenuAction(Icons.Filled.PlayArrow, "Play now", onPlayNow)
+            MenuAction(Icons.Filled.Radio, "Start station", onStartStation)
+            onLike?.let {
+                MenuAction(
+                    if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    if (liked) "Remove like" else "Like",
+                    it,
+                )
+            }
+            onRepost?.let {
+                MenuAction(
+                    Icons.Filled.Repeat,
+                    if (reposted) "Remove repost" else "Repost",
+                    it,
+                )
+            }
+            onDownload?.let {
+                MenuAction(
+                    Icons.Filled.Download,
+                    if (downloaded) "Remove offline download" else "Save offline",
+                    it,
+                )
+            }
+            onShare?.let { MenuAction(Icons.Filled.Share, "Share track", it) }
             onAddToPlaylist?.let {
                 MenuAction(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to playlist", it)
             }

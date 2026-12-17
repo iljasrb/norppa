@@ -25,9 +25,12 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import app.norppa.data.SettingsStore
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Track
+import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.MusicRepository
+import app.norppa.data.repo.PlayedTrack
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
@@ -42,6 +45,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.update
@@ -63,6 +67,8 @@ data class HistoryUiState(
 class HistoryViewModel @Inject constructor(
     private val music: MusicRepository,
     private val db: NorppaDb,
+    private val settings: SettingsStore,
+    private val session: SessionStore,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(HistoryUiState())
@@ -70,19 +76,41 @@ class HistoryViewModel @Inject constructor(
 
     private val visibleLimit = MutableStateFlow(PAGE)
 
+    /** The account's SoundCloud history, loaded when the device-history setting is off. */
+    private val serverRecents = MutableStateFlow<List<PlayedTrack>>(emptyList())
+
     init {
         viewModelScope.launch {
             db.historyCount().collect { total -> _state.update { it.copy(total = total) } }
         }
         viewModelScope.launch {
-            visibleLimit.flatMapLatest { limit ->
+            settings.deviceRecents.collect { useDevice ->
+                if (!useDevice && session.accessToken != null) {
+                    serverRecents.value =
+                        runCatching { music.serverRecentTracks() }.getOrDefault(emptyList())
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(visibleLimit, settings.deviceRecents, serverRecents) { limit, useDevice, server ->
+                Triple(limit, useDevice, server)
+            }.flatMapLatest { (limit, useDevice, server) ->
                 db.recentHistory(limit + 1).mapLatest { rows ->
-                    val items = withContext(Dispatchers.Default) {
+                    val local = withContext(Dispatchers.Default) {
                         rows.take(limit).mapNotNull { row ->
                             music.decodeCached(row.track)?.let { HistoryItem(it, row.playedAt) }
                         }
                     }
-                    items to (rows.size > limit)
+                    if (useDevice) {
+                        local to (rows.size > limit)
+                    } else {
+                        // The same merge the Home shelf uses: one row per track at the later of its
+                        // plays, so a track played here appears whether or not the server heard it.
+                        val merged = (server.map { HistoryItem(it.track, it.playedAt) } + local)
+                            .sortedByDescending { item -> item.playedAt }
+                            .distinctBy { item -> item.track.id }
+                        merged.take(limit) to (merged.size > limit)
+                    }
                 }
             }.collect { (items, hasMore) ->
                 _state.update { it.copy(loading = false, items = items, hasMore = hasMore) }

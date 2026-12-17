@@ -153,7 +153,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                         if (panel.tracks.isEmpty()) {
                             item { EmptyState("No tracks found") }
                         }
-                        itemsIndexed(panel.tracks, key = { index, track -> "$index:${track.id}" }) { index, track ->
+                        itemsIndexed(panel.tracks, key = { _, track -> track.id }) { index, track ->
                             TrackRow(
                                 track = track,
                                 modifier = Modifier.animateItem(),

@@ -228,6 +228,12 @@ class ProfileListViewModel @Inject constructor(
     /** Likes are paged by the server's own cursor. */
     private var likesCursor: String? = null
 
+    /** Albums and playlists are paged by offset, each list keeping its own position. */
+    private var albumsOffset = 0
+    private var playlistsOffset = 0
+    private var albumsExhausted = false
+    private var playlistsExhausted = false
+
     init {
         viewModelScope.launch {
             // The account is fetched for the sake of its address alone: every section has its own page
@@ -262,15 +268,21 @@ class ProfileListViewModel @Inject constructor(
                     )
                 }
                 ProfileSection.PLAYLISTS -> {
-                    val albums = music.userAlbums(profileId)
-                    val playlists = music.userPlaylistsOnly(profileId)
+                    // Paged like every other section: one 20-row call used to cap a profile's
+                    // albums and playlists silently, with loadMore a deliberate no-op.
+                    val albums = music.userAlbums(profileId, limit = PAGE, offset = 0)
+                    val playlists = music.userPlaylistsOnly(profileId, limit = PAGE, offset = 0)
+                    albumsOffset = albums.size
+                    playlistsOffset = playlists.size
+                    albumsExhausted = albums.size < PAGE
+                    playlistsExhausted = playlists.size < PAGE
                     _state.value = ProfileListUiState(
                         section = section,
                         loading = false,
                         user = user,
                         pageUrl = addressOf(user),
                         playlists = albums + playlists,
-                        exhausted = true,
+                        exhausted = albumsExhausted && playlistsExhausted,
                         empty = "No playlists or albums yet",
                     )
                 }
@@ -327,7 +339,25 @@ class ProfileListViewModel @Inject constructor(
                         )
                     }
                 }
-                // Albums, playlists and reposts arrive whole; there is no second page to ask for.
+                ProfileSection.PLAYLISTS -> {
+                    // Each list pages on its own offset; the section is exhausted when both are.
+                    val albums = if (albumsExhausted) emptyList()
+                    else music.userAlbums(profileId, limit = PAGE, offset = albumsOffset)
+                    val playlists = if (playlistsExhausted) emptyList()
+                    else music.userPlaylistsOnly(profileId, limit = PAGE, offset = playlistsOffset)
+                    albumsOffset += albums.size
+                    playlistsOffset += playlists.size
+                    albumsExhausted = albumsExhausted || albums.size < PAGE
+                    playlistsExhausted = playlistsExhausted || playlists.size < PAGE
+                    _state.update {
+                        it.copy(
+                            playlists = (it.playlists + albums + playlists).distinctBy { playlist -> playlist.id },
+                            loadingMore = false,
+                            exhausted = albumsExhausted && playlistsExhausted,
+                        )
+                    }
+                }
+                // Reposts arrive whole; there is no second page to ask for.
                 else -> _state.update { it.copy(loadingMore = false, exhausted = true) }
             }
         }

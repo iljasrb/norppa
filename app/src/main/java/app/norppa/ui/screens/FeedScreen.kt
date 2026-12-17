@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
@@ -74,13 +74,13 @@ fun FeedScreen(viewModel: FeedViewModel = hiltViewModel()) {
             state.tracks.isEmpty() -> item {
                 EmptyState("No uploads from artists you follow")
             }
-            else -> items(state.tracks, key = { it.id }) { track ->
+            else -> itemsIndexed(state.tracks, key = { _, track -> track.id }) { index, track ->
                 TrackRow(
                     track = track,
                     modifier = Modifier.animateItem(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
-                    onClick = { actions.play(state.tracks, state.tracks.indexOf(track), true) },
+                    onClick = { actions.play(state.tracks, index, true) },
                 )
             }
         }

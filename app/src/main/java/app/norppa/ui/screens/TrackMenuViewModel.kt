@@ -5,25 +5,29 @@ import androidx.lifecycle.viewModelScope
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.repo.LibraryRepository
+import app.norppa.playback.DownloadRepository
+import app.norppa.playback.DownloadStatus
 import app.norppa.playback.PlaybackConnection
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * The library half of a track's long-press menu: which playlists the account has, and filing the track
- * into one of them (or into a new one).
- *
- * The menu is opened from every list in the app, so it cannot borrow the player's view model to ask
- * this; it is the same pair of questions, asked from the app's root instead.
+ * The library half of a track's long-press menu: which playlists the account has, filing the track
+ * into one of them (or into a new one), and the write actions the player also offers — like,
+ * repost, download — asked from the app's root instead of the player's view model, because the menu
+ * opens from every list in the app.
  */
 @HiltViewModel
 class TrackMenuViewModel @Inject constructor(
     private val library: LibraryRepository,
     private val playback: PlaybackConnection,
+    private val downloads: DownloadRepository,
 ) : ViewModel() {
 
     private val _playlists = MutableStateFlow<List<Playlist>?>(null)
@@ -31,12 +35,56 @@ class TrackMenuViewModel @Inject constructor(
     /** Null until asked; then the account's playlists, which may be none. */
     val playlists: StateFlow<List<Playlist>?> = _playlists.asStateFlow()
 
+    /** Liked and reposted ids, so the menu can word its actions ("Like" vs "Remove like"). */
+    val likedIds: StateFlow<Set<Long>> = library.likedIds
+    val repostedIds: StateFlow<Set<Long>> = library.repostedIds
+
+    /** Per-track download state for the menu's download action. */
+    val downloadStatuses: StateFlow<Map<Long, DownloadStatus>> = downloads.statuses().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(3_000),
+        emptyMap(),
+    )
+
+    init {
+        viewModelScope.launch { runCatching { library.syncReposts() } }
+    }
+
     fun loadPlaylists(refresh: Boolean = false) {
         if (!refresh && _playlists.value != null) return
         viewModelScope.launch {
             _playlists.value = runCatching { library.myPlaylists() }.getOrDefault(emptyList())
         }
     }
+
+    fun toggleLike(track: Track) {
+        viewModelScope.launch { library.toggleLike(track) }
+    }
+
+    /**
+     * Repost, or take the repost back. The menu sits over a list, where the app-wide snackbar is
+     * visible — unlike inside the player sheet, which carries its own note.
+     */
+    fun toggleRepost(track: Track) {
+        viewModelScope.launch {
+            val adding = track.id !in library.repostedIds.value
+            val ok = runCatching { library.setTrackReposted(track, adding) }.getOrDefault(false)
+            playback.showMessage(
+                when {
+                    ok && adding -> "Reposted to your profile"
+                    ok -> "Repost removed"
+                    adding -> "Could not repost this track"
+                    else -> "Could not remove the repost"
+                },
+            )
+        }
+    }
+
+    fun download(track: Track) {
+        viewModelScope.launch { downloads.download(track) }
+    }
+
+    fun removeDownload(trackId: Long) = downloads.remove(trackId)
 
     fun addToPlaylist(playlist: Playlist, track: Track) {
         viewModelScope.launch {

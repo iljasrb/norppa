@@ -69,6 +69,7 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -90,6 +91,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import app.norppa.data.model.Track
+import app.norppa.data.model.TrackLinks
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.LinkTarget
 import app.norppa.playback.PlaybackConnection
@@ -102,6 +104,7 @@ import app.norppa.ui.components.LocalTrackMenu
 import app.norppa.ui.components.PlayerSheetSurface
 import app.norppa.ui.components.TrackMenuSheet
 import app.norppa.ui.components.rememberBottomSheetState
+import app.norppa.ui.components.shareLink
 import app.norppa.ui.screens.DownloadsScreen
 import app.norppa.ui.screens.FeedScreen
 import app.norppa.ui.screens.HistoryScreen
@@ -206,6 +209,10 @@ fun AppRoot(
     var menuPlaylistTrack by remember { mutableStateOf<Track?>(null) }
     val menuViewModel: TrackMenuViewModel = hiltViewModel()
     val menuPlaylists by menuViewModel.playlists.collectAsStateWithLifecycle()
+    val menuLikedIds by menuViewModel.likedIds.collectAsStateWithLifecycle()
+    val menuRepostedIds by menuViewModel.repostedIds.collectAsStateWithLifecycle()
+    val menuDownloadStatuses by menuViewModel.downloadStatuses.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var afterSignIn by rememberSaveable { mutableStateOf<String?>(null) }
     val session = LocalSession.current
     val signInRequired by session.signInRequired.collectAsStateWithLifecycle()
@@ -274,9 +281,10 @@ fun AppRoot(
         when (target) {
             is LinkTarget.Track -> {
                 // The player is the app's track screen; it is an overlay, so the link opens it over
-                // whatever is underneath, and back closes it the way it always does.
+                // whatever is underneath, and back closes it the way it always does. The queue
+                // follows the station-mode setting exactly like a row tap does.
                 playerLinkId = target.track.id
-                playback.play(listOf(target.track), 0)
+                playback.play(listOf(target.track), 0, asStation = true)
             }
             is LinkTarget.Artist -> nav.openAsRoot("profile/${target.id}")
             is LinkTarget.Playlist -> nav.openAsRoot("playlist/${target.key}")
@@ -512,7 +520,39 @@ fun AppRoot(
                     },
                     onPlayNow = {
                         menuTrack = null
-                        playback.play(listOf(target), 0)
+                        // The same decision a row tap makes: with station mode on, this seeds a
+                        // station; with it off, the queue is the one track.
+                        playback.play(listOf(target), 0, asStation = true)
+                    },
+                    onStartStation = {
+                        menuTrack = null
+                        playback.startTrackStation(target)
+                    },
+                    // Write actions are hidden for guests, the same gate add-to-playlist uses;
+                    // download and share are local or read-only, so they stay for everyone.
+                    onLike = if (session.loggedIn.value) {
+                        { menuTrack = null; menuViewModel.toggleLike(target) }
+                    } else {
+                        null
+                    },
+                    liked = target.id in menuLikedIds,
+                    onRepost = if (session.loggedIn.value) {
+                        { menuTrack = null; menuViewModel.toggleRepost(target) }
+                    } else {
+                        null
+                    },
+                    reposted = target.id in menuRepostedIds,
+                    onDownload = {
+                        menuTrack = null
+                        if (menuDownloadStatuses[target.id]?.isComplete == true) {
+                            menuViewModel.removeDownload(target.id)
+                        } else {
+                            menuViewModel.download(target)
+                        }
+                    },
+                    downloaded = menuDownloadStatuses[target.id]?.isComplete == true,
+                    onShare = TrackLinks.permalink(target)?.let { url ->
+                        { menuTrack = null; shareLink(context, url, target.title) }
                     },
                     onAddToPlaylist = if (session.loggedIn.value) {
                         {
