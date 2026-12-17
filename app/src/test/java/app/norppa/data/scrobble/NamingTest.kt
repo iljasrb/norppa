@@ -30,7 +30,10 @@ class NamingTest {
     @Test
     fun `a featured act keeps its marker and only its own joining is tidied`() {
         assertEquals("Noisia feat. Foreign Beggars", Naming.credit("Noisia ft. Foreign Beggars"))
-        assertEquals("A & B feat. C & D", Naming.credit("A & B featuring C, D"))
+        // "featuring" is not a marker anywhere in the pipeline — not in the parser's feat-in-text
+        // extraction, not in the credit-name split, not here — so it stays part of the act name
+        // instead of being rewritten to "feat." in the display string alone.
+        assertEquals("A & B featuring C & D", Naming.credit("A & B featuring C, D"))
     }
 
     @Test

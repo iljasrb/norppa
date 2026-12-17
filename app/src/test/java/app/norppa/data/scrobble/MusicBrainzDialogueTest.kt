@@ -195,6 +195,34 @@ class MusicBrainzDialogueTest {
     }
 
     @Test
+    fun `a title and duration match alone never sends the recording id`() {
+        // The upload named nobody, the song alone found an act, and the duration agreed. That used
+        // to be enough to send the recording MBID — but services give a submitted id top precedence
+        // over their own mapper, and duration is corroboration, not identification: a different
+        // pressing of the same song agrees on length by accident, and one wrong id poisons the
+        // listener's stats permanently. The names must identify the recording.
+        val catalogue = Scripted(answer = { query ->
+            if (query.contains("recording:\"Beyond the way\"")) {
+                listOf(
+                    MbTrack("GoldenEggs", "Beyond the way", 100, lengthMs = 200_000L, mbid = "duration-only"),
+                )
+            } else {
+                emptyList()
+            }
+        })
+        val verdict = resolve(
+            dialogue(catalogue),
+            artist = "Golden Eggs",
+            title = "Beyond the way",
+            baseTitle = "Beyond the way",
+            namedNobody = true,
+            durationMs = 200_000L,
+        )
+        assertEquals("GoldenEggs", verdict?.artist)
+        assertNull("duration agreement alone must not send an MBID", verdict?.mbid)
+    }
+
+    @Test
     fun `an unspaced semicolon stays in the artist and similar search hits are rejected`() {
         val upload = "Lia;quo - Crystal Corruption"
         val model = ScrobbleRules.fromBundled(File("src/main/assets/scrobble_model.json").readText())

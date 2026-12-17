@@ -59,6 +59,13 @@ data class ScrobbleIdentity(
     /** The acts on the credit, by MBID, in credit order; empty unless the catalogue named them. */
     val artistMbids: List<String> = emptyList(),
     /**
+     * The release the identified recording first appeared on, when the catalogue named one. Only
+     * ever set together with [mbid]: it fills the album a scrobble would otherwise send without
+     * one and goes to ListenBrainz as `release_mbid`, so it rides the same identification.
+     */
+    val releaseMbid: String? = null,
+    val releaseTitle: String? = null,
+    /**
      * The catalogue named this very recording, so its spelling of the act is a fact about the act and
      * may be remembered as one. False for everything the parser read alone.
      */
@@ -80,7 +87,14 @@ internal fun ScrobbleIdentity.withVersionArtistCredit(): ScrobbleIdentity {
     val credits = finalVersionArtists.map { Naming.plain(it).trim() }.filter { it.isNotEmpty() }
     val versionArtist = credits.joinToString(" & ")
     if (versionArtist.isEmpty() || versionArtist == artist) return this
-    return copy(artist = versionArtist, artistCredits = credits, mbid = null, artistMbids = emptyList())
+    return copy(
+        artist = versionArtist,
+        artistCredits = credits,
+        mbid = null,
+        artistMbids = emptyList(),
+        releaseMbid = null,
+        releaseTitle = null,
+    )
 }
 
 /**

@@ -34,6 +34,12 @@ data class MbVerdict(
     val sourceOnly: Boolean = false,
     /** The catalogue confirmed the uploaded version, possibly with its credit in a comment. */
     val versionConfirmed: Boolean = false,
+    /**
+     * The release the identified recording first appeared on. Only ever set together with [mbid]:
+     * release data rides the same identification, so a wrong recording can never donate its album.
+     */
+    val releaseMbid: String? = null,
+    val releaseTitle: String? = null,
 )
 
 /** One reading of the upload: which act it credits, and what song it leaves behind. */
@@ -285,14 +291,17 @@ class MusicBrainzDialogue(
             val hit = matches.singleOrNull()
             if (hit != null) {
                 reasons += "ISRC $isrc identifies ${hit.artist} — ${hit.title}"
+                val identified = hit.mbid.takeIf { it.isNotBlank() }
                 return MbVerdict(
                     artist = hit.artist,
                     title = if (version != null) withVersionTitle(hit, baseTitle, baseTitle, title) else hit.title,
                     confidence = 0.98,
                     reasons = reasons,
-                    mbid = hit.mbid.takeIf { it.isNotBlank() },
+                    mbid = identified,
                     artistMbids = hit.artistMbids,
                     versionConfirmed = version != null,
+                    releaseMbid = identified?.let { hit.releaseMbid.takeIf { it.isNotBlank() } },
+                    releaseTitle = identified?.let { hit.releaseTitle.takeIf { it.isNotBlank() } },
                 )
             }
         }
@@ -442,14 +451,17 @@ class MusicBrainzDialogue(
                 candidate.lengthMs > 0 && kotlin.math.abs(candidate.lengthMs - durationMs) <= RELEASE_DURATION_MS
         }.distinctBy { it.mbid }
         val hit = matches.singleOrNull() ?: return null
+        val identified = hit.mbid.takeIf { it.isNotBlank() }
         return MbVerdict(
             artist = hit.artist,
             title = hit.title,
             confidence = EXACT_CONFIDENCE,
             reasons = listOf("MusicBrainz confirms the released version by its artist, guests and duration"),
-            mbid = hit.mbid,
+            mbid = identified,
             artistMbids = hit.artistMbids,
             versionConfirmed = true,
+            releaseMbid = identified?.let { hit.releaseMbid.takeIf { it.isNotBlank() } },
+            releaseTitle = identified?.let { hit.releaseTitle.takeIf { it.isNotBlank() } },
         )
     }
 
@@ -561,14 +573,21 @@ class MusicBrainzDialogue(
         val competingRecording = candidates.any {
             it.candidate != candidate && it.candidate.mbid != candidate.mbid && score - it.score < MARGIN
         }
-        val hasRecordingEvidence = if (version == null) {
-            sameTitle && unmarkedRecording &&
-                (sameCredit || (reading.artist.isBlank() && durationAgrees(candidate, durationMs)))
+        /**
+         * An MBID is sent to services that give a submitted id top precedence over their own
+         * mapper, so it may only go out when the *names* identify the recording — the artist credit
+         * and the title (or the version) agree. Duration agreement alone used to satisfy this, and
+         * a wrong recording can agree on duration by accident: one bad id poisons the listener's
+         * stats permanently, so the weak paths are gone. An ISRC match identifies on its own and
+         * never comes through here.
+         */
+        val identified = if (version == null) {
+            sameTitle && unmarkedRecording && sameCredit
         } else {
-            sameVersion && (sameCredit || reading.artist.isBlank() || durationAgrees(candidate, durationMs))
+            sameVersion && sameCredit
         }
         val mbid = candidate.mbid.takeIf {
-            it.isNotBlank() && hasRecordingEvidence && !competingRecording && compatibleDuration(candidate, durationMs)
+            it.isNotBlank() && identified && !competingRecording && compatibleDuration(candidate, durationMs)
         }
         if (exact && mbid != null) reasons += "MusicBrainz confirms the recording"
         else if (exact) reasons += "MusicBrainz agrees on the track and artist names"
@@ -583,6 +602,8 @@ class MusicBrainzDialogue(
             exact = exact,
             sourceOnly = sourceOnly,
             versionConfirmed = sameVersion,
+            releaseMbid = mbid?.let { candidate.releaseMbid.takeIf { it.isNotBlank() } },
+            releaseTitle = mbid?.let { candidate.releaseTitle.takeIf { it.isNotBlank() } },
         )
     }
 

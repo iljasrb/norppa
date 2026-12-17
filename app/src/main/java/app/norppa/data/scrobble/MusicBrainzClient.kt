@@ -54,8 +54,13 @@ interface MbCatalogue {
 data class MbArtistName(
     val name: String,
     val mbid: String = "",
-    /** Whether the name — or one of the act's aliases — is exactly the name that was asked about. */
+    /** Whether the name — or one of the act's real-name aliases — is exactly the name that was asked about. */
     val exact: Boolean = false,
+    /**
+     * The only match was a "search hint" alias — a misspelling the catalogue redirects to this act.
+     * Evidence the act exists and how it is spelled, never evidence the written form is canonical.
+     */
+    val viaSearchHint: Boolean = false,
 )
 
 /**
@@ -77,6 +82,10 @@ data class MbTrack(
     val artistMbids: List<String> = emptyList(),
     /** The first release the recording appeared on, as "1980", "1980-01" or "1980-01-22". */
     val firstReleaseDate: String = "",
+    /** The earliest release's MBID, when the recording was identified: what ListenBrainz files under `release_mbid`. */
+    val releaseMbid: String = "",
+    /** The earliest release's title: fills the album a scrobble would otherwise send without one. */
+    val releaseTitle: String = "",
 )
 
 /**
@@ -130,7 +139,7 @@ class MusicBrainzClient @Inject constructor(
         val url = HOST.toHttpUrl().newBuilder()
             .addPathSegments("ws/2/isrc/${isrc.trim()}")
             .addQueryParameter("fmt", "json")
-            .addQueryParameter("inc", "artist-credits")
+            .addQueryParameter("inc", "artist-credits+releases")
             .build()
         return fetch(url.toString(), emptyOnNotFound = true).recordings.mapNotNull { it.toMbTrack() }
     }
@@ -148,7 +157,7 @@ class MusicBrainzClient @Inject constructor(
             .addQueryParameter("query", query)
             .addQueryParameter("fmt", "json")
             .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
-            .addQueryParameter("inc", "artist-credits")
+            .addQueryParameter("inc", "artist-credits+releases")
             .build()
         return fetch(url.toString()).recordings.mapNotNull { it.toMbTrack() }
     }
@@ -183,11 +192,13 @@ class MusicBrainzClient @Inject constructor(
             .filter { it.score >= ARTIST_SCORE }
             .mapNotNull { it.toMbArtistName(written) }
         // A literal name or alias is stronger evidence than spacing or punctuation differences.
+        // A search-hint match comes last: it says the act exists, not that the written form is right.
         return found.firstOrNull { it.exact }
             ?: found.firstOrNull {
                 Text.creditNames(it.name).size == Text.creditNames(written).size &&
                     Text.sameLetters(it.name, written)
             }
+            ?: found.firstOrNull { it.viaSearchHint }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -298,6 +309,10 @@ class MusicBrainzClient @Inject constructor(
     private fun MbRecording.toMbTrack(): MbTrack? {
         val artist = artistCredit.joinToString(separator = "") { it.name + it.joinphrase }.trim()
         if (artist.isEmpty() || title.isBlank()) return null
+        // The earliest-dated release is the recording's first appearance: its id and title are what
+        // a scrobble can file under, and "first" is the one date every edition agrees on.
+        val firstRelease = releases.filter { it.date.isNotBlank() }.minByOrNull { it.date }
+            ?: releases.firstOrNull()
         return MbTrack(
             artist = artist,
             title = title.trim(),
@@ -307,13 +322,20 @@ class MusicBrainzClient @Inject constructor(
             mbid = mbidOf(id),
             artistMbids = artistCredit.map { mbidOf(it.artist.id) }.filter { it.isNotEmpty() }.distinct(),
             firstReleaseDate = firstReleaseDate.orEmpty(),
+            releaseMbid = firstRelease?.let { mbidOf(it.id) }.orEmpty(),
+            releaseTitle = firstRelease?.title?.trim().orEmpty(),
         )
     }
 
     private fun MbArtist.toMbArtistName(written: String): MbArtistName? {
         if (name.isBlank()) return null
-        val exact = name.equals(written, ignoreCase = true) || aliases.any { it.name.equals(written, ignoreCase = true) }
-        return MbArtistName(name = name.trim(), mbid = mbidOf(id), exact = exact)
+        val exact = exactNameMatch(name, written, aliases)
+        return MbArtistName(
+            name = name.trim(),
+            mbid = mbidOf(id),
+            exact = exact,
+            viaSearchHint = !exact && searchHintMatch(written, aliases),
+        )
     }
 
     /**
@@ -343,9 +365,6 @@ class MusicBrainzClient @Inject constructor(
     )
 
     @Serializable
-    private data class MbAlias(val name: String = "", val locale: String = "")
-
-    @Serializable
     private data class MbRecording(
         val id: String = "",
         val score: Int = 0,
@@ -354,6 +373,15 @@ class MusicBrainzClient @Inject constructor(
         val disambiguation: String = "",
         @SerialName("first-release-date") val firstReleaseDate: String? = null,
         @SerialName("artist-credit") val artistCredit: List<MbCredit> = emptyList(),
+        val releases: List<MbRelease> = emptyList(),
+    )
+
+    /** One release a recording appeared on; `date` is "1980", "1980-01" or "1980-01-22". */
+    @Serializable
+    private data class MbRelease(
+        val id: String = "",
+        val title: String = "",
+        val date: String = "",
     )
 
     @Serializable
@@ -443,3 +471,25 @@ internal fun String.escapeQuery(): String = buildString(length) {
 
 /** Lucene's own special characters: they are syntax unless they are escaped. */
 private val LUCENE_SPECIAL = "+-&|!(){}[]^\"~*?:\\/".toSet()
+
+/** One alternative name the catalogue files under an act, with the kind of name it is. */
+@Serializable
+internal data class MbAlias(val name: String = "", val locale: String = "", val type: String = "")
+
+/** A "search hint" alias is a misspelling the catalogue redirects, not a name the act answers to. */
+private fun MbAlias.isSearchHint(): Boolean = type.contains("search hint", ignoreCase = true)
+
+/**
+ * Whether the written name is exactly the act's own name: the primary name, or an alias that is a
+ * real name of the act. A search-hint alias never confers this — it used to, and a misspelling
+ * ("Led Zepplin") was then blessed as the canonical spelling in the scrobble and the spelling
+ * memory. Untyped aliases keep the old behaviour: the catalogue omits the type rarely, and an
+ * untyped alias is far more often a real name than a hint.
+ */
+internal fun exactNameMatch(primaryName: String, written: String, aliases: List<MbAlias>): Boolean =
+    primaryName.equals(written, ignoreCase = true) ||
+        aliases.any { it.name.equals(written, ignoreCase = true) && !it.isSearchHint() }
+
+/** Whether the only thing that matched was a search-hint alias: the act exists, the spelling does not. */
+internal fun searchHintMatch(written: String, aliases: List<MbAlias>): Boolean =
+    aliases.any { it.name.equals(written, ignoreCase = true) && it.isSearchHint() }

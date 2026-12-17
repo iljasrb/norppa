@@ -104,6 +104,14 @@ class ListenBrainzClient @Inject constructor(
                 put("duration_ms", track.durationSeconds * 1000)
                 track.isrc?.let { put("isrc", it) }
                 track.mbid?.takeIf { it.isNotBlank() }?.let { put("recording_mbid", it) }
+                // The release rides the recording id: sent only when the recording itself was
+                // identified, so a wrong recording can never donate its release.
+                track.releaseMbid?.takeIf { it.isNotBlank() && !track.mbid.isNullOrBlank() }?.let {
+                    put("release_mbid", it)
+                }
+                if (track.tags.isNotEmpty()) {
+                    putJsonArray("tags") { track.tags.forEach { add(JsonPrimitive(it)) } }
+                }
                 // The credit's acts, so the listen maps to the recording's own artist credit instead
                 // of one unparsed string. Sent whenever the acts' ids are known — a recording verdict
                 // is one way to learn them, per-act lookups are another — not only after a verdict.

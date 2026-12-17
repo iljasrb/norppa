@@ -58,6 +58,9 @@ data class LookupEntity(
     val mbid: String = "",
     /** The credit's act MBIDs, comma-separated, in credit order. */
     val artistMbids: String = "",
+    /** The identified recording's first release; empty unless the recording was identified. */
+    val releaseMbid: String = "",
+    val releaseTitle: String = "",
 )
 
 /**
@@ -149,6 +152,10 @@ interface NorppaDb {
 
     @Query("UPDATE track_cache SET liked = :liked, likedAt = :at WHERE id = :id")
     suspend fun setLiked(id: Long, liked: Boolean, at: Long)
+
+    /** The stamp a like carried before an optimistic write, so a rollback restores it exactly. */
+    @Query("SELECT likedAt FROM track_cache WHERE id = :id")
+    suspend fun likedAt(id: Long): Long?
 
     @Query("SELECT * FROM track_cache WHERE playedAt > 0 ORDER BY playedAt DESC LIMIT 20")
     fun recentlyPlayed(): Flow<List<TrackEntity>>
@@ -258,7 +265,7 @@ interface NorppaDb {
         FixEntity::class,
         CanonicalArtistEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -345,6 +352,17 @@ abstract class NorppaDatabase : RoomDatabase() {
                         "`key` TEXT NOT NULL, `name` TEXT NOT NULL, `kind` TEXT NOT NULL, " +
                         "`learnedAt` INTEGER NOT NULL, PRIMARY KEY(`key`))"
                 )
+            }
+        }
+
+        /**
+         * Adds the identified recording's first release to the lookup cache, so a play inside the
+         * cache window keeps the album and the release id the verdict found.
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `scrobble_lookup` ADD COLUMN `releaseMbid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `scrobble_lookup` ADD COLUMN `releaseTitle` TEXT NOT NULL DEFAULT ''")
             }
         }
 

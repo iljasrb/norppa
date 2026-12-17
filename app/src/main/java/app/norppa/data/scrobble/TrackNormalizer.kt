@@ -429,6 +429,8 @@ class TrackNormalizer @Inject constructor(
                     source = IdentitySource.MUSICBRAINZ,
                     mbid = verdict.mbid,
                     artistMbids = if (keepMakerCredit) emptyList() else verdict.artistMbids,
+                    releaseMbid = if (keepMakerCredit) null else verdict.releaseMbid,
+                    releaseTitle = if (keepMakerCredit) null else verdict.releaseTitle,
                     confidence = verdict.confidence,
                     reasons = local.reasons + verdict.reasons,
                     exactMatch = verdict.exact,
@@ -499,6 +501,10 @@ class TrackNormalizer @Inject constructor(
                     source = IdentitySource.MUSICBRAINZ,
                     mbid = row.mbid.takeIf { it.isNotBlank() },
                     artistMbids = row.artistMbids.split(',').filter { it.isNotBlank() },
+                    // Release data rides the recording id: a row that somehow carried one without
+                    // the other must not let the release through on its own.
+                    releaseMbid = row.releaseMbid.takeIf { it.isNotBlank() && row.mbid.isNotBlank() },
+                    releaseTitle = row.releaseTitle.takeIf { it.isNotBlank() && row.mbid.isNotBlank() },
                     confidence = row.score / 100.0,
                 )
             )
@@ -516,15 +522,19 @@ class TrackNormalizer @Inject constructor(
                 fetchedAt = now,
                 mbid = found?.mbid.orEmpty(),
                 artistMbids = found?.artistMbids.orEmpty().joinToString(","),
+                releaseMbid = found?.releaseMbid.orEmpty(),
+                releaseTitle = found?.releaseTitle.orEmpty(),
             )
         )
         db.pruneLookups(now - HIT_TTL_MS)
     }
 
-    // Verdicts depend on the upload and its evidence. The prefix also expires results from older resolvers.
+    // Verdicts depend on the upload and its evidence. The prefix also expires results from older
+    // resolvers: v6 withholds the recording MBID unless the names themselves identified the
+    // recording, so v5 rows — some of which carried duration-only ids — must not be read.
     private fun keyFor(trackId: Long, input: TitleInput, isrc: String?, duration: Long, ambiguous: Boolean): String =
         listOf(input.title, input.uploader, input.publisherArtist, input.album, input.genre, isrc)
-            .joinToString(separator = "", prefix = "recording-v5:$trackId:$duration:$ambiguous:") {
+            .joinToString(separator = "", prefix = "recording-v6:$trackId:$duration:$ambiguous:") {
                 val value = it.orEmpty()
                 "${value.length}:$value"
             }

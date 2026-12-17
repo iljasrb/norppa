@@ -360,8 +360,82 @@ class ScrobblePayloadTest {
         assertEquals("https://musicbrainz.org/ws/2/recording", request.url.toString().substringBefore('?'))
         assertEquals("""recording:"NUMBA 1" AND artist:"Dr Donk"""", request.url.queryParameter("query"))
         assertEquals("json", request.url.queryParameter("fmt"))
-        assertEquals("artist-credits", request.url.queryParameter("inc"))
+        assertEquals("artist-credits+releases", request.url.queryParameter("inc"))
         // MusicBrainz asks for a client string with somewhere to send a complaint.
         assertTrue(request.header("User-Agent")!!.contains("https://"))
+    }
+
+    @Test
+    fun `a recording answer carries its earliest release`() {
+        val (client, _) = transport(
+            """{"recordings":[{"id":"b1a9c0e0-0000-4000-8000-00000000abcd","title":"NUMBA 1","length":245000,""" +
+                """"artist-credit":[{"name":"Dr Donk","joinphrase":"","artist":{"id":"13e018c6-ec4d-44a2-95fe-911e123f9484","name":"Dr Donk"}}],""" +
+                """"releases":[""" +
+                """{"id":"c1a9c0e0-0000-4000-8000-00000000aaa2","title":"Later Edition","date":"1999"},""" +
+                """{"id":"c1a9c0e0-0000-4000-8000-00000000aaa1","title":"NUMBA","date":"1998-05-12"}""" +
+                "]}]}",
+        )
+        val hit = runBlocking { MusicBrainzClient(client, json).searchRecordings("""recording:"NUMBA 1"""") }.single()
+        // The earliest-dated release is the recording's first appearance, not the first listed.
+        assertEquals("c1a9c0e0-0000-4000-8000-00000000aaa1", hit.releaseMbid)
+        assertEquals("NUMBA", hit.releaseTitle)
+    }
+
+    @Test
+    fun `a search-hint alias matched through the client is not an exact name`() {
+        val (client, _) = transport(
+            """{"artists":[{"id":"13e018c6-ec4d-44a2-95fe-911e123f9484","name":"Led Zeppelin","score":100,""" +
+                """"aliases":[{"name":"Led Zepplin","type":"Search hint"}]}]}""",
+        )
+        val found = runBlocking { MusicBrainzClient(client, json).artistNamed("Led Zepplin") }
+        // The misspelling redirects to the act: it exists and is spelled "Led Zeppelin", but the
+        // written form is not canonical and must not be blessed as exact.
+        assertEquals("Led Zeppelin", found?.name)
+        assertEquals(false, found?.exact)
+        assertEquals(true, found?.viaSearchHint)
+    }
+
+    @Test
+    fun `a real-name alias matched through the client is exact`() {
+        val (client, _) = transport(
+            """{"artists":[{"id":"13e018c6-ec4d-44a2-95fe-911e123f9484","name":"Led Zeppelin","score":100,""" +
+                """"aliases":[{"name":"Zeppelin","type":"Artist name"}]}]}""",
+        )
+        val found = runBlocking { MusicBrainzClient(client, json).artistNamed("Zeppelin") }
+        assertEquals(true, found?.exact)
+        assertEquals(false, found?.viaSearchHint)
+    }
+
+    @Test
+    fun `a ListenBrainz listen carries tags and the release id next to the recording id`() {
+        val (client, seen) = transport("""{"status":"ok"}""")
+        val listenBrainz = ListenBrainzClient(client, json)
+        val withRelease = track().copy(
+            releaseMbid = "c1a9c0e0-0000-4000-8000-00000000aaa1",
+            tags = listOf("drum and bass"),
+        )
+        runBlocking { listenBrainz.submit("token", withRelease).getOrThrow() }
+        val body = json.parseToJsonElement(seen.single().text()).jsonObject
+        val listen = body["payload"]!!.let { it as kotlinx.serialization.json.JsonArray }[0].jsonObject
+        val info = listen["track_metadata"]!!.jsonObject["additional_info"]!!.jsonObject
+        assertEquals("c1a9c0e0-0000-4000-8000-00000000aaa1", info["release_mbid"]!!.jsonPrimitive.content)
+        assertEquals(
+            "drum and bass",
+            (info["tags"]!! as kotlinx.serialization.json.JsonArray)[0].jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `a release id without a recording id is never sent`() {
+        val (client, seen) = transport("""{"status":"ok"}""")
+        val listenBrainz = ListenBrainzClient(client, json)
+        // A release id on its own says nothing about which recording played; it rides the recording id.
+        val orphaned = track(mbid = null).copy(releaseMbid = "c1a9c0e0-0000-4000-8000-00000000aaa1")
+        runBlocking { listenBrainz.submit("token", orphaned).getOrThrow() }
+        val body = json.parseToJsonElement(seen.single().text()).jsonObject
+        val listen = body["payload"]!!.let { it as kotlinx.serialization.json.JsonArray }[0].jsonObject
+        val info = listen["track_metadata"]!!.jsonObject["additional_info"]!!.jsonObject
+        assertNull(info["release_mbid"])
+        assertNull(info["recording_mbid"])
     }
 }

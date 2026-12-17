@@ -309,7 +309,10 @@ class Scrobbler @Inject constructor(
             artistCredits = identity?.artistCredits?.ifEmpty { Text.creditNames(artist) }
                 ?: Text.creditNames(artist),
             title = title,
-            album = track.publisher_metadata?.album_title?.takeIf { it.isNotBlank() },
+            // The catalogue's release title only ever fills an album the upload left blank, and
+            // only when the recording itself was identified — it never overwrites upload data.
+            album = track.publisher_metadata?.album_title?.takeIf { it.isNotBlank() }
+                ?: identity?.releaseTitle?.takeIf { it.isNotBlank() && identity?.mbid != null },
             durationSeconds = durationOf(track).coerceAtLeast(0L) / 1000,
             // Versioned uploads can carry the source song's ISRC. A confirmed version has its own MBID.
             isrc = if (identity?.version == null && identity?.source != IdentitySource.OVERRIDE) {
@@ -319,6 +322,9 @@ class Scrobbler @Inject constructor(
             },
             mbid = identity?.mbid,
             artistMbids = identity?.artistMbids.orEmpty(),
+            releaseMbid = identity?.releaseMbid?.takeIf { it.isNotBlank() && identity?.mbid != null },
+            // The upload's own genre, raw: ListenBrainz reads it as tags, and no parser touches it.
+            tags = track.genre?.trim()?.takeIf { it.isNotEmpty() }?.let { listOf(it) }.orEmpty(),
             startedAt = startedAt.takeIf { it > 0 } ?: System.currentTimeMillis() / 1000,
             leadArtistOnly = settings.leadArtistOnly.value,
         ).also { audio ->

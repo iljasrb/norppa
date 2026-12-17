@@ -147,9 +147,12 @@ internal object Naming {
 
     /**
      * The feat marker, which is the one joiner that says something other than "and". Spaced on both
-     * sides, and the period belongs to the marker rather than to the act that follows it.
+     * sides, and the period belongs to the marker rather than to the act that follows it. Only
+     * "feat." and "ft.": "featuring" is deliberately not a marker here, because the parser's
+     * feat-in-text extraction and the credit-name split do not treat it as one either — rewriting
+     * it here alone made the display string disagree with the credit list it was derived from.
      */
-    private val FEAT_MARKER = Regex("\\s+(?:feat\\.?|ft\\.?|featuring)\\s+", RegexOption.IGNORE_CASE)
+    private val FEAT_MARKER = Regex("\\s+(?:feat\\.?|ft\\.?)\\s+", RegexOption.IGNORE_CASE)
 
     private val URL = Regex("(?i)\\b(?:https?://|www\\.)\\S+")
 

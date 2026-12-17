@@ -54,7 +54,8 @@ internal data class VersionCredit(
  *     when the head starts the bracket ("Remix by Maker").
  *  3. Everything left that is only a modifier word ("Extended", "Radio") describes the take and is
  *     folded into the type instead of being read as a name.
- *  4. Several heads separated by "/" or "|" in one bracket are a chain and yield several credits.
+ *  4. Several heads separated by a spaced "/" or "|" in one bracket are a chain and yield several
+ *     credits; an unspaced separator stays inside the name it belongs to.
  */
 internal object VersionReader {
 
@@ -62,7 +63,11 @@ internal object VersionReader {
     private val headIndex = PhraseIndex(VersionLexicon.headPhrases)
     private val canonicalIndex = PhraseIndex(VersionLexicon.canonicalPhrases)
 
-    private val CHAIN_SPLIT = Regex("\\s*[/|]\\s*")
+    /**
+     * Heads of a chain are separated by a *spaced* "/" or "|". An unspaced one belongs to a name:
+     * "(AC/DC Remix)" is one maker, and splitting it scored the play for "AC & DC".
+     */
+    private val CHAIN_SPLIT = Regex("\\s+[/|]\\s+")
 
     private val TRAILING_POSSESSIVE = Regex("(?i)['\u2019]s$")
     private val TRAILING_YEAR = Regex("\\s*\\(?(?:19|20)\\d{2}\\)?\\s*$")

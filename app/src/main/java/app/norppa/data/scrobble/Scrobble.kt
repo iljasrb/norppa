@@ -75,6 +75,13 @@ data class ScrobbleTrack(
      * recording verdict landed, so ListenBrainz can map a multi-act listen even without a recording.
      */
     val artistMbids: List<String> = emptyList(),
+    /**
+     * The release the identified recording first appeared on; sent as `release_mbid` next to the
+     * recording id, so it rides the same identification.
+     */
+    val releaseMbid: String? = null,
+    /** The upload's own genre, sent to ListenBrainz as `tags` — raw, never normalized. */
+    val tags: List<String> = emptyList(),
     /** Epoch seconds when the track started; last.fm back-dates the scrobble with it. */
     val startedAt: Long,
     /**

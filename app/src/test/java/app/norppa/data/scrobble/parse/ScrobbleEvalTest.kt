@@ -1,6 +1,7 @@
 package app.norppa.data.scrobble.parse
 
 import app.norppa.data.scrobble.ScrobbleRules
+import app.norppa.data.scrobble.ScrobbleModel
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -19,6 +20,12 @@ import kotlin.math.exp
  *
  * The labels come from `tools/scrobble-dataset/mb_versions.py` (MusicBrainz canonical dump) and from
  * the SoundCloud corpus, both in the JSONL of DATASET_FORMAT.md.
+ *
+ * Two optional knobs make the run enforceable rather than informational:
+ *
+ *     SCROBBLE_FLOOR_BOTH=0.982 …  fail the build when both-exact drops below the checked-in baseline
+ *     SCROBBLE_ABLATE=1 …          also score the held-out rows with the gold artist names removed
+ *                                  from the vocabulary (the honesty column; streams the file twice)
  */
 class ScrobbleEvalTest {
 
@@ -117,6 +124,7 @@ class ScrobbleEvalTest {
         val parser = TitleParser(model, ScrobbleWeights.of(fittedWeights() ?: model.weights))
 
         var testCount = 0
+        var sawTestSplit = false
         var artistHits = 0
         var artistSetHits = 0
         var titleHits = 0
@@ -188,7 +196,10 @@ class ScrobbleEvalTest {
         // Held-out rows are streamed, never held: the whole 1.4 M-row file fits through here.
         forEachLabel { example ->
             anyLabels = true
-            if (example.split == "test") measure(example)
+            if (example.split == "test") {
+                sawTestSplit = true
+                measure(example)
+            }
         }
         if (testCount == 0) {
             // No test split in the file: score every row, as the old capped run did.
@@ -216,6 +227,38 @@ class ScrobbleEvalTest {
         errorKinds.entries.sortedByDescending { it.value }.forEach { (kind, count) ->
             report += "     %-22s %6d  %s".format(kind, count, percent(count, testCount))
         }
+
+        // The honesty column, opt-in (SCROBBLE_ABLATE=1) because it streams the label file again.
+        // The shipped vocabulary is mined from the same dump with no split filter, so the headline
+        // number above is measured with a dictionary that knows the test answers; this column scores
+        // the same rows with every gold artist name of the scored split removed from the vocabulary.
+        // It is an estimate — names are folded from the gold credit, not re-mined with the split
+        // filter — and it is reported, never asserted: the first run establishes its baseline.
+        if (System.getenv("SCROBBLE_ABLATE") == "1") {
+            val goldNames = mutableSetOf<String>()
+            forEachLabel { example ->
+                if (!sawTestSplit || example.split == "test") goldNames += Text.fold(example.artist)
+            }
+            val ablatedModel = ScrobbleModel(
+                knownArtists = model.knownArtists - goldNames,
+                decorations = model.decorations,
+                weights = model.weights,
+            )
+            val ablatedParser = TitleParser(ablatedModel, ScrobbleWeights.of(fittedWeights() ?: model.weights))
+            var ablatedRows = 0
+            var ablatedArtist = 0
+            var ablatedBoth = 0
+            forEachLabel { example ->
+                if (sawTestSplit && example.split != "test") return@forEachLabel
+                ablatedRows++
+                val parsed = ablatedParser.parse(input(example))
+                val artistHit = parsed.artist.equals(example.artist, ignoreCase = true)
+                if (artistHit) ablatedArtist++
+                if (artistHit && parsed.title.equals(example.song, ignoreCase = true)) ablatedBoth++
+            }
+            report += "   -- ablated vocabulary (${goldNames.size} gold names removed):" +
+                " artist ${percent(ablatedArtist, ablatedRows)}  both ${percent(ablatedBoth, ablatedRows)}"
+        }
         if (failures.isNotEmpty()) {
             report += "   worst cases:"
             failures.forEach { report += "     $it" }
@@ -237,6 +280,18 @@ class ScrobbleEvalTest {
             println("${dump.orEmpty().size} wrong rows written to $dumpPath")
         }
         println("report written to $path")
+
+        // The no-regression rule, made enforceable: point SCROBBLE_FLOOR_BOTH at the checked-in
+        // baseline for the corpus being scored (0.982 for the MusicBrainz file, 0.215 for the
+        // silver set) and a regression fails the build instead of printing a lower percentage
+        // nobody reads. Unset means no assertion, so ad-hoc runs stay ad-hoc.
+        System.getenv("SCROBBLE_FLOOR_BOTH")?.toDoubleOrNull()?.let { floor ->
+            val both = bothHits.toDouble() / testCount.coerceAtLeast(1)
+            org.junit.Assert.assertTrue(
+                "both exact %.4f is below the SCROBBLE_FLOOR_BOTH floor of %.4f".format(both, floor),
+                both >= floor,
+            )
+        }
     }
 
     /**

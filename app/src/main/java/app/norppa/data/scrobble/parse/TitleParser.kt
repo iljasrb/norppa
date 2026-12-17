@@ -572,7 +572,12 @@ internal class TitleParser(
         if (VersionLexicon.bareNumber.matches(titleText)) add("titleIsBareNumber")
         if (Text.isAllCaps(artist)) add("allCaps")
         if (hypothesis.source != IdentitySource.DASH_FLIP) add("firstSidePrior")
-        if (Text.capsRatio(artist) < 0.6 && artist == artist.trim()) add("nameCasing")
+        // capsRatio is 0 for caseless scripts (CJK, Arabic, Hebrew — no uppercase exists), which
+        // would hand every non-Latin side this bonus whatever the evidence; the feature only means
+        // something for a script that actually cases.
+        if (artist.any { it.isLowerCase() || it.isUpperCase() } &&
+            Text.capsRatio(artist) < 0.6 && artist == artist.trim()
+        ) add("nameCasing")
 
         return sum(features) to features
     }

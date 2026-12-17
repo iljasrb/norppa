@@ -364,6 +364,28 @@ class ScrobbleParserTest {
         )
     }
 
+    @Test
+    fun `an unspaced slash stays inside the maker's name`() {
+        // "AC/DC" is one act. Splitting the bracket on the unspaced slash read two makers and
+        // rendered "(AC & DC Remix)", filing the play on an act that does not exist; only a spaced
+        // separator chains two stages (covered by the test above).
+        val result = parse("Song (AC/DC Remix)")
+        assertEquals(listOf("AC/DC"), result.versionArtists)
+        assertEquals("Song (AC/DC Remix)", result.title)
+    }
+
+    @Test
+    fun `a caseless script never earns the name-casing bonus`() {
+        // capsRatio is 0 for scripts without case (CJK, Arabic, Hebrew), so the bonus used to fire
+        // on every non-Latin act side whatever the evidence said.
+        val cjkAct = parse("歌名 - Song").hypotheses.firstOrNull { it.artistRaw.contains("歌名") }
+        assertTrue("a reading that credits the CJK side exists", cjkAct != null)
+        assertFalse("nameCasing must not fire for a caseless script", cjkAct!!.features.containsKey("nameCasing"))
+        // …and it still fires for a Latin side, which is what the feature exists for.
+        val latinAct = parse("artist - Song").hypotheses.firstOrNull { it.artistRaw == "artist" }
+        assertTrue("nameCasing still fires for a cased script", latinAct!!.features.containsKey("nameCasing"))
+    }
+
     // ---- versions with no maker ----
 
     @Test
