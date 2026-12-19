@@ -1,10 +1,15 @@
 package app.norppa.playback
 
+import app.norppa.cast.CastDevice
+import app.norppa.cast.CastManager
+import app.norppa.cast.CastMedia
+import app.norppa.cast.CastState
 import app.norppa.data.DiagnosticEvent
 import app.norppa.data.EventLog
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -113,6 +118,7 @@ class PlaybackConnection @Inject constructor(
     private val settings: SettingsStore,
     private val scrobbler: Scrobbler,
     private val commands: QueueCommands,
+    private val cast: CastManager,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -236,7 +242,26 @@ class PlaybackConnection @Inject constructor(
         // included: with repeat on, "next" at the last track wraps instead of greying out.
         commands.canNext = { queue.isNotEmpty() && (index + 1 < queue.size || autoExtend || repeatAll) }
         commands.canPrevious = { queue.isNotEmpty() && (index > 0 || repeatAll) }
+        // While casting, the receiver is the player: its state drives the UI, the scrobbler and
+        // the queue advance, and a disconnect hands playback back to the local player.
+        mainScope.launch {
+            cast.state.collect { onCastStateChanged(it) }
+        }
     }
+
+    /** Set once a cast session has connected, so the disconnect back to local is handled once. */
+    private var wasCasting = false
+
+    /** The cast media generation whose track end has already advanced the queue. */
+    private var castEndHandledGeneration = -1L
+
+    /**
+     * Last position and transport state the receiver reported. The disconnect state itself is
+     * zeroed, and switching receivers publishes an intermediate disconnect, so the handover back
+     * to the local player reads these instead.
+     */
+    private var lastCastPositionMs = 0L
+    private var lastCastPlaying = false
 
     fun connect() {
         if (controller != null || pendingController != null) return
@@ -331,6 +356,9 @@ class PlaybackConnection @Inject constructor(
 
     private fun sync(refreshAudio: Boolean = false) {
         val c = controller ?: return
+        // While casting the receiver owns position and transport state; the paused local player's
+        // stale numbers must not overwrite what the cast collector published.
+        val casting = cast.state.value.isConnected
         val track = queue.getOrNull(index)
         _state.update {
             val audio = when {
@@ -342,10 +370,10 @@ class PlaybackConnection @Inject constructor(
                 index = index,
                 queue = queue,
                 audio = audio,
-                positionMs = c.currentPosition.coerceAtLeast(0L),
-                durationMs = c.duration.takeIf { d -> d > 0 } ?: 0L,
-                isPlaying = c.isPlaying,
-                playWhenReady = c.playWhenReady,
+                positionMs = if (casting) it.positionMs else c.currentPosition.coerceAtLeast(0L),
+                durationMs = if (casting) it.durationMs else c.duration.takeIf { d -> d > 0 } ?: 0L,
+                isPlaying = if (casting) it.isPlaying else c.isPlaying,
+                playWhenReady = if (casting) it.playWhenReady else c.playWhenReady,
                 shuffle = shuffle,
                 repeatAll = repeatAll,
             )
@@ -360,6 +388,9 @@ class PlaybackConnection @Inject constructor(
      * what keeps a single tap from spending eight stream quota units.
      */
     private fun prepareNext(atEnd: Boolean = false) {
+        // While casting the receiver pulls the next track itself; resolving ahead would only spend
+        // stream quota on a local player that is paused.
+        if (cast.state.value.isConnected) return
         val c = controller ?: return
         if (resolvingAheadFor == generation) return
         if (c.mediaItemCount > c.currentMediaItemIndex + 1) return
@@ -400,7 +431,7 @@ class PlaybackConnection @Inject constructor(
      * Walk forward from [from] until something resolves, dropping the entries nothing streams. The
      * queue the listener sees therefore only holds tracks that will play.
      */
-    private suspend fun resolveAt(from: Int): Resolved? {
+    private suspend fun resolveAt(from: Int, skipDrm: Boolean = false): Resolved? {
         val resolvingUnder = generation
         var at = from
         var scanned = 0
@@ -412,7 +443,16 @@ class PlaybackConnection @Inject constructor(
                 scanned++
                 val stream = music.resolveStream(track)
                 if (generation != resolvingUnder) return null
-                if (stream != null) return Resolved(at, track, stream)
+                if (stream != null) {
+                    if (skipDrm && stream.isDrm) {
+                        // Licensed tracks play locally, but no default receiver can decrypt them;
+                        // walk past without dropping the entry — it stays playable on the phone.
+                        showMessage("“${track.title}” is licensed and can't be cast — skipping")
+                        at++
+                        continue
+                    }
+                    return Resolved(at, track, stream)
+                }
                 // A rate limit is temporary: keep the entry and try again rather than skipping music.
                 if (music.rateLimitedForMs() > 0) return null
             }
@@ -487,7 +527,7 @@ class PlaybackConnection @Inject constructor(
      * First playable track at or after [from] in [list], without touching any state. Go+ locks are
      * skipped without a lookup; anything the CDN refuses is walked past.
      */
-    private suspend fun resolveStart(list: List<Track>, from: Int): Start? {
+    private suspend fun resolveStart(list: List<Track>, from: Int, skipDrm: Boolean = false): Start? {
         var at = from
         var scanned = 0
         while (at < list.size && scanned < MAX_LOOKAHEAD) {
@@ -499,7 +539,13 @@ class PlaybackConnection @Inject constructor(
             }
             scanned++
             val stream = music.resolveStream(track)
-            if (stream != null) return Start(at, track, stream)
+            if (stream != null) {
+                if (skipDrm && stream.isDrm) {
+                    at++
+                    continue
+                }
+                return Start(at, track, stream)
+            }
             if (music.rateLimitedForMs() > 0) return null
             at++
         }
@@ -590,7 +636,8 @@ class PlaybackConnection @Inject constructor(
             // a collection keeps the offset it was tapped at.
             val from = if (station) 0 else startIndex
             autoExtend = station || endless || settings.continueAfterQueue.value
-            val start = resolveStart(source, from)
+            val casting = cast.state.value.isConnected
+            val start = resolveStart(source, from, skipDrm = casting)
             if (start == null) {
                 _state.update {
                     it.copy(
@@ -627,9 +674,16 @@ class PlaybackConnection @Inject constructor(
             }
             windowStart = index
             generation++
-            c.setMediaItems(listOf(start.track.toMediaItem(start.stream)), 0, 0L)
-            c.prepare()
-            c.play()
+            if (casting) {
+                // The receiver loads the track; no local transition fires, so scrobble from here.
+                castLoad(start.track, start.stream, 0L, autoplay = true)
+                scrobbler.onTrackChanged(start.track)
+                scope.launch(Dispatchers.IO) { music.markPlayed(start.track) }
+            } else {
+                c.setMediaItems(listOf(start.track.toMediaItem(start.stream)), 0, 0L)
+                c.prepare()
+                c.play()
+            }
             _state.update {
                 it.copy(
                     preparing = false,
@@ -646,6 +700,10 @@ class PlaybackConnection @Inject constructor(
 
     /** Play [target] in the queue, resolving it first when it is not already linked. */
     private fun playLogical(target: Int) {
+        if (cast.state.value.isConnected) {
+            castPlayLogical(target)
+            return
+        }
         val c = controller ?: return
         if (queue.isEmpty()) return
         if (target !in queue.indices) return
@@ -680,6 +738,35 @@ class PlaybackConnection @Inject constructor(
             c.prepare()
             c.play()
             sync()
+        }
+    }
+
+    /** [playLogical] while casting: resolve the target and load it on the receiver. */
+    private fun castPlayLogical(target: Int) {
+        if (target !in queue.indices) return
+        val resolvingUnder = generation
+        mainScope.launch {
+            val resolved = resolveAt(target, skipDrm = true)
+            if (generation != resolvingUnder || !cast.state.value.isConnected) return@launch
+            if (resolved == null) {
+                _state.update {
+                    it.copy(
+                        message = when {
+                            music.rateLimitedForMs() > 0 -> "SoundCloud is rate-limiting playback"
+                            else -> "Nothing playable from here"
+                        },
+                    )
+                }
+                return@launch
+            }
+            index = resolved.at
+            windowStart = resolved.at
+            generation++
+            castLoad(resolved.track, resolved.stream, 0L, autoplay = true)
+            // No local transition fires while casting, so the scrobbler is told here.
+            scrobbler.onTrackChanged(resolved.track)
+            scope.launch(Dispatchers.IO) { music.markPlayed(resolved.track) }
+            _state.update { it.copy(index = index, queue = queue, positionMs = 0L, durationMs = 0L) }
         }
     }
 
@@ -740,9 +827,156 @@ class PlaybackConnection @Inject constructor(
             "“${tapped.title}” has no stream — playing “$next”"
     }
 
+    // ---- casting ----
+
+    private fun onCastStateChanged(cs: CastState) {
+        if (cs.isConnected) {
+            if (!wasCasting) Log.d("NorppaCast", "PlaybackConnection: cast connected device=${cs.device?.name} track=${cs.trackId}")
+            wasCasting = true
+            lastCastPositionMs = cs.positionMs
+            lastCastPlaying = cs.isPlaying
+            val track = queue.getOrNull(index)
+            if (cs.trackId == null || track == null || cs.trackId == track.id) {
+                _state.update {
+                    it.copy(
+                        isPlaying = cs.isPlaying,
+                        buffering = cs.isBuffering,
+                        playWhenReady = cs.isPlaying,
+                        positionMs = cs.positionMs,
+                        durationMs = cs.durationMs.takeIf { d -> d > 0 } ?: it.durationMs,
+                    )
+                }
+                if (cs.isPlaying) scrobbler.sample(track, true, cs.positionMs, cs.durationMs)
+            }
+            if (cs.hasEnded) onCastTrackEnded(cs)
+        } else if (wasCasting) {
+            Log.d("NorppaCast", "PlaybackConnection: cast disconnected error=${cs.error} -> resuming local")
+            wasCasting = false
+            resumeLocalAfterCast()
+        }
+    }
+
+    /** The receiver finished the track: advance the queue on the receiver, not on the local player. */
+    private fun onCastTrackEnded(cs: CastState) {
+        if (cs.mediaGeneration == castEndHandledGeneration) return
+        castEndHandledGeneration = cs.mediaGeneration
+        if (queue.isEmpty()) return
+        mainScope.launch {
+            if (index < queue.lastIndex) {
+                playLogical(index + 1)
+            } else if (autoExtend && !recommenderExhausted) {
+                if (appendRecommendations()) playLogical(index + 1)
+            } else if (repeatAll) {
+                playLogical(0)
+            }
+        }
+    }
+
+    /** Hands playback back to the local player at the position the receiver reached. */
+    private fun resumeLocalAfterCast() {
+        val track = queue.getOrNull(index) ?: return
+        val position = lastCastPositionMs.coerceAtLeast(0L)
+        val wasPlaying = lastCastPlaying
+        mainScope.launch {
+            val c = awaitController() ?: return@launch
+            val stream = withContext(Dispatchers.IO) { music.resolveStream(track) } ?: return@launch
+            generation++
+            windowStart = index
+            c.setMediaItems(listOf(track.toMediaItem(stream)), 0, position)
+            c.prepare()
+            if (wasPlaying) c.play() else c.pause()
+            sync()
+        }
+    }
+
+    /** Starts casting the current track to [device]; the local player pauses and stays loaded. */
+    fun castTo(device: CastDevice) {
+        mainScope.launch {
+            val track = queue.getOrNull(index)
+            Log.d("NorppaCast", "PlaybackConnection: castTo ${device.name} (${device.protocol}) track=${track?.id}")
+            if (track == null) {
+                showMessage("Nothing is playing")
+                return@launch
+            }
+            val alreadyCasting = cast.state.value.isConnected
+            val position =
+                if (alreadyCasting) cast.state.value.positionMs
+                else controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            val autoplay =
+                if (alreadyCasting) cast.state.value.isPlaying
+                else controller?.playWhenReady == true
+            _state.update { it.copy(preparing = true, message = null) }
+            val stream = withContext(Dispatchers.IO) { music.resolveStream(track) }
+            if (stream == null) {
+                _state.update { it.copy(preparing = false) }
+                showMessage("Couldn't find a playable stream")
+                return@launch
+            }
+            if (stream.isDrm) {
+                // A default receiver has no Widevine CDM and the raw cast protocols cannot drive a
+                // licence request, so licensed tracks stay local.
+                _state.update { it.copy(preparing = false) }
+                showMessage("“${track.title}” is licensed and can't be cast")
+                return@launch
+            }
+            if (!alreadyCasting) controller?.pause()
+            castEndHandledGeneration = -1L
+            if (alreadyCasting) {
+                // Switching receivers publishes an intermediate disconnect; it must not hand
+                // playback back to the local player while the new session connects.
+                wasCasting = false
+            }
+            val ok =
+                cast.cast(
+                    device,
+                    track.toCastMedia(stream),
+                    position,
+                    autoplay,
+                    1f,
+                    refresh = { music.refreshStream(track)?.url },
+                )
+            _state.update { it.copy(preparing = false) }
+            Log.d("NorppaCast", "PlaybackConnection: castTo result ok=$ok")
+            if (!ok) {
+                showMessage("Couldn't cast to ${device.name}")
+                if (alreadyCasting) {
+                    // The old session is gone; fall back to local playback where the cast left off.
+                    resumeLocalAfterCast()
+                } else if (autoplay) {
+                    controller?.play()
+                }
+            }
+        }
+    }
+
+    fun disconnectCast() {
+        mainScope.launch { cast.disconnect() }
+    }
+
+    /** Loads [track] on the connected receiver; the queue bookkeeping happens in the caller. */
+    private fun castLoad(track: Track, stream: PlayableStream, positionMs: Long, autoplay: Boolean) {
+        mainScope.launch {
+            val ok =
+                cast.replaceMedia(
+                    track.toCastMedia(stream),
+                    positionMs,
+                    autoplay,
+                    1f,
+                    refresh = { music.refreshStream(track)?.url },
+                )
+            if (!ok) showMessage("Couldn't cast “${track.title}”")
+        }
+    }
+
     // ---- controls ----
 
     fun togglePlayPause() {
+        if (cast.state.value.isConnected) {
+            mainScope.launch {
+                if (cast.state.value.isPlaying) cast.pause() else cast.play()
+            }
+            return
+        }
         val c = controller ?: return
         if (c.playWhenReady) c.pause() else c.play()
     }
@@ -762,6 +996,14 @@ class PlaybackConnection @Inject constructor(
     }
 
     fun previous() {
+        if (cast.state.value.isConnected) {
+            if (cast.state.value.positionMs > 3_000) {
+                mainScope.launch { cast.seekTo(0) }
+            } else {
+                playLogical(index - 1)
+            }
+            return
+        }
         val c = controller ?: return
         if (c.currentPosition > 3_000) {
             c.seekTo(0)
@@ -773,6 +1015,11 @@ class PlaybackConnection @Inject constructor(
     }
 
     fun seekTo(positionMs: Long) {
+        if (cast.state.value.isConnected) {
+            mainScope.launch { cast.seekTo(positionMs) }
+            _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+            return
+        }
         val player = controller ?: return
         if (!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return
         player.seekTo(positionMs)
@@ -926,3 +1173,16 @@ fun Track.toMediaItem(stream: PlayableStream): MediaItem = MediaItem.Builder()
             .build()
     )
     .build()
+
+/** The track as a receiver sees it; the upstream stream URL itself never leaves the proxy. */
+fun Track.toCastMedia(stream: PlayableStream): CastMedia =
+    CastMedia(
+        trackId = id,
+        title = title,
+        artist = artist.takeIf { it.isNotBlank() },
+        artworkUrl = artworkBig,
+        durationMs = (full_duration ?: duration).takeIf { it > 0L } ?: 0L,
+        streamUrl = stream.url,
+        mimeType = if (stream.hls) "application/vnd.apple.mpegurl" else "audio/mpeg",
+        hls = stream.hls,
+    )

@@ -66,6 +66,7 @@ fun SettingsScreen(
     val stationMode by viewModel.stationMode.collectAsStateWithLifecycle()
     val continueAfterQueue by viewModel.continueAfterQueue.collectAsStateWithLifecycle()
     val deviceRecents by viewModel.deviceRecents.collectAsStateWithLifecycle()
+    val castEnabled by viewModel.castEnabled.collectAsStateWithLifecycle()
 
     SettingsPage(title = "Settings", onBack = onBack) {
         if (onSignInAgain != null) {
@@ -85,6 +86,12 @@ fun SettingsScreen(
                 description = "Play similar tracks after the last track in the queue.",
                 checked = continueAfterQueue,
                 onCheckedChange = viewModel::setContinueAfterQueue,
+            )
+            SettingSwitch(
+                title = "Cast to devices on this network",
+                description = "Show the cast button in the player and discover Chromecast, FreeCast, DLNA and Sonos receivers.",
+                checked = castEnabled,
+                onCheckedChange = viewModel::setCastEnabled,
             )
         }
 

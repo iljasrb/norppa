@@ -3,6 +3,9 @@ package app.norppa.ui.screens
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.norppa.cast.CastDevice
+import app.norppa.cast.CastManager
+import app.norppa.cast.CastState
 import app.norppa.data.SettingsStore
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
@@ -39,7 +42,24 @@ class PlayerViewModel @Inject constructor(
     private val scrobbler: Scrobbler,
     private val accounts: ScrobbleAccountStore,
     private val settings: SettingsStore,
+    private val cast: CastManager,
 ) : ViewModel() {
+
+    /** Receivers found on the LAN; discovery runs while the cast dialog is open. */
+    val castDevices: StateFlow<List<CastDevice>> = cast.devices
+
+    val castState: StateFlow<CastState> = cast.state
+
+    /** The settings toggle; off hides the cast button and stops discovery. */
+    val castEnabled: StateFlow<Boolean> = settings.castEnabled
+
+    fun startCastDiscovery() = cast.startDiscovery()
+
+    fun stopCastDiscovery() = cast.stopDiscovery()
+
+    fun castTo(device: CastDevice) = playback.castTo(device)
+
+    fun disconnectCast() = playback.disconnectCast()
 
     /** Original-file exports in flight, keyed by track id; a separate thing from the offline cache. */
     val exports: StateFlow<Map<Long, ExportProgress>> = originals.exports

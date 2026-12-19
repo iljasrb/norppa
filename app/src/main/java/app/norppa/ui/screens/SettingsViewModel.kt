@@ -37,6 +37,7 @@ class SettingsViewModel @Inject constructor(
     val stationMode: StateFlow<Boolean> = settings.stationMode
     val continueAfterQueue: StateFlow<Boolean> = settings.continueAfterQueue
     val deviceRecents: StateFlow<Boolean> = settings.deviceRecents
+    val castEnabled: StateFlow<Boolean> = settings.castEnabled
 
     /** What the last stream response said is left of the playback quota; null when it reports nothing. */
     val streamQuota: StateFlow<StreamQuota?> = music.streamQuota
@@ -91,6 +92,7 @@ class SettingsViewModel @Inject constructor(
     fun setStationMode(enabled: Boolean) = settings.setStationMode(enabled)
     fun setContinueAfterQueue(enabled: Boolean) = settings.setContinueAfterQueue(enabled)
     fun setDeviceRecents(enabled: Boolean) = settings.setDeviceRecents(enabled)
+    fun setCastEnabled(enabled: Boolean) = settings.setCastEnabled(enabled)
 
     fun setScrobblingEnabled(enabled: Boolean) = settings.setScrobblingEnabled(enabled)
     fun setSendNowPlaying(enabled: Boolean) = settings.setSendNowPlaying(enabled)

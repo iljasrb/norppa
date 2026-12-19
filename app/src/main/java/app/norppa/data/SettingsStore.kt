@@ -125,9 +125,20 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         _continueAfterQueue.value = enabled
     }
 
+    private val _castEnabled = MutableStateFlow(prefs.getBoolean(KEY_CAST, true))
+
+    /** On (default): the player offers casting to receivers on the local network. */
+    val castEnabled: StateFlow<Boolean> = _castEnabled.asStateFlow()
+
+    fun setCastEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CAST, enabled).apply()
+        _castEnabled.value = enabled
+    }
+
     private companion object {
         const val KEY_STATION = "station_mode"
         const val KEY_CONTINUE = "continue_after_queue"
+        const val KEY_CAST = "cast_enabled"
         const val KEY_DEVICE_RECENTS = "device_recents"
         const val KEY_SCROBBLING = "scrobbling_enabled"
         const val KEY_NOW_PLAYING = "scrobble_now_playing"

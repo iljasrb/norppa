@@ -64,6 +64,8 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -164,6 +166,7 @@ import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.formatAge
 import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.AddToPlaylistDialog
+import app.norppa.ui.components.CastDeviceDialog
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.components.shareLink
 import app.norppa.ui.components.trackCountLabel
@@ -202,7 +205,12 @@ fun PlayerScreen(
     val myPlaylists by viewModel.playlists.collectAsStateWithLifecycle()
     val downloadStatuses by viewModel.downloadStatuses.collectAsStateWithLifecycle()
     val pendingDownloads by viewModel.pendingDownloads.collectAsStateWithLifecycle()
+    val castState by viewModel.castState.collectAsStateWithLifecycle()
+    val castDevices by viewModel.castDevices.collectAsStateWithLifecycle()
+    val castEnabled by viewModel.castEnabled.collectAsStateWithLifecycle()
     val track = state.current
+
+    var showCastDialog by remember { mutableStateOf(false) }
 
     var showComments by remember(track?.id) { mutableStateOf(false) }
     var showDetails by remember(track != null) { mutableStateOf(false) }
@@ -422,6 +430,9 @@ fun PlayerScreen(
             onShowQueue = onShowQueue,
             preparing = state.preparing,
             onClose = onBack,
+            castEnabled = castEnabled,
+            castConnected = castState.isConnected,
+            onCastClick = { showCastDialog = true },
         )
 
         val actionRow: @Composable () -> Unit = {
@@ -526,6 +537,21 @@ fun PlayerScreen(
                 actionRow()
             }
         }
+    }
+
+    if (showCastDialog) {
+        CastDeviceDialog(
+            devices = castDevices,
+            state = castState,
+            onDismiss = { showCastDialog = false },
+            onStartDiscovery = viewModel::startCastDiscovery,
+            onStopDiscovery = viewModel::stopCastDiscovery,
+            onDeviceClick = viewModel::castTo,
+            onDisconnect = {
+                viewModel.disconnectCast()
+                showCastDialog = false
+            },
+        )
     }
 }
 
@@ -1189,6 +1215,9 @@ private fun PlayerTopBar(
     onShowQueue: (Boolean) -> Unit,
     preparing: Boolean,
     onClose: () -> Unit,
+    castEnabled: Boolean,
+    castConnected: Boolean,
+    onCastClick: () -> Unit,
 ) {
     Box(
         Modifier
@@ -1213,12 +1242,27 @@ private fun PlayerTopBar(
             onSelect = onShowQueue,
             modifier = Modifier.align(Alignment.Center),
         )
-        // Fixed-size slot: a loading indicator that changed the row's height would push the whole
-        // player down every time a seek buffers (and move the seek bar out from under the finger),
-        // so buffering is shown on the play button instead and only the first-byte wait lands here.
-        Box(Modifier.align(Alignment.CenterEnd).size(44.dp), contentAlignment = Alignment.Center) {
-            if (preparing) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+        Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
+            if (castEnabled) {
+                SoftCircle(
+                    onClick = onCastClick,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        if (castConnected) Icons.Filled.CastConnected else Icons.Filled.Cast,
+                        contentDescription = if (castConnected) "Cast connected" else "Cast to a device",
+                        modifier = Modifier.size(24.dp),
+                        tint = if (castConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            // Fixed-size slot: a loading indicator that changed the row's height would push the whole
+            // player down every time a seek buffers (and move the seek bar out from under the finger),
+            // so buffering is shown on the play button instead and only the first-byte wait lands here.
+            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                if (preparing) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                }
             }
         }
     }
