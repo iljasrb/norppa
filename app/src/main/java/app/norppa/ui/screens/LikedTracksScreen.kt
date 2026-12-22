@@ -26,10 +26,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -39,14 +39,12 @@ import androidx.lifecycle.viewModelScope
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Track
 import app.norppa.data.remote.SessionStore
-import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.MusicRepository
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.AppMenu
 import app.norppa.ui.components.EmptyState
-import app.norppa.ui.components.LikeButton
 import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.SoundCloudPages
@@ -81,7 +79,6 @@ data class LikedTracksUiState(
 
 @HiltViewModel
 class LikedTracksViewModel @Inject constructor(
-    private val library: LibraryRepository,
     private val music: MusicRepository,
     private val session: SessionStore,
     db: NorppaDb,
@@ -122,10 +119,6 @@ class LikedTracksViewModel @Inject constructor(
         LikedSort.OLDEST -> tracks.asReversed()
         LikedSort.TITLE -> tracks.sortedBy { it.title.lowercase() }
         LikedSort.ARTIST -> tracks.sortedBy { it.artist.lowercase() }
-    }
-
-    fun onLike(track: Track) {
-        viewModelScope.launch { library.toggleLike(track) }
     }
 }
 
@@ -221,7 +214,6 @@ fun LikedTracksScreen(
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { actions.play(tracks, index, false) },
-                    trailing = { LikeButton(liked = true) { viewModel.onLike(track) } },
                 )
             }
         }

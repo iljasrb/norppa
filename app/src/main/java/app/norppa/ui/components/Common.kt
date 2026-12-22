@@ -1,6 +1,5 @@
 package app.norppa.ui.components
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -27,12 +26,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -45,9 +41,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -217,31 +211,6 @@ fun TrackRow(
             )
         }
         trailing?.invoke()
-    }
-}
-
-@Composable
-fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
-    val haptics = rememberHaptics()
-    IconButton(
-        onClick = {
-            haptics(if (liked) Haptic.UNLIKE else Haptic.LIKE)
-            onToggle()
-        },
-        modifier = Modifier.semantics { contentDescription = if (liked) "Unlike" else "Like" },
-    ) {
-        AnimatedContent(
-            targetState = liked,
-            transitionSpec = { Motion.glyph() },
-            modifier = Modifier.clearAndSetSemantics {},
-            label = "Like state",
-        ) { selected ->
-            Icon(
-                if (selected) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }
 
