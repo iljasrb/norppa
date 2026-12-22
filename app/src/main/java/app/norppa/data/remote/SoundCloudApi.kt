@@ -286,13 +286,6 @@ interface SoundCloudApi {
     @DELETE("me/track_reposts/{id}")
     suspend fun unrepostTrack(@Path("id") trackId: Long): Response<Unit>
 
-    /** An optional line of text above the reposted track, on the reposter's profile. */
-    @PUT("me/track_reposts/{id}/caption")
-    suspend fun repostCaption(
-        @Path("id") trackId: Long,
-        @Body body: RepostCaption,
-    ): Response<Unit>
-
     @PUT("me/playlist_reposts/{id}")
     suspend fun repostPlaylist(@Path("id") playlistId: Long): Response<Unit>
 
@@ -364,7 +357,3 @@ data class PlayHistoryEntry(
     val track_urn: String,
     val context_urn: String? = null,
 )
-
-/** Body of `PUT me/track_reposts/{id}/caption`: the line the reposter adds to the repost. */
-@Serializable
-data class RepostCaption(val caption: String)

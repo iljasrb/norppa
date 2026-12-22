@@ -2,6 +2,7 @@ package app.norppa.ui.screens
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.norppa.data.SettingsStore
 import app.norppa.data.scrobble.AudioscrobblerClient
 import app.norppa.data.scrobble.ListenBrainzClient
 import app.norppa.data.scrobble.ScrobbleAccount
@@ -9,13 +10,14 @@ import app.norppa.data.scrobble.ScrobbleAccountStore
 import app.norppa.data.scrobble.ScrobbleException
 import app.norppa.data.scrobble.ScrobbleService
 import app.norppa.data.scrobble.ScrobbleSession
+import app.norppa.data.scrobble.Scrobbler
 import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import javax.inject.Inject
 
 /**
  * What the scrobbling sheet is doing. With a [url] the sheet shows a WebView on that page; without one
@@ -31,13 +33,36 @@ data class ScrobbleAuthState(
     val needsApproval: Boolean get() = service == ScrobbleService.LIBREFM && url != null
 }
 
-/** The configuration page behind "Connect a scrobbling service". */
+/** The scrobbling page: the services, and how a play is written and counted. */
 @HiltViewModel
 class ScrobblingViewModel @Inject constructor(
     private val store: ScrobbleAccountStore,
     private val audioscrobbler: AudioscrobblerClient,
     private val listenBrainz: ListenBrainzClient,
+    private val settings: SettingsStore,
+    private val scrobbler: Scrobbler,
 ) : ViewModel() {
+
+    val scrobblingEnabled: StateFlow<Boolean> = settings.scrobblingEnabled
+    val sendNowPlaying: StateFlow<Boolean> = settings.sendNowPlaying
+    val smartScrobble: StateFlow<Boolean> = settings.smartScrobble
+    val leadArtistOnly: StateFlow<Boolean> = settings.leadArtistOnly
+    val useVersionArtist: StateFlow<Boolean> = settings.useVersionArtist
+    val scrobblePercent: StateFlow<Int> = settings.scrobblePercent
+    val scrobbleCapMinutes: StateFlow<Int> = settings.scrobbleCapMinutes
+
+    fun setScrobblingEnabled(enabled: Boolean) = settings.setScrobblingEnabled(enabled)
+    fun setSendNowPlaying(enabled: Boolean) = settings.setSendNowPlaying(enabled)
+    fun setSmartScrobble(enabled: Boolean) = settings.setSmartScrobble(enabled)
+    fun setLeadArtistOnly(enabled: Boolean) = settings.setLeadArtistOnly(enabled)
+    fun setUseVersionArtist(enabled: Boolean) = settings.setUseVersionArtist(enabled)
+    fun setScrobblePercent(percent: Int) = settings.setScrobblePercent(percent)
+    fun setScrobbleCapMinutes(minutes: Int) = settings.setScrobbleCapMinutes(minutes)
+
+    /** Throw away what the catalogue answered: cached verdicts and remembered spellings alike. */
+    fun clearSmartScrobbleCache() {
+        viewModelScope.launch { scrobbler.forgetSmartScrobbleCache() }
+    }
 
     val accounts: StateFlow<List<ScrobbleAccount>> = store.accounts
 

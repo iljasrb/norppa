@@ -13,13 +13,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import app.norppa.di.TransferClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -64,6 +64,8 @@ sealed interface ExportResult {
 class OriginalDownloadRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val api: SoundCloudApi,
+    /** File transfer only: this client never talks to the API, it reads a pre-signed URL. */
+    @TransferClient private val client: OkHttpClient,
 ) {
 
     private val resolver: ContentResolver get() = context.contentResolver
@@ -72,15 +74,6 @@ class OriginalDownloadRepository @Inject constructor(
 
     /** Exports in flight, by track id, so the player can show how far along one is. */
     val exports: StateFlow<Map<Long, ExportProgress>> = _exports.asStateFlow()
-
-    /**
-     * File transfer only: this client never talks to the API, it reads a pre-signed URL. Read
-     * timeout is unlimited on purpose — a 100 MB master on a slow connection is minutes of work.
-     */
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .build()
 
     private fun isExporting(trackId: Long): Boolean = _exports.value.containsKey(trackId)
 

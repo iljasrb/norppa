@@ -6,19 +6,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -34,8 +31,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -50,12 +47,16 @@ import app.norppa.data.model.Playlist
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
+import app.norppa.ui.components.AppMenu
 import app.norppa.ui.components.EmptyState
-import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.PlaylistRow
 import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.SoundCloudPages
+import app.norppa.ui.components.TrackListSkeleton
 import app.norppa.ui.components.countLabel
+import app.norppa.ui.theme.Dimens
+import app.norppa.ui.theme.itemMotion
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -179,28 +180,16 @@ fun PlaylistsScreen(
         contentPadding = PaddingValues(bottom = bottom + 24.dp),
     ) {
         item {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(end = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            PageHeader(
+                title = "Playlists",
+                subtitle = countLabel(playlists.size, "playlist"),
+                onBack = onBack,
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("Playlists", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        countLabel(playlists.size, "playlist"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
                 Box {
                     IconButton(onClick = { sortMenu = true }) {
                         Icon(Icons.Filled.FilterList, contentDescription = "Sort playlists")
                     }
-                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                    AppMenu(expanded = sortMenu, onDismiss = { sortMenu = false }) {
                         DropdownMenuItem(
                             text = { Text("Recent first") },
                             onClick = {
@@ -234,7 +223,7 @@ fun PlaylistsScreen(
         item {
             FilledTonalButton(
                 onClick = { creating = true },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
             ) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
@@ -243,11 +232,11 @@ fun PlaylistsScreen(
         }
 
         when {
-            state.loading && state.playlists.isEmpty() -> item { LoadingBox() }
+            state.loading && state.playlists.isEmpty() -> item { TrackListSkeleton() }
             state.playlists.isEmpty() -> item { EmptyState("No playlists") }
             playlists.isEmpty() -> item { EmptyState("No playlists match your search") }
             else -> items(playlists, key = { it.id }) { playlist ->
-                PlaylistRow(playlist, Modifier.animateItem()) { actions.openPlaylist(playlist.routeKey) }
+                PlaylistRow(playlist, itemMotion()) { actions.openPlaylist(playlist.routeKey) }
             }
         }
     }

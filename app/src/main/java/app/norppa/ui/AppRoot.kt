@@ -1,30 +1,29 @@
 package app.norppa.ui
 
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +31,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -41,14 +42,15 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Whatshot
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FloatingToolbarDefaults
+import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -57,7 +59,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -65,13 +66,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.MotionDurationScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -84,8 +88,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavHostController
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -95,15 +99,28 @@ import app.norppa.data.model.TrackLinks
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.LinkTarget
 import app.norppa.playback.PlaybackConnection
+import app.norppa.playback.PlaybackUiState
+import app.norppa.ui.components.AddToPlaylistDialog
 import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.BottomSheet
 import app.norppa.ui.components.BottomSheetState
 import app.norppa.ui.components.COLLAPSED_ANCHOR
-import app.norppa.ui.components.AddToPlaylistDialog
+import app.norppa.ui.components.FrostDefaults
+import app.norppa.ui.components.FrostSource
+import app.norppa.ui.components.Haptic
 import app.norppa.ui.components.LocalTrackMenu
 import app.norppa.ui.components.PlayerSheetSurface
 import app.norppa.ui.components.TrackMenuSheet
+import app.norppa.ui.components.TrackStrip
+import app.norppa.ui.components.collectIsHeldAsState
+import app.norppa.ui.components.frostSource
+import app.norppa.ui.components.frosted
+import app.norppa.ui.components.neighbours
+import app.norppa.ui.components.pressScale
 import app.norppa.ui.components.rememberBottomSheetState
+import app.norppa.ui.components.rememberFrost
+import app.norppa.ui.components.rememberFrostSource
+import app.norppa.ui.components.rememberHaptics
 import app.norppa.ui.components.shareLink
 import app.norppa.ui.screens.DownloadsScreen
 import app.norppa.ui.screens.FeedScreen
@@ -118,12 +135,13 @@ import app.norppa.ui.screens.PlaylistsScreen
 import app.norppa.ui.screens.ProfileListScreen
 import app.norppa.ui.screens.ProfileScreen
 import app.norppa.ui.screens.ProfileSection
+import app.norppa.ui.screens.ScrobbleHistoryScreen
 import app.norppa.ui.screens.ScrobblingScreen
 import app.norppa.ui.screens.SearchScreen
-import app.norppa.ui.screens.TrackMenuViewModel
 import app.norppa.ui.screens.SettingsScreen
+import app.norppa.ui.screens.TrackMenuViewModel
 import app.norppa.ui.theme.Dimens
-import kotlinx.coroutines.delay
+import app.norppa.ui.theme.Motion
 
 val LocalPlayback = staticCompositionLocalOf<PlaybackConnection> { error("no PlaybackConnection") }
 val LocalSession = staticCompositionLocalOf<SessionStore> { error("no SessionStore") }
@@ -170,8 +188,12 @@ private val tabs = listOf(
     Tab("library", "Library", Icons.Filled.LibraryMusic),
 )
 
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.isTabSwitch(): Boolean =
-    tabs.any { it.route == initialState.destination.route } && tabs.any { it.route == targetState.destination.route }
+/** Which way a switch between two tabs goes along the tab bar, or null when it is not one. */
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.tabDirection(): Int? {
+    val from = tabs.indexOfFirst { it.route == initialState.destination.route }
+    val to = tabs.indexOfFirst { it.route == targetState.destination.route }
+    return if (from < 0 || to < 0) null else if (to >= from) 1 else -1
+}
 
 @Composable
 fun AppRoot(
@@ -257,10 +279,16 @@ fun AppRoot(
         )
         if (result == SnackbarResult.ActionPerformed) nav.navigate("reauth") { launchSingleTop = true }
     }
-    LaunchedEffect(playbackState.message) {
+    LaunchedEffect(playbackState.message, playbackState.undo) {
         val message = playbackState.message ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message)
+        val undo = playbackState.undo?.takeIf { it.message == message }
+        val result = snackbarHostState.showSnackbar(
+            message = message,
+            actionLabel = undo?.let { "Undo" },
+            duration = if (undo == null) SnackbarDuration.Short else SnackbarDuration.Long,
+        )
         playback.consumeMessage()
+        if (result == SnackbarResult.ActionPerformed) undo?.restore?.invoke()
     }
 
     val deepLink by deepLinks.state.collectAsStateWithLifecycle()
@@ -308,11 +336,11 @@ fun AppRoot(
     }
 
     // What every list must leave clear: the tabs, and the bar above them. The tabs' real height is
-    // measured, not assumed — a NavigationBar also takes the system gesture inset, and if the bar
-    // is placed from the assumed 80dp it ends up overlapping the top of the real one.
+    // measured, not assumed — they also stand clear of the system gesture inset, and a bar placed
+    // from an assumed height would overlap them.
     val density = LocalDensity.current
     var tabsHeight by remember { mutableStateOf(Dimens.navBarHeight) }
-    // The bar's own footprint. It sits directly on the measured tab bar — no gap, no overlap.
+    // The bar's own footprint. The gap to the tabs is part of the tabs' measured height.
     val barSpace = if (showingPlayer) Dimens.nowPlayingBarHeight else 0.dp
     val tabsSpace = if (showTabs) tabsHeight else 0.dp
     val bottomInset: Dp = tabsSpace + barSpace
@@ -340,31 +368,19 @@ fun AppRoot(
                 null
             }
             SideEffect { sheetState = state }
+            val page = rememberFrostSource()
             val playerExpanded = state?.isExpanded == true
             val behindPlayer = if (playerExpanded) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
             NavHost(
                 navController = nav,
                 startDestination = start,
-                modifier = Modifier.fillMaxSize().then(behindPlayer),
+                modifier = Modifier.fillMaxSize().then(behindPlayer).frostSource(page, MaterialTheme.colorScheme.background),
                 // Predictive back feeds the live gesture progress into these same transitions, so a
-                // page follows your finger and then settles. Small offsets on purpose: a full-width
-                // push reads as sluggish next to the system's own app-open animation.
-                enterTransition = {
-                    if (isTabSwitch()) fadeIn(tween(180, delayMillis = 30))
-                    else slideInHorizontally(tween(220)) { it / 8 } + fadeIn(tween(220))
-                },
-                exitTransition = {
-                    if (isTabSwitch()) fadeOut(tween(100))
-                    else slideOutHorizontally(tween(220)) { -it / 24 } + fadeOut(tween(160))
-                },
-                popEnterTransition = {
-                    if (isTabSwitch()) fadeIn(tween(180, delayMillis = 30))
-                    else slideInHorizontally(tween(220)) { -it / 24 } + fadeIn(tween(220))
-                },
-                popExitTransition = {
-                    if (isTabSwitch()) fadeOut(tween(100))
-                    else slideOutHorizontally(tween(220)) { it / 8 } + fadeOut(tween(160))
-                },
+                // page follows your finger and then settles.
+                enterTransition = { Motion.pageEnter(tabDirection() ?: 1) },
+                exitTransition = { Motion.pageExit(tabDirection() ?: 1) },
+                popEnterTransition = { Motion.pageEnter(tabDirection() ?: -1) },
+                popExitTransition = { Motion.pageExit(tabDirection() ?: -1) },
             ) {
                 composable("login") {
                     LoginScreen(
@@ -407,12 +423,30 @@ fun AppRoot(
                         } else null,
                     )
                 }
-                composable("scrobbling") { ScrobblingScreen(onBack = { nav.popBackStack() }) }
+                composable("scrobbling") {
+                    ScrobblingScreen(
+                        onBack = { nav.popBackStack() },
+                        onHistory = { nav.navigate("scrobbling/history") },
+                    )
+                }
+                composable("scrobbling/history") { ScrobbleHistoryScreen(onBack = { nav.popBackStack() }) }
                 composable("playlist/{playlistKey}") { PlaylistScreen(onBack = { nav.popBackStack() }) }
                 composable("profile/{profileId}") { ProfileScreen(onBack = { nav.popBackStack() }) }
                 composable("profile/{profileId}/{section}") {
                     ProfileListScreen(onBack = { nav.popBackStack() })
                 }
+            }
+
+            // The strip under the tabs is too thin to read anything in, so the page ends softly there.
+            if (showTabs) {
+                val ground = MaterialTheme.colorScheme.background
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(tabsHeight / 2)
+                        .background(Brush.verticalGradient(listOf(ground.copy(alpha = 0f), ground))),
+                )
             }
 
             Column(
@@ -423,7 +457,7 @@ fun AppRoot(
                     .onGloballyPositioned { tabsHeight = with(density) { it.size.height.toDp() } },
             ) {
                 if (showTabs) {
-                    BottomTabs(current = route) { target ->
+                    BottomTabs(current = route, page = page) { target ->
                         if (tabs.none { it.route == route }) {
                             // Return to the requested tab's existing entry when it opened this detail.
                             if (!nav.popBackStack(target, inclusive = false)) {
@@ -453,16 +487,18 @@ fun AppRoot(
                     modifier = Modifier.fillMaxSize(),
                     collapsedHeaderHeight = state.collapsedBound,
                     collapsedCardHeight = Dimens.nowPlayingBarHeight,
+                    collapsedCardMargin = Dimens.floatingMargin,
+                    collapsedFrost = rememberFrost(page),
                     preserveContentWhenCollapsed = true,
                     morphCollapsedContainer = true,
                     isCollapsedContentClickable = false,
                     predictiveBack = true,
                     collapsedContent = {
-                        // The old docked bar: full width, only the top corners rounded, its bottom
-                        // edge exactly on the measured top edge of the tab bar.
+                        // A card floating over the page, the same distance from the edges as the tabs.
                         Box(
                             Modifier
                                 .align(Alignment.TopCenter)
+                                .padding(horizontal = Dimens.floatingMargin)
                                 .fillMaxWidth()
                                 .height(Dimens.nowPlayingBarHeight),
                         ) {
@@ -471,9 +507,9 @@ fun AppRoot(
                                     .align(Alignment.TopCenter)
                                     .fillMaxWidth()
                                     .height(Dimens.nowPlayingBarHeight),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                color = FrostDefaults.tint,
+                                border = FrostDefaults.edge,
                                 cornerRadius = BarCorner,
-                                bottomCornerRadius = 0.dp,
                                 expressive = true,
                                 elevation = 0.dp,
                                 onClick = { state.expandSoft() },
@@ -482,6 +518,9 @@ fun AppRoot(
                                     state = playbackState,
                                     onToggle = playback::togglePlayPause,
                                     onNext = playback::next,
+                                    onPrevious = playback::skipToPrevious,
+                                    canGoForward = playback::canSkipToNext,
+                                    canGoBack = playback::canSkipToPrevious,
                                 )
                             }
                         }
@@ -603,31 +642,105 @@ private fun NavHostController.openAsRoot(route: String) {
     }
 }
 
+/** The tabs as a floating toolbar of frosted glass: icons, and the open tab as a pill with its name in it. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun BottomTabs(current: String?, onSelect: (String) -> Unit) {
-    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-        tabs.forEach { tab ->
-            NavigationBarItem(
-                selected = current == tab.route,
-                onClick = { if (current != tab.route) onSelect(tab.route) },
-                icon = { Icon(tab.icon, contentDescription = null) },
-                label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
-            )
+private fun BottomTabs(current: String?, page: FrostSource, onSelect: (String) -> Unit) {
+    HorizontalFloatingToolbar(
+        expanded = true,
+        modifier = Modifier
+            .navigationBarsPadding()
+            .padding(horizontal = Dimens.floatingMargin, vertical = Dimens.floatingGap)
+            .fillMaxWidth()
+            .height(Dimens.navBarHeight)
+            .frosted(page, CircleShape),
+        colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
+            toolbarContainerColor = Color.Transparent,
+        ),
+        contentPadding = PaddingValues(horizontal = 8.dp),
+    ) {
+        tabs.forEach { tab -> TabItem(tab, selected = current == tab.route) { onSelect(tab.route) } }
+    }
+}
+
+@Composable
+private fun RowScope.TabItem(tab: Tab, selected: Boolean, onSelect: () -> Unit) {
+    val haptics = rememberHaptics()
+    val interaction = remember { MutableInteractionSource() }
+    val colors = MaterialTheme.colorScheme
+    val share by animateFloatAsState(if (selected) 1.7f else 1f, Motion.spatial(), label = "Tab width")
+    val pill by animateColorAsState(
+        if (selected) colors.primaryContainer else colors.primaryContainer.copy(alpha = 0f),
+        Motion.effects(),
+        label = "Tab pill",
+    )
+    val tint by animateColorAsState(
+        if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+        Motion.effects(),
+        label = "Tab colour",
+    )
+    // The whole cell takes the tap, right up to its neighbours; the pill is only what is drawn in it.
+    Box(
+        Modifier
+            .weight(share)
+            .fillMaxHeight()
+            .selectable(
+                selected = selected,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Tab,
+            ) {
+                if (!selected) {
+                    haptics(Haptic.STEP)
+                    onSelect()
+                }
+            }
+            .semantics { contentDescription = tab.label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier
+                .pressScale(interaction)
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(CircleShape)
+                .background(pill),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(tab.icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp))
+            AnimatedVisibility(
+                visible = selected,
+                enter = fadeIn(Motion.effects()) + expandHorizontally(Motion.spatial()),
+                exit = fadeOut(Motion.fastEffects()) + shrinkHorizontally(Motion.spatial()),
+            ) {
+                Text(
+                    tab.label,
+                    modifier = Modifier.padding(start = 8.dp).clearAndSetSemantics {},
+                    style = MaterialTheme.typography.labelLarge,
+                    color = tint,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }
 
 /**
- * The bar as it looks on its own: cover, words, play and next, and the one progress line. The card
+ * The bar as it looks on its own: cover, words, play and next. The card
  * it sits in is provided by the sheet — the same card that becomes the player.
  */
 @Composable
 private fun NowPlayingBarContent(
-    state: app.norppa.playback.PlaybackUiState,
+    state: PlaybackUiState,
     onToggle: () -> Unit,
     onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    canGoForward: () -> Boolean,
+    canGoBack: () -> Boolean,
 ) {
-    val track = state.current ?: return
+    val tracks = state.neighbours() ?: return
     val fraction = if (state.durationMs > 0) {
         (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
     } else {
@@ -641,72 +754,65 @@ private fun NowPlayingBarContent(
         label = "nowPlayingPlayed",
     )
 
-    Box(Modifier.fillMaxSize()) {
+    // The card itself is the progress bar: it fills up from the left behind everything on it.
+    val fill = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .drawBehind { drawRect(fill, size = Size(size.width * played, size.height)) }
+            .semantics {
+                if (state.durationMs > 0) progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+            },
+    ) {
         Row(
             Modifier
                 .fillMaxSize()
-                .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 9.dp),
+                .padding(start = 14.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AnimatedContent(
-                targetState = track.id,
-                modifier = Modifier.size(Dimens.nowPlayingCover),
-                transitionSpec = { barCrossfade() },
-                label = "nowPlayingCover",
-            ) { id ->
-                val shown = state.queue.firstOrNull { it.id == id } ?: track
-                Artwork(
-                    shown.artwork_url,
-                    Dimens.nowPlayingCover,
-                    radius = Dimens.nowPlayingCoverCorner,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            AnimatedContent(
-                targetState = track.id,
-                modifier = Modifier.weight(1f),
-                transitionSpec = { barCrossfade() },
-                label = "nowPlayingTitle",
-            ) { id ->
-                val shown = state.queue.firstOrNull { it.id == id } ?: track
-                Column {
-                    Text(
-                        shown.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        shown.artist,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            // Clipped here, so a cover on its way out does not pass under the buttons.
+            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                TrackStrip(
+                    tracks = tracks,
+                    canGoBack = canGoBack,
+                    canGoForward = canGoForward,
+                    onPrevious = onPrevious,
+                    onNext = onNext,
+                    modifier = Modifier.fillMaxSize(),
+                ) { shown ->
+                    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                        Artwork(shown.artwork_url, Dimens.nowPlayingCover, radius = Dimens.nowPlayingCoverCorner)
+                        Column(Modifier.padding(start = 10.dp)) {
+                            Text(
+                                shown.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                shown.artist,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
             Spacer(Modifier.width(8.dp))
             NowPlayingControls(
                 playWhenReady = state.playWhenReady,
-                buffering = state.buffering,
+                buffering = state.buffering || state.preparing,
                 onToggle = onToggle,
                 onNext = onNext,
             )
         }
-        // The one progress line, on the card's bottom edge, where a bar's progress belongs.
-        PlayedLine(
-            played,
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .semantics {
-                    if (state.durationMs > 0) progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
-                },
-        )
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun NowPlayingControls(
     playWhenReady: Boolean,
@@ -716,44 +822,30 @@ private fun NowPlayingControls(
 ) {
     val play = remember { MutableInteractionSource() }
     val next = remember { MutableInteractionSource() }
-    val playPressed by play.collectIsPressedAsState()
-    val nextPressed by next.collectIsPressedAsState()
-    var clicked by remember { mutableStateOf<MutableInteractionSource?>(null) }
-    var clickSequence by remember { mutableIntStateOf(0) }
-    LaunchedEffect(clickSequence) {
-        if (clicked != null) {
-            if (coroutineContext[MotionDurationScale]?.scaleFactor != 0f) delay(180)
-            clicked = null
-        }
-    }
-    val active = when {
-        playPressed -> play
-        nextPressed -> next
-        else -> clicked
-    }
+    val playHeld by play.collectIsHeldAsState()
+    val nextHeld by next.collectIsHeldAsState()
     val minWidth = Dimens.nowPlayingButton
     val maxWidth = minWidth + 16.dp
     val playWidth = animateDpAsState(
-        targetValue = when (active) {
-            play -> maxWidth
-            next -> minWidth
+        targetValue = when {
+            playHeld -> maxWidth
+            nextHeld -> minWidth
             else -> minWidth + 8.dp
         },
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
+        animationSpec = Motion.fastSpatial(),
         label = "Mini-player control width",
     )
-    fun activate(source: MutableInteractionSource, action: () -> Unit) {
-        clicked = source
-        clickSequence++
-        action()
-    }
 
+    val haptics = rememberHaptics()
     val playLabel = if (playWhenReady) "Pause" else "Play"
     val loading = buffering && playWhenReady
     val playSize = playWidth.value.coerceIn(minWidth, maxWidth)
     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
         Surface(
-            onClick = { activate(play, onToggle) },
+            onClick = {
+                haptics(if (playWhenReady) Haptic.PAUSE else Haptic.PLAY)
+                onToggle()
+            },
             interactionSource = play,
             modifier = Modifier.size(playSize, minWidth).semantics {
                 contentDescription = playLabel
@@ -768,15 +860,11 @@ private fun NowPlayingControls(
                     targetState = playWhenReady.takeUnless { loading },
                     modifier = Modifier.clearAndSetSemantics {},
                     contentAlignment = Alignment.Center,
-                    transitionSpec = { barGlyphMorph() },
+                    transitionSpec = { Motion.glyph() },
                     label = "Mini-player playback icon",
                 ) { playing ->
                     if (playing == null) {
-                        CircularProgressIndicator(
-                            Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
+                        LoadingIndicator(Modifier.size(28.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
                     } else {
                         Icon(
                             if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -788,7 +876,10 @@ private fun NowPlayingControls(
             }
         }
         Surface(
-            onClick = { activate(next, onNext) },
+            onClick = {
+                haptics(Haptic.NEXT)
+                onNext()
+            },
             interactionSource = next,
             modifier = Modifier.size(minWidth + maxWidth - playSize, minWidth).semantics { contentDescription = "Next" },
             shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 24.dp, bottomEnd = 24.dp),
@@ -801,46 +892,3 @@ private fun NowPlayingControls(
         }
     }
 }
-
-/** The one progress indicator, sitting on the card's bottom edge: 3dp tall, both ends rounded. */
-@Composable
-private fun PlayedLine(fraction: Float, modifier: Modifier = Modifier) {
-    val played = MaterialTheme.colorScheme.primary
-    val unplayed = MaterialTheme.colorScheme.surfaceContainerHighest
-    Canvas(
-        modifier
-            .height(3.dp)
-            .padding(horizontal = 2.dp),
-    ) {
-        val radius = CornerRadius(size.height / 2f, size.height / 2f)
-        drawRoundRect(color = unplayed, cornerRadius = radius, size = size)
-        drawRoundRect(
-            color = played,
-            cornerRadius = radius,
-            size = Size(size.width * fraction.coerceIn(0f, 1f), size.height),
-        )
-    }
-}
-
-/** A track change fades rather than pops, on the bar's cover and its words alike. */
-private fun barCrossfade(): ContentTransform = ContentTransform(
-    targetContentEnter = fadeIn(tween(220)),
-    initialContentExit = fadeOut(tween(140)),
-    sizeTransform = SizeTransform(clip = false),
-)
-
-/** The play/pause glyph changes size as well as shape, on a spring, so the tap feels physical. */
-private fun barGlyphMorph(): ContentTransform = ContentTransform(
-    targetContentEnter = scaleIn(
-        animationSpec = spring(dampingRatio = 0.5f, stiffness = 700f),
-        initialScale = 0.6f,
-    ) + fadeIn(tween(90)),
-    initialContentExit = scaleOut(
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f),
-        targetScale = 0.6f,
-    ) + fadeOut(tween(90)),
-    sizeTransform = SizeTransform(
-        clip = false,
-        sizeAnimationSpec = { _, _ -> spring(dampingRatio = 0.7f, stiffness = 520f) },
-    ),
-)

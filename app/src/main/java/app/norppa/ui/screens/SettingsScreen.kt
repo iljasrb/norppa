@@ -21,11 +21,9 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -42,18 +40,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.BuildConfig
 import app.norppa.R
-import app.norppa.data.LogExport
 import app.norppa.ui.LocalBottomInset
+import app.norppa.ui.components.Haptic
+import app.norppa.ui.components.PageHeader
+import app.norppa.ui.components.countLabel
 import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.openExternal
+import app.norppa.ui.components.rememberHaptics
 import app.norppa.ui.theme.Dimens
 
 @Composable
@@ -67,6 +68,9 @@ fun SettingsScreen(
     val continueAfterQueue by viewModel.continueAfterQueue.collectAsStateWithLifecycle()
     val deviceRecents by viewModel.deviceRecents.collectAsStateWithLifecycle()
     val castEnabled by viewModel.castEnabled.collectAsStateWithLifecycle()
+    val coverBackdrop by viewModel.coverBackdrop.collectAsStateWithLifecycle()
+    val scrobblingEnabled by viewModel.scrobblingEnabled.collectAsStateWithLifecycle()
+    val scrobbleAccounts by viewModel.scrobbleAccounts.collectAsStateWithLifecycle()
 
     SettingsPage(title = "Settings", onBack = onBack) {
         if (onSignInAgain != null) {
@@ -76,39 +80,48 @@ fun SettingsScreen(
         }
         SettingsGroup("Playback") {
             SettingSwitch(
-                title = "Start a station from a single track",
-                description = "Play similar music when you pick a track from search or your feed.",
+                title = "Autoplay similar tracks",
+                description = "When you pick a single track from search or a feed.",
                 checked = stationMode,
                 onCheckedChange = viewModel::setStationMode,
             )
             SettingSwitch(
-                title = "Continue after the queue ends",
-                description = "Play similar tracks after the last track in the queue.",
+                title = "Keep playing after the queue",
+                description = "Continue with similar tracks.",
                 checked = continueAfterQueue,
                 onCheckedChange = viewModel::setContinueAfterQueue,
             )
             SettingSwitch(
-                title = "Cast to devices on this network",
-                description = "Show the cast button in the player and discover Chromecast, FreeCast, DLNA and Sonos receivers.",
+                title = "Cast to nearby devices",
+                description = "Chromecast, FreeCast, DLNA and Sonos on this network.",
                 checked = castEnabled,
                 onCheckedChange = viewModel::setCastEnabled,
             )
-        }
-
-        SettingsGroup("Recently played") {
             SettingSwitch(
-                title = "Use playback history from this device",
-                description = if (deviceRecents) {
-                    "Recently played shows tracks you played on this device."
-                } else {
-                    "Sign in to see tracks from your SoundCloud playback history."
-                },
+                title = "History from this device only",
+                description = "Leave out what you played elsewhere on SoundCloud.",
                 checked = deviceRecents,
                 onCheckedChange = viewModel::setDeviceRecents,
             )
+            SettingSwitch(
+                title = "Blurred cover behind the player",
+                checked = coverBackdrop,
+                onCheckedChange = viewModel::setCoverBackdrop,
+            )
         }
 
-        ScrobbleSection(viewModel, onOpenScrobbling = onScrobbling)
+        SettingsGroup("Services") {
+            val connected = scrobbleAccounts.count { it.connected }
+            SettingLink(
+                title = "Scrobbling",
+                description = when {
+                    !scrobblingEnabled -> "Off"
+                    connected == 0 -> "Last.fm, Libre.fm or ListenBrainz"
+                    else -> "${countLabel(connected, "service")} connected"
+                },
+                onClick = onScrobbling,
+            )
+        }
         LogExportSection(viewModel)
         AboutSection()
 
@@ -125,19 +138,7 @@ internal fun SettingsPage(title: String, onBack: () -> Unit, content: @Composabl
         Modifier.fillMaxSize().statusBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(
-            Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-            Text(
-                title,
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(start = 4.dp).semantics { heading() },
-            )
-        }
+        PageHeader(title, onBack, Modifier.widthIn(max = 640.dp))
         Column(
             Modifier.widthIn(max = 640.dp).fillMaxWidth()
                 .verticalScroll(rememberScrollState())
@@ -150,16 +151,18 @@ internal fun SettingsPage(title: String, onBack: () -> Unit, content: @Composabl
 
 @Composable
 internal fun SettingsGroup(
-    title: String,
+    title: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 4.dp).semantics { heading() },
-        )
+        if (title != null) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 4.dp).semantics { heading() },
+            )
+        }
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -208,24 +211,17 @@ internal fun SettingLink(
 private fun LogExportSection(viewModel: SettingsViewModel) {
     val resolver = LocalContext.current.contentResolver
     val exportState by viewModel.logExport.collectAsStateWithLifecycle()
-    val createTroubleshootingFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        uri?.let { viewModel.exportLog(resolver, it, LogExport.TROUBLESHOOTING) }
+    val createFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        uri?.let { viewModel.exportLogs(resolver, it) }
     }
-    val createScrobblingFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        uri?.let { viewModel.exportLog(resolver, it, LogExport.SCROBBLING) }
-    }
-    SettingsGroup("Logs") {
+    SettingsGroup("Help") {
         SettingLink(
-            title = "Export troubleshooting log",
+            title = "Export logs",
+            description = "One text file for a bug report. It lists the tracks you scrobbled.",
             enabled = !exportState.saving,
-            onClick = { createTroubleshootingFile.launch("norppa-troubleshooting.txt") },
+            onClick = { createFile.launch("norppa-logs.txt") },
         )
-        SettingLink(
-            title = "Export scrobbling log",
-            enabled = !exportState.saving,
-            onClick = { createScrobblingFile.launch("norppa-scrobbling.txt") },
-        )
-        val status = if (exportState.saving) "Saving log…" else exportState.message
+        val status = if (exportState.saving) "Saving…" else exportState.message
         if (status != null) {
             Text(
                 status,
@@ -348,10 +344,14 @@ internal fun SettingSwitch(
     description: String? = null,
     enabled: Boolean = true,
 ) {
+    val haptics = rememberHaptics()
     Row(
         Modifier
             .fillMaxWidth()
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch) { on ->
+                haptics(if (on) Haptic.ON else Haptic.OFF)
+                onCheckedChange(on)
+            }
             .padding(horizontal = Dimens.screenPadding, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

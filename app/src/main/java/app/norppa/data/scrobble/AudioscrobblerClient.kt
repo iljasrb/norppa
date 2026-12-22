@@ -1,7 +1,9 @@
 package app.norppa.data.scrobble
 
 import app.norppa.BuildConfig
+import app.norppa.data.remote.await
 import app.norppa.di.PlainClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -15,6 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
@@ -27,7 +30,25 @@ class ScrobbleException(
     val apiError: Int? = null,
     val httpStatus: Int? = null,
     val ignoredCode: Int? = null,
+    /** How long the service asked to be left alone, when it said. */
+    val retryAfterMs: Long = 0L,
 ) : IOException(message)
+
+/** `runCatching`, except that a cancelled coroutine is not an answer from the service. */
+internal inline fun <T> answered(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (failed: Exception) {
+    Result.failure(failed)
+}
+
+/** The next step on a good answer, whose own failure is a failure of the call. */
+internal inline fun <T, R> Result<T>.then(block: (T) -> R): Result<R> =
+    fold(onSuccess = { answered { block(it) } }, onFailure = { Result.failure(it) })
+
+internal fun Response.retryAfterMs(): Long =
+    header("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(0L, 3_600L)?.times(1_000L) ?: 0L
 
 /**
  * The Audioscrobbler 2.0 API as Last.fm and GNU FM (Libre.fm) implement it: form-encoded POSTs whose
@@ -48,7 +69,7 @@ class AudioscrobblerClient @Inject constructor(
         apiKey: String,
         secret: String,
     ): Result<String> = call(service.apiHost, apiKey, secret, "auth.getToken")
-        .mapCatching { body ->
+        .then { body ->
             body["token"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: throw ScrobbleException("No token in the reply")
         }
@@ -64,7 +85,7 @@ class AudioscrobblerClient @Inject constructor(
         secret,
         "auth.getSession",
         mapOf("token" to token),
-    ).mapCatching { body ->
+    ).then { body ->
         val session = body["session"]?.jsonObject ?: throw ScrobbleException("No session in the reply")
         val key = session["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val name = session["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -91,7 +112,7 @@ class AudioscrobblerClient @Inject constructor(
             // recording rather than guessing from the text, and Libre.fm accepts the same field.
             track.mbid?.takeIf { it.isNotBlank() }?.let { put("mbid", it) }
         }
-        return call(service.apiHost, apiKey, secret, "track.updateNowPlaying", params).mapCatching { body ->
+        return call(service.apiHost, apiKey, secret, "track.updateNowPlaying", params).then { body ->
             val entry = body["nowplaying"] as? JsonObject
             checkIgnored(entry)
         }
@@ -115,7 +136,7 @@ class AudioscrobblerClient @Inject constructor(
             track.album?.let { put("album[0]", it) }
             track.mbid?.takeIf { it.isNotBlank() }?.let { put("mbid[0]", it) }
         }
-        return call(service.apiHost, apiKey, secret, "track.scrobble", params).mapCatching { body ->
+        return call(service.apiHost, apiKey, secret, "track.scrobble", params).then { body ->
             val entry = (body["scrobbles"] as? JsonObject)?.let { scrobbles ->
                 val item = scrobbles["scrobble"]
                 (item as? JsonObject) ?: ((item as? JsonArray)?.firstOrNull() as? JsonObject)
@@ -137,7 +158,7 @@ class AudioscrobblerClient @Inject constructor(
         method: String,
         params: Map<String, String> = emptyMap(),
     ): Result<JsonObject> = withContext(Dispatchers.IO) {
-        runCatching {
+        answered {
             val fields = linkedMapOf(
                 "method" to method,
                 "api_key" to apiKey,
@@ -154,7 +175,7 @@ class AudioscrobblerClient @Inject constructor(
                 .header("User-Agent", "norppa/${BuildConfig.VERSION_NAME}")
                 .post(form)
                 .build()
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).await().use { response ->
                 val text = response.body?.string().orEmpty()
                 val body = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
                 // Both services report a bad key, signature or session as a JSON error with HTTP 200,
@@ -167,7 +188,7 @@ class AudioscrobblerClient @Inject constructor(
                     )
                 }
                 if (!response.isSuccessful) {
-                    throw ScrobbleException("HTTP ${response.code}", httpStatus = response.code)
+                    throw ScrobbleException("HTTP ${response.code}", httpStatus = response.code, retryAfterMs = response.retryAfterMs())
                 }
                 body ?: throw ScrobbleException("Unexpected reply")
             }

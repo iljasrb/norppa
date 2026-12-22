@@ -1,0 +1,241 @@
+package app.norppa.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.norppa.data.model.ArtworkUrls
+import app.norppa.data.model.Playlist
+import app.norppa.data.model.Track
+import app.norppa.ui.theme.Dimens
+import coil.compose.AsyncImage
+
+private const val COLUMNS = 2
+private const val ROWS = 3
+private val TileGap = 8.dp
+private val TileShape = RoundedCornerShape(16.dp)
+
+/** Tracks as small tiles, two across and three down; more of them are a swipe to the side. */
+@Composable
+fun TrackTiles(tracks: List<Track>, onPlay: (Int) -> Unit) {
+    val perPage = COLUMNS * ROWS
+    // Only full pages after the first: a last page of one tile is a page of nothing.
+    val pages = (tracks.size / perPage).coerceAtLeast(1)
+    val rows = if (tracks.size >= perPage) ROWS else (tracks.size + COLUMNS - 1) / COLUMNS
+    HorizontalPager(
+        state = rememberPagerState { pages },
+        contentPadding = PaddingValues(horizontal = Dimens.screenPadding),
+        pageSpacing = TileGap,
+        verticalAlignment = Alignment.Top,
+    ) { page ->
+        Column(verticalArrangement = Arrangement.spacedBy(TileGap)) {
+            repeat(rows) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(TileGap)) {
+                    repeat(COLUMNS) { column ->
+                        val index = page * perPage + row * COLUMNS + column
+                        val track = tracks.getOrNull(index)
+                        if (track == null) {
+                            Spacer(Modifier.weight(1f))
+                        } else {
+                            TrackTile(track, Modifier.weight(1f)) { onPlay(index) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackTile(track: Track, modifier: Modifier, onPlay: () -> Unit) {
+    val openMenu = LocalTrackMenu.current
+    Row(
+        modifier
+            .springyClickable(onLongClick = { openMenu(track) }, onClick = onPlay)
+            .clip(TileShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Artwork(track.artwork_url, Dimens.homeTile, radius = 0.dp)
+        Column(Modifier.padding(horizontal = 10.dp)) {
+            Text(
+                track.title,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                track.artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Large whole covers that stop at the page's margin. For mixes, whose covers have their name on them. */
+@Composable
+fun LargeCovers(playlists: List<Playlist>, onOpen: (String) -> Unit) {
+    val scroll = rememberLazyListState()
+    LazyRow(
+        state = scroll,
+        contentPadding = PaddingValues(horizontal = Dimens.screenPadding),
+        horizontalArrangement = Arrangement.spacedBy(Dimens.cardGap),
+        flingBehavior = rememberSnapFlingBehavior(scroll, SnapPosition.Start),
+    ) {
+        items(playlists, key = { it.routeKey }) { playlist ->
+            Artwork(
+                playlist.artwork_url,
+                Dimens.homeMix,
+                Modifier
+                    .springyClickable { onOpen(playlist.routeKey) }
+                    .semantics {
+                        contentDescription = playlist.title
+                        role = Role.Button
+                    },
+                radius = Dimens.shelfCorner,
+            )
+        }
+    }
+}
+
+/** A card across the screen for each: the few playlists that are made anew every day or week. */
+@Composable
+fun WideCards(playlists: List<Playlist>, onOpen: (String) -> Unit) {
+    Column(
+        Modifier.padding(horizontal = Dimens.screenPadding),
+        verticalArrangement = Arrangement.spacedBy(TileGap),
+    ) {
+        playlists.forEach { playlist ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .springyClickable { onOpen(playlist.routeKey) }
+                    .clip(RoundedCornerShape(Dimens.shelfCorner))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Artwork(playlist.artwork_url, Dimens.homeWideCover, radius = 0.dp)
+                Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+                    Text(
+                        playlist.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (playlist.track_count > 0) {
+                        Text(
+                            if (playlist.track_count == 1) "1 track" else "${playlist.track_count} tracks",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The newest track from the people you follow, as large as Home gets. Playing it goes on into the
+ * rest of their new tracks.
+ */
+@Composable
+fun NewTrackCard(track: Track, onPlay: () -> Unit) {
+    val openMenu = LocalTrackMenu.current
+    val haptics = rememberHaptics()
+    val pixels = with(LocalDensity.current) { 480.dp.roundToPx() }
+    Box(
+        Modifier
+            .padding(horizontal = Dimens.screenPadding)
+            .fillMaxWidth()
+            .height(Dimens.homeHero)
+            .springyClickable(onLongClick = { openMenu(track) }, onClick = onPlay)
+            .clip(MaterialTheme.shapes.extraLarge)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        AsyncImage(
+            model = ArtworkUrls.at(track.artwork_url, pixels),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        // White on black in either theme: what is behind the words is the cover, not the page.
+        Row(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))))
+                .padding(start = 20.dp, end = 16.dp, top = 56.dp, bottom = 16.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    listOfNotNull("New from ${track.artist}", formatAge(track.display_date ?: track.created_at))
+                        .joinToString(" · "),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    track.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            FilledIconButton(
+                onClick = {
+                    haptics(Haptic.PLAY)
+                    onPlay()
+                },
+                modifier = Modifier.size(56.dp),
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = "Play", modifier = Modifier.size(28.dp))
+            }
+        }
+    }
+}

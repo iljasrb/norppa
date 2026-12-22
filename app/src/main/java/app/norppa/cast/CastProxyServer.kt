@@ -2,13 +2,6 @@ package app.norppa.cast
 
 import android.util.Log
 import app.norppa.BuildConfig
-import kotlinx.coroutines.runBlocking
-import okhttp3.Call
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okio.BufferedSink
-import okio.buffer
-import okio.sink
 import java.io.BufferedInputStream
 import java.io.Closeable
 import java.net.InetAddress
@@ -27,6 +20,13 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okio.BufferedSink
+import okio.buffer
+import okio.sink
 
 /**
  * Serves the current track to a cast receiver over the LAN.
@@ -47,6 +47,7 @@ internal class CastProxyServer(
     media: CastMedia,
     refresh: (suspend () -> String?)?,
     streamPort: Int = 0,
+    private val client: OkHttpClient,
 ) : Closeable {
 
     /** The last manifest served for a stream: where it came from and its URIs in order. */
@@ -107,12 +108,6 @@ internal class CastProxyServer(
 
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val calls = ConcurrentHashMap.newKeySet<Call>()
-
-    private val client =
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .build()
 
     @Volatile private var closed = false
 

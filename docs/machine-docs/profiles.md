@@ -179,7 +179,7 @@ troubleshooting export; the server state is the only real answer, so check it in
 
 - the player's per-track action row: a repeat pill. The pill is filled while the track is reposted and
   spinning while the write is in flight;
-- a long-press on the player cover: "Repost" / "Remove repost", and "Repost with a caption…";
+- the player's More menu: "Repost" / "Remove repost", and "Repost with a caption…";
 - a playlist or album page: a repeat button beside the title. It is offered to whoever owns the
   playlist, because reposting is not editing;
 - the Library hub's own header, which opens your profile. This is the way to your own Reposts list.

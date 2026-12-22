@@ -4,11 +4,13 @@ import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Embedded
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
@@ -120,6 +122,44 @@ data class CanonicalArtistEntity(
     /** `act` or `account`, matching the key's prefix. */
     val kind: String,
     val learnedAt: Long,
+)
+
+/**
+ * One scrobble on its way to one service: the queue and the history are the same rows.
+ *
+ * A row is written before anything is sent, so a play survives the process that heard it. [payload]
+ * is the whole submission, and [account] is who it was heard as: a play waiting for one account is
+ * never handed to another one that signs in later.
+ */
+@Entity(
+    tableName = "scrobble_log",
+    indices = [
+        Index(value = ["service", "account", "startedAt", "trackId"], unique = true),
+        Index(value = ["status"]),
+    ],
+)
+data class ScrobbleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val trackId: Long,
+    /** Epoch seconds, as the services count it. */
+    val startedAt: Long,
+    /** A `ScrobbleService` name. */
+    val service: String,
+    val account: String,
+    val artist: String,
+    val title: String,
+    val payload: String,
+    /** A `ScrobbleStatus` name. */
+    val status: String,
+    /** Why it is waiting or was refused, in words; empty when there is nothing to say. */
+    val note: String = "",
+    val attempts: Int = 0,
+)
+
+/** A scrobble with the cover of the track it was, for the history screen. */
+data class ScrobbleLogRow(
+    @Embedded val entry: ScrobbleEntity,
+    val artworkUrl: String?,
 )
 
 /** The most recent play of a cached track. */
@@ -254,6 +294,30 @@ interface NorppaDb {
     )
     suspend fun pruneSamples(keep: Int)
 
+    /** The new row's id, or -1 when this play is already on file for this service. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addScrobble(row: ScrobbleEntity): Long
+
+    @Update
+    suspend fun updateScrobble(row: ScrobbleEntity)
+
+    /** Fresh plays before ones that keep failing, so one bad row cannot hold up the rest. */
+    @Query("SELECT * FROM scrobble_log WHERE status = 'WAITING' ORDER BY attempts, startedAt")
+    suspend fun waitingScrobbles(): List<ScrobbleEntity>
+
+    @Query(
+        "SELECT s.*, t.artworkUrl AS artworkUrl FROM scrobble_log s " +
+            "LEFT JOIN track_cache t ON t.id = s.trackId ORDER BY s.startedAt DESC, s.id LIMIT :limit"
+    )
+    fun scrobbleLog(limit: Int): Flow<List<ScrobbleLogRow>>
+
+    /** Keeps the history bounded. What is still waiting is not history yet and is never pruned here. */
+    @Query(
+        "DELETE FROM scrobble_log WHERE status != 'WAITING' AND id IN " +
+            "(SELECT id FROM scrobble_log WHERE status != 'WAITING' ORDER BY startedAt DESC LIMIT -1 OFFSET :keep)"
+    )
+    suspend fun pruneScrobbles(keep: Int)
+
 }
 
 @Database(
@@ -264,8 +328,9 @@ interface NorppaDb {
         HistoryEntity::class,
         FixEntity::class,
         CanonicalArtistEntity::class,
+        ScrobbleEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -363,6 +428,24 @@ abstract class NorppaDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `scrobble_lookup` ADD COLUMN `releaseMbid` TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE `scrobble_lookup` ADD COLUMN `releaseTitle` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /** Adds the scrobble queue and history. A new table: no existing row is touched. */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `scrobble_log` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `trackId` INTEGER NOT NULL, " +
+                        "`startedAt` INTEGER NOT NULL, `service` TEXT NOT NULL, `account` TEXT NOT NULL, " +
+                        "`artist` TEXT NOT NULL, `title` TEXT NOT NULL, `payload` TEXT NOT NULL, " +
+                        "`status` TEXT NOT NULL, `note` TEXT NOT NULL, `attempts` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_scrobble_log_service_account_startedAt_trackId` " +
+                        "ON `scrobble_log` (`service`, `account`, `startedAt`, `trackId`)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_scrobble_log_status` ON `scrobble_log` (`status`)")
             }
         }
 

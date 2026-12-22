@@ -2,9 +2,8 @@ package app.norppa.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -23,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,9 +44,12 @@ import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.EmptyState
+import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.PlayingIndicator
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.theme.Dimens
+import app.norppa.ui.theme.Motion
+import app.norppa.ui.theme.itemMotion
 
 @Composable
 fun DownloadsScreen(
@@ -72,27 +73,17 @@ fun DownloadsScreen(
         contentPadding = PaddingValues(bottom = bottom + 24.dp),
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("Downloads", style = MaterialTheme.typography.titleLarge)
-                    if (state.items.isNotEmpty()) {
-                        val bytes = state.items
-                            .filter { it.download.state == Download.STATE_COMPLETED }
-                            .sumOf { it.download.contentLength.coerceAtLeast(0L) }
-                        Text(
-                            buildString {
-                                append(done).append(" of ").append(state.items.size).append(" ready")
-                                if (bytes > 0) append("  ·  ").append(megabytes(bytes)).append(" MB")
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+            val bytes = state.items
+                .filter { it.download.state == Download.STATE_COMPLETED }
+                .sumOf { it.download.contentLength.coerceAtLeast(0L) }
+            PageHeader(
+                title = "Downloads",
+                subtitle = if (state.items.isEmpty()) null else buildString {
+                    append(done).append(" of ").append(state.items.size).append(" ready")
+                    if (bytes > 0) append("  ·  ").append(megabytes(bytes)).append(" MB")
+                },
+                onBack = onBack,
+            )
         }
         if (state.items.isEmpty()) {
             item { EmptyState("No downloads") }
@@ -101,7 +92,7 @@ fun DownloadsScreen(
             val index = playable.indexOfFirst { it.download.request.id == item.download.request.id }
             DownloadRow(
                 item = item,
-                modifier = Modifier.animateItem(),
+                modifier = itemMotion(),
                 isCurrent = playbackState.current?.id == item.track?.id,
                 isPlaying = playbackState.isPlaying,
                 onPlay = if (index >= 0) {
@@ -128,7 +119,7 @@ private fun DownloadRow(
     val track = item.track
     val percent = (download.percentDownloaded / 100f).coerceIn(0f, 1f)
     val active = download.state == Download.STATE_DOWNLOADING || download.state == Download.STATE_QUEUED
-    val progress by animateFloatAsState(percent, tween(200), label = "Download progress")
+    val progress by animateFloatAsState(percent, Motion.effects(), label = "Download progress")
 
     Column(
         modifier
@@ -187,7 +178,7 @@ private fun DownloadRow(
                 Icon(Icons.Filled.Delete, contentDescription = "Remove download", modifier = Modifier.size(20.dp))
             }
         }
-        AnimatedVisibility(active, enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
+        AnimatedVisibility(active, enter = Motion.appear + expandVertically(Motion.spatial()), exit = Motion.vanish + shrinkVertically(Motion.fastSpatial())) {
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier

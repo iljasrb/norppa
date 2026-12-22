@@ -2,26 +2,16 @@ package app.norppa.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -31,10 +21,12 @@ import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.EmptyState
-import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.PlaylistRow
 import app.norppa.ui.components.ShareButton
+import app.norppa.ui.components.TrackListSkeleton
 import app.norppa.ui.components.TrackRow
+import app.norppa.ui.theme.itemMotion
 
 /**
  * One collection of a profile, on its own page — the destination behind a card on the hub.
@@ -62,26 +54,14 @@ fun ProfileListScreen(
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item {
-            Row(
-                Modifier.padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    state.section.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f),
-                )
+            PageHeader(title = state.section.title, onBack = onBack) {
                 // The same collection on the site, handed to whatever app the listener shares it to.
                 ShareButton(state.pageUrl, state.section.title)
             }
         }
 
         if (state.loading) {
-            item { LoadingBox() }
+            item { TrackListSkeleton() }
         }
 
         // Reposts hold both kinds, in the order they were reposted; that order is the point of the
@@ -112,24 +92,24 @@ fun ProfileListScreen(
                         // rule as the uploads and likes tabs, and station mode stays out of profiles.
                         TrackRow(
                             track = track,
-                            modifier = Modifier.animateItem(),
+                            modifier = itemMotion(),
                             isCurrent = playbackState.current?.id == track.id,
                             isPlaying = playbackState.isPlaying,
                             onClick = { actions.play(queue, positions[index].coerceAtLeast(0), false) },
                         )
                     }
-                    playlist != null -> PlaylistRow(playlist, Modifier.animateItem()) { actions.openPlaylist(playlist.routeKey) }
+                    playlist != null -> PlaylistRow(playlist, itemMotion()) { actions.openPlaylist(playlist.routeKey) }
                 }
             }
         } else if (state.section == ProfileSection.PLAYLISTS) {
             items(state.playlists, key = { "pl-${it.id}" }) { playlist ->
-                PlaylistRow(playlist, Modifier.animateItem()) { actions.openPlaylist(playlist.routeKey) }
+                PlaylistRow(playlist, itemMotion()) { actions.openPlaylist(playlist.routeKey) }
             }
         } else {
             itemsIndexed(state.tracks, key = { _, track -> "t-${track.id}" }) { index, track ->
                 TrackRow(
                     track = track,
-                    modifier = Modifier.animateItem(),
+                    modifier = itemMotion(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { actions.play(state.tracks, index, false) },
@@ -155,7 +135,7 @@ fun ProfileListScreen(
                     state.entries.size,
                     state.exhausted,
                 ) { viewModel.loadMore() }
-                LoadingBox()
+                TrackListSkeleton(rows = 2)
             }
         }
     }

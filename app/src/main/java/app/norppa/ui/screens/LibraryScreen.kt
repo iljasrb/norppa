@@ -30,38 +30,38 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.Artwork
-import app.norppa.ui.components.CollectionCard
+import app.norppa.ui.components.CollectionGrid
+import app.norppa.ui.components.RefreshBox
+import app.norppa.ui.components.SettingsButton
+import app.norppa.ui.components.TabHeader
 import app.norppa.ui.components.countLabel
 import app.norppa.ui.theme.Dimens
+
 @Composable
 fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val downloadsReady by viewModel.downloadsReady.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloadCovers.collectAsStateWithLifecycle()
     val actions = LocalAppActions.current
     val bottom = LocalBottomInset.current
 
+    RefreshBox(
+        refreshing = state.refreshing,
+        onRefresh = viewModel::refresh,
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+    ) {
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(top = 8.dp, bottom = bottom + 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = bottom + 24.dp),
+        verticalArrangement = Arrangement.spacedBy(Dimens.cardGap),
     ) {
         item {
-            Text(
-                "Library",
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 4.dp)
-                    .semantics { heading() },
-            )
+            TabHeader("Library") { SettingsButton(actions.openSettings) }
         }
 
         item {
@@ -119,56 +119,46 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
         }
 
         item {
-            CollectionCard(
-                title = "Liked tracks",
-                subtitle = when {
-                    !state.signedIn -> "Sign in to see your likes"
-                    state.likedCount == 0 -> "No liked tracks"
-                    else -> countLabel(state.likedCount, "track")
-                },
-                covers = state.likedCovers,
-                icon = Icons.Filled.Favorite,
-                onClick = actions.openLiked,
-            )
+            CollectionGrid {
+                tile(
+                    title = "Liked tracks",
+                    subtitle = when {
+                        !state.signedIn -> "Sign in to see them"
+                        state.likedCount == 0 -> "No tracks"
+                        else -> countLabel(state.likedCount, "track")
+                    },
+                    covers = state.likedCovers,
+                    icon = Icons.Filled.Favorite,
+                    onClick = actions.openLiked,
+                )
+                tile(
+                    title = "Playlists",
+                    subtitle = when {
+                        !state.signedIn -> "Sign in to see them"
+                        state.playlistCount == null -> "Loading…"
+                        state.playlistCount == 0 -> "No playlists"
+                        else -> countLabel(state.playlistCount ?: 0, "playlist")
+                    },
+                    covers = state.playlistCovers,
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    onClick = actions.openPlaylists,
+                )
+                tile(
+                    title = "History",
+                    subtitle = if (state.historyCount == 0) "No plays" else countLabel(state.historyCount, "play"),
+                    covers = state.historyCovers,
+                    icon = Icons.Filled.History,
+                    onClick = actions.openHistory,
+                )
+                tile(
+                    title = "Downloads",
+                    subtitle = if (downloads.isEmpty()) "No tracks" else countLabel(downloads.size, "track"),
+                    covers = downloads,
+                    icon = Icons.Filled.Download,
+                    onClick = actions.openDownloads,
+                )
+            }
         }
-
-        item {
-            CollectionCard(
-                title = "History",
-                subtitle = when (state.historyCount) {
-                    0 -> "No playback history"
-                    else -> "${countLabel(state.historyCount, "play")} · this device"
-                },
-                covers = state.historyCovers,
-                icon = Icons.Filled.History,
-                onClick = actions.openHistory,
-            )
-        }
-
-        item {
-            CollectionCard(
-                title = "Playlists",
-                subtitle = when {
-                    !state.signedIn -> "Sign in to see your playlists"
-                    state.playlistCount == 0 -> "No playlists"
-                    else -> countLabel(state.playlistCount, "playlist")
-                },
-                covers = state.playlistCovers,
-                icon = Icons.AutoMirrored.Filled.QueueMusic,
-                onClick = actions.openPlaylists,
-            )
-        }
-
-        item {
-            CollectionCard(
-                title = "Downloads",
-                subtitle = if (downloadsReady == 0) "Music that plays offline"
-                else "${countLabel(downloadsReady, "track")} ready",
-                covers = emptyList(),
-                icon = Icons.Filled.Download,
-                accent = true,
-                onClick = actions.openDownloads,
-            )
-        }
+    }
     }
 }

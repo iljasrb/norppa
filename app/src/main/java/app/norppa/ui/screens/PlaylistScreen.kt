@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -14,12 +13,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -34,7 +31,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,13 +40,16 @@ import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.LocalSession
+import app.norppa.ui.components.AppMenu
 import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.EmptyState
-import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.ShareButton
+import app.norppa.ui.components.TrackListSkeleton
 import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.trackCountLabel
 import app.norppa.ui.theme.Dimens
+import app.norppa.ui.theme.itemMotion
 
 @Composable
 fun PlaylistScreen(
@@ -115,16 +114,7 @@ fun PlaylistScreen(
         contentPadding = PaddingValues(bottom = bottom + 24.dp),
     ) {
         item {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Spacer(Modifier.weight(1f))
+            PageHeader(title = null, onBack = onBack) {
                 // A playlist or album is a page on the site, so it can be shared.
                 // A generated mix has no permalink and the button disappears with it.
                 ShareButton(playlist?.permalink_url, playlist?.title)
@@ -136,7 +126,7 @@ fun PlaylistScreen(
                         IconButton(onClick = { repostMenu = true }) {
                             Icon(Icons.Filled.Repeat, contentDescription = "Repost")
                         }
-                        DropdownMenu(expanded = repostMenu, onDismissRequest = { repostMenu = false }) {
+                        AppMenu(expanded = repostMenu, onDismiss = { repostMenu = false }) {
                             DropdownMenuItem(
                                 text = {
                                     Text(if (state.reposted) "Remove repost" else "Repost to your profile")
@@ -154,7 +144,7 @@ fun PlaylistScreen(
                         IconButton(onClick = { editMenu = true }) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "Playlist options")
                         }
-                        DropdownMenu(expanded = editMenu, onDismissRequest = { editMenu = false }) {
+                        AppMenu(expanded = editMenu, onDismiss = { editMenu = false }) {
                             DropdownMenuItem(
                                 text = { Text("Rename") },
                                 onClick = {
@@ -214,12 +204,12 @@ fun PlaylistScreen(
             }
         }
         when {
-            state.loading -> item { LoadingBox() }
+            state.loading -> item { TrackListSkeleton() }
             state.tracks.isEmpty() -> item { EmptyState("This playlist is empty") }
             else -> itemsIndexed(state.tracks, key = { _, track -> track.id }) { index, track ->
                 TrackRow(
                     track = track,
-                    modifier = Modifier.animateItem(),
+                    modifier = itemMotion(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { actions.play(state.tracks, index, false) },
@@ -246,7 +236,7 @@ private fun RowMenu(onRemove: () -> Unit) {
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        AppMenu(expanded = open, onDismiss = { open = false }) {
             DropdownMenuItem(
                 text = { Text("Remove from playlist") },
                 onClick = {

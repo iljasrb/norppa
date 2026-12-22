@@ -1,5 +1,6 @@
 package app.norppa.ui.screens
 
+import app.norppa.ui.theme.Motion
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Check
@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,6 +60,7 @@ import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.CollectionCard
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.TrackTableRow
@@ -68,6 +68,7 @@ import app.norppa.ui.components.countLabel
 import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.openExternal
 import app.norppa.ui.theme.Dimens
+import app.norppa.ui.theme.itemMotion
 
 /**
  * An account as a hub: who they are, what they have, and what they say about themselves.
@@ -105,16 +106,7 @@ fun ProfileScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Spacer(Modifier.weight(1f))
+            PageHeader(title = null, onBack = onBack) {
                 // The profile's own page, handed to whatever app the listener shares it to.
                 ShareButton(state.user?.pageUrl, state.user?.displayName)
             }
@@ -142,7 +134,7 @@ fun ProfileScreen(
                 TrackTableRow(
                     track = track,
                     rank = index + 1,
-                    modifier = Modifier.animateItem(),
+                    modifier = itemMotion(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { actions.play(state.popular, index, false) },
@@ -358,7 +350,7 @@ private fun DescriptionCard(description: String) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = if (expanded) Int.MAX_VALUE else 5,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.animateContentSize(),
+                modifier = Modifier.animateContentSize(Motion.spatial()),
             )
             if (long) {
                 TextButton(

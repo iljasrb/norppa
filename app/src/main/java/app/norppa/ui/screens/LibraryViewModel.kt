@@ -5,19 +5,22 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.exoplayer.offline.Download
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.remote.SessionStore
+import app.norppa.data.remote.attempt
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.MusicRepository
 import app.norppa.playback.DownloadRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import javax.inject.Inject
 
 /**
  * The Library hub: who you are signed in as, and how much sits behind each card.
@@ -34,7 +37,9 @@ data class LibraryUiState(
     val avatarUrl: String? = null,
     val likedCount: Int = 0,
     val likedCovers: List<String?> = emptyList(),
-    val playlistCount: Int = 0,
+    /** Null until the list has been read once. */
+    val playlistCount: Int? = null,
+    val refreshing: Boolean = false,
     val playlistCovers: List<String?> = emptyList(),
     val historyCount: Int = 0,
     val historyCovers: List<String?> = emptyList(),
@@ -46,7 +51,7 @@ class LibraryViewModel @Inject constructor(
     private val music: MusicRepository,
     private val session: SessionStore,
     private val downloads: DownloadRepository,
-    db: NorppaDb,
+    private val db: NorppaDb,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(
@@ -59,10 +64,17 @@ class LibraryViewModel @Inject constructor(
     )
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
 
-    /** Completed offline tracks, for the Downloads card. Polls only while the hub is visible. */
-    val downloadsReady: StateFlow<Int> = downloads.downloads()
-        .map { list -> list.count { it.state == Download.STATE_COMPLETED } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    /** One entry per finished download, with its cover when it has one. Polls only while visible. */
+    val downloadCovers: StateFlow<List<String?>> = downloads.downloads()
+        .map { list ->
+            list.filter { it.state == Download.STATE_COMPLETED }.mapNotNull { it.request.id.toLongOrNull() }
+        }
+        .distinctUntilChanged()
+        .map { ids ->
+            val covers = ids.take(4).map { db.track(it)?.artworkUrl }
+            covers + List(ids.size - covers.size) { null }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
         viewModelScope.launch {
@@ -74,7 +86,7 @@ class LibraryViewModel @Inject constructor(
                         avatarUrl = session.avatarUrl,
                     )
                 }
-                refresh()
+                sync(force = false)
             }
         }
         // The listening history lives on this device, so its card is filled without a network call.
@@ -98,15 +110,30 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun refresh() {
+        if (_state.value.refreshing) return
+        _state.update { it.copy(refreshing = true) }
         viewModelScope.launch {
-            if (session.accessToken == null) {
-                _state.update { it.copy(playlistCount = 0, playlistCovers = emptyList()) }
-                return@launch
-            }
-            runCatching { library.syncLikes() }
-            val playlists = runCatching { library.myPlaylists() }.getOrDefault(emptyList())
-            val profile = runCatching { music.me() }.getOrNull()
+            sync(force = true)
+            _state.update { it.copy(refreshing = false) }
+        }
+    }
+
+    /** The three answers do not depend on each other, and each is shown as it arrives. */
+    private suspend fun sync(force: Boolean) = coroutineScope {
+        if (session.accessToken == null) {
+            _state.update { it.copy(playlistCount = 0, playlistCovers = emptyList()) }
+            return@coroutineScope
+        }
+        launch { attempt { library.syncLikes(force) } }
+        launch {
+            val profile = attempt { music.me() } ?: return@launch
+            _state.update { it.copy(username = profile.username, avatarUrl = profile.avatar_url ?: it.avatarUrl) }
+        }
+        launch {
+            val playlists = attempt { library.myPlaylists() }
             _state.update {
+                // A list that could not be read says nothing about the one already shown.
+                if (playlists == null) return@update it.copy(playlistCount = it.playlistCount ?: 0)
                 it.copy(
                     playlistCount = playlists.size,
                     // User playlists almost never carry their own cover, so borrow the first
@@ -115,8 +142,6 @@ class LibraryViewModel @Inject constructor(
                         listOfNotNull(playlist.artwork_url) +
                             playlist.tracks.orEmpty().mapNotNull { track -> track.artwork_url }
                     }.take(4),
-                    username = profile?.username ?: session.username,
-                    avatarUrl = profile?.avatar_url ?: session.avatarUrl,
                 )
             }
         }

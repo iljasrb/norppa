@@ -1,17 +1,17 @@
 package app.norppa.ui.components
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,7 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -57,17 +56,10 @@ fun CollectionCard(
     subtitle: String,
     covers: List<String?>,
     icon: ImageVector,
-    accent: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 900f),
-        label = "card-press",
-    )
     Card(
         onClick = onClick,
         enabled = enabled,
@@ -75,10 +67,7 @@ fun CollectionCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = Dimens.screenPadding)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            },
+            .pressScale(interaction, pressed = 0.96f),
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -89,7 +78,7 @@ fun CollectionCard(
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CoverStack(covers, icon, accent = accent)
+            CoverStack(covers, icon)
             Spacer(Modifier.width(18.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.headlineSmall)
@@ -112,6 +101,8 @@ fun CollectionCard(
     }
 }
 
+private val CoverCorner = 18.dp
+
 /**
  * Up to four covers in a 2×2 tile, the way the official app brands a collection. One cover fills the
  * tile; none falls back to the collection's icon.
@@ -121,7 +112,6 @@ fun CoverStack(
     covers: List<String?>,
     icon: ImageVector,
     size: Dp = 96.dp,
-    accent: Boolean = false,
 ) {
     val urls = remember(covers) { covers.filterNotNull().distinct().take(4) }
     val cellPx = with(LocalDensity.current) { (size / 2).toPx().toInt() }
@@ -129,10 +119,9 @@ fun CoverStack(
         urls.isEmpty() -> Box(
             Modifier
                 .size(size)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(CoverCorner))
                 .background(
-                    if (accent) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHighest
+                    MaterialTheme.colorScheme.surfaceContainerHighest
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -140,15 +129,14 @@ fun CoverStack(
                 icon,
                 contentDescription = null,
                 modifier = Modifier.size(size * 0.4f),
-                tint = if (accent) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        urls.size == 1 -> Artwork(urls.first(), size, radius = 22.dp, icon = icon)
+        urls.size == 1 -> Artwork(urls.first(), size, radius = CoverCorner, icon = icon)
         else -> Column(
             Modifier
                 .size(size)
-                .clip(RoundedCornerShape(22.dp)),
+                .clip(RoundedCornerShape(CoverCorner)),
         ) {
             repeat(2) { row ->
                 Row(Modifier.weight(1f)) {
@@ -166,6 +154,75 @@ fun CoverStack(
                     }
                 }
             }
+        }
+    }
+}
+
+private class Tile(
+    val title: String,
+    val subtitle: String,
+    val covers: List<String?>,
+    val icon: ImageVector,
+    val onClick: () -> Unit,
+)
+
+class CollectionGridScope internal constructor() {
+    private val entries = mutableListOf<Tile>()
+    internal fun rows(): List<List<Any>> = entries.chunked(2)
+
+    fun tile(title: String, subtitle: String, covers: List<String?>, icon: ImageVector, onClick: () -> Unit) {
+        entries += Tile(title, subtitle, covers, icon, onClick)
+    }
+}
+
+/** Collections two to a row, every tile the same size. */
+@Composable
+fun CollectionGrid(content: CollectionGridScope.() -> Unit) {
+    val rows = CollectionGridScope().apply(content).rows()
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding)) {
+        val tileWidth = (maxWidth - Dimens.cardGap) / 2
+        Column(verticalArrangement = Arrangement.spacedBy(Dimens.cardGap)) {
+            rows.forEach { row ->
+                Row(
+                    Modifier.height(IntrinsicSize.Max),
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.cardGap),
+                ) {
+                    row.forEach { CollectionTile(it as Tile, tileWidth) }
+                }
+            }
+        }
+    }
+}
+
+private val TileInset = 12.dp
+
+@Composable
+private fun CollectionTile(tile: Tile, width: Dp) {
+    val interaction = remember { MutableInteractionSource() }
+    Card(
+        onClick = tile.onClick,
+        interactionSource = interaction,
+        modifier = Modifier.width(width).fillMaxHeight().pressScale(interaction, pressed = 0.95f),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(Modifier.padding(TileInset)) {
+            CoverStack(tile.covers, tile.icon, size = width - TileInset * 2)
+            Text(
+                tile.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 12.dp),
+            )
+            Text(
+                tile.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
+            )
         }
     }
 }

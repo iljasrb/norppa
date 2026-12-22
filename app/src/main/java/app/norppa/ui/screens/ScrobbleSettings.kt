@@ -21,13 +21,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.norppa.ui.components.countLabel
+import app.norppa.ui.components.Haptic
+import app.norppa.ui.components.rememberHaptics
 import app.norppa.ui.theme.Dimens
 
+/** Everything that shapes a scrobble, once a service is there to receive it. */
 @Composable
-fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) {
-    val enabled by viewModel.scrobblingEnabled.collectAsStateWithLifecycle()
-    val accounts by viewModel.scrobbleAccounts.collectAsStateWithLifecycle()
+internal fun ScrobbleSettings(viewModel: ScrobblingViewModel, enabled: Boolean) {
     val sendNowPlaying by viewModel.sendNowPlaying.collectAsStateWithLifecycle()
     val smartScrobble by viewModel.smartScrobble.collectAsStateWithLifecycle()
     val leadArtistOnly by viewModel.leadArtistOnly.collectAsStateWithLifecycle()
@@ -35,36 +35,37 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
     val percent by viewModel.scrobblePercent.collectAsStateWithLifecycle()
     val cap by viewModel.scrobbleCapMinutes.collectAsStateWithLifecycle()
 
-    SettingsGroup("Scrobbling") {
+    SettingsGroup("Artist and title") {
         SettingSwitch(
-            title = "Scrobbling",
-            checked = enabled,
-            onCheckedChange = viewModel::setScrobblingEnabled,
-        )
-        val connected = accounts.count { it.connected }
-        SettingLink(
-            title = "Connect a scrobbling service",
-            description = if (connected == 0) {
-                "Set up Last.fm, Libre.fm, or ListenBrainz."
-            } else {
-                "${countLabel(connected, "service")} connected"
-            },
+            title = "Smart scrobbling",
+            description = "Tidy up names, and check unclear ones with MusicBrainz.",
+            checked = smartScrobble,
+            onCheckedChange = viewModel::setSmartScrobble,
             enabled = enabled,
-            onClick = onOpenScrobbling,
         )
         SettingSwitch(
-            title = "Send now playing",
+            title = "Credit the remixer",
+            description = "Scrobble edits and remixes under whoever made them.",
+            checked = useVersionArtist,
+            onCheckedChange = viewModel::setUseVersionArtist,
+            enabled = enabled && smartScrobble,
+        )
+        SettingSwitch(
+            title = "First artist only",
+            description = "For Last.fm and Libre.fm, which take one artist.",
+            checked = leadArtistOnly,
+            onCheckedChange = viewModel::setLeadArtistOnly,
+            enabled = enabled,
+        )
+        MusicLookupReset(viewModel, enabled = enabled && smartScrobble)
+    }
+
+    SettingsGroup("Timing") {
+        SettingSwitch(
+            title = "Show what’s playing now",
             checked = sendNowPlaying,
             onCheckedChange = viewModel::setSendNowPlaying,
             enabled = enabled,
-        )
-        // Everything below is the same switch's detail — when a play counts, and what it is called — so it
-        // stays inside this group instead of under headers of its own.
-        Text(
-            "For tracks at least 30 seconds long, log the play after $percent% or ${countLabel(cap, "minute")}, whichever comes first.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = Dimens.screenPadding, end = Dimens.screenPadding, top = 14.dp, bottom = 4.dp),
         )
         StepperRow(
             title = "Scrobble after",
@@ -77,7 +78,7 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
             enabled = enabled,
         )
         StepperRow(
-            title = "At most",
+            title = "Or at the latest after",
             controlsLabel = "maximum time before scrobbling",
             value = "$cap min",
             onDecrease = { viewModel.setScrobbleCapMinutes(cap - 1) },
@@ -86,53 +87,34 @@ fun ScrobbleSection(viewModel: SettingsViewModel, onOpenScrobbling: () -> Unit) 
             increaseEnabled = enabled && cap < 15,
             enabled = enabled,
         )
-        SettingSwitch(
-            title = "Smart scrobbling",
-            description = "Tidy up track and artist names, and check uncertain credits with MusicBrainz.",
-            checked = smartScrobble,
-            onCheckedChange = viewModel::setSmartScrobble,
-            enabled = enabled,
+        Text(
+            "Tracks shorter than 30 seconds are never scrobbled.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = Dimens.screenPadding, end = Dimens.screenPadding, top = 4.dp, bottom = 14.dp),
         )
-        SettingSwitch(
-            title = "Use edit or remix artist",
-            description = if (smartScrobble) {
-                "Use the named artist behind the version you played."
-            } else {
-                "Turn on Smart scrobbling to use the artist behind the version you played."
-            },
-            checked = useVersionArtist,
-            onCheckedChange = viewModel::setUseVersionArtist,
-            enabled = enabled && smartScrobble,
-        )
-        SettingSwitch(
-            title = "First artist only",
-            description = "Applies to plays sent to Last.fm and Libre.fm.",
-            checked = leadArtistOnly,
-            onCheckedChange = viewModel::setLeadArtistOnly,
-            enabled = enabled,
-        )
-        MusicLookupReset(viewModel)
     }
 }
 
 @Composable
-private fun MusicLookupReset(viewModel: SettingsViewModel) {
+private fun MusicLookupReset(viewModel: ScrobblingViewModel, enabled: Boolean) {
     var confirming by rememberSaveable { mutableStateOf(false) }
     SettingLink(
-        title = "Clear smart scrobble cache",
+        title = "Forget MusicBrainz matches",
+        enabled = enabled,
         onClick = { confirming = true },
     )
 
     if (confirming) {
         AlertDialog(
             onDismissRequest = { confirming = false },
-            title = { Text("Clear smart scrobble cache?") },
-            text = { Text("This clears saved matches and artist spellings learned from MusicBrainz.") },
+            title = { Text("Forget MusicBrainz matches?") },
+            text = { Text("Saved matches and learned artist spellings are deleted and looked up again when needed. Your own corrections stay.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirming = false
                     viewModel.clearSmartScrobbleCache()
-                }) { Text("Clear") }
+                }) { Text("Forget") }
             },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
         )
@@ -175,7 +157,15 @@ private fun StepperRow(
 
 @Composable
 private fun TimingButton(symbol: String, label: String, enabled: Boolean, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = label }) {
+    val haptics = rememberHaptics()
+    TextButton(
+        onClick = {
+            haptics(Haptic.STEP)
+            onClick()
+        },
+        enabled = enabled,
+        modifier = Modifier.semantics { contentDescription = label },
+    ) {
         Text(symbol, style = MaterialTheme.typography.titleMedium, modifier = Modifier.clearAndSetSemantics {})
     }
 }

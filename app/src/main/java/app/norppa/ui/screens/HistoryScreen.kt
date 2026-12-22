@@ -1,24 +1,17 @@
 package app.norppa.ui.screens
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -35,9 +28,12 @@ import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.EmptyState
-import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.PageHeader
+import app.norppa.ui.components.TrackListSkeleton
 import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.ageAt
+import app.norppa.ui.components.countLabel
+import app.norppa.ui.theme.itemMotion
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -148,35 +144,21 @@ fun HistoryScreen(
         contentPadding = PaddingValues(bottom = bottom + 24.dp),
     ) {
         item {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("History", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        if (state.total == 0) "Listening history · this device"
-                        else "${state.total} plays · this device",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            PageHeader(
+                title = "History",
+                subtitle = if (state.total == 0) "On this device" else "${countLabel(state.total, "play")} on this device",
+                onBack = onBack,
+            )
         }
 
         when {
-            state.loading && state.items.isEmpty() -> item { LoadingBox() }
+            state.loading && state.items.isEmpty() -> item { TrackListSkeleton() }
             state.items.isEmpty() -> item { EmptyState("No playback history") }
             else -> {
                 itemsIndexed(state.items, key = { _, item -> item.track.id }) { index, item ->
                     TrackRow(
                         track = item.track,
-                        modifier = Modifier.animateItem(),
+                        modifier = itemMotion(),
                         isCurrent = playbackState.current?.id == item.track.id,
                         isPlaying = playbackState.isPlaying,
                         onClick = { actions.play(state.items.map { it.track }, index, false) },

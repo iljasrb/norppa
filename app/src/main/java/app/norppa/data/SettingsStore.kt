@@ -55,11 +55,10 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
     val scrobbleCapMinutes: StateFlow<Int> = _scrobbleCapMinutes.asStateFlow()
 
     /**
-     * Off (default): a scrobble carries the upload metadata as SoundCloud gave it. On: the normaliser
-     * may clean it — and ask MusicBrainz about what the rules cannot place, once and cached — which
-     * is experimental and therefore opt-in.
+     * On (default): the normaliser cleans the upload metadata, and asks MusicBrainz about what the
+     * rules cannot place, once and cached. Off: a scrobble carries what SoundCloud gave.
      */
-    private val _smartScrobble = MutableStateFlow(prefs.getBoolean(KEY_SMART_SCROBBLE, false))
+    private val _smartScrobble = MutableStateFlow(prefs.getBoolean(KEY_SMART_SCROBBLE, true))
     val smartScrobble: StateFlow<Boolean> = _smartScrobble.asStateFlow()
 
     fun setSmartScrobble(enabled: Boolean) {
@@ -135,7 +134,18 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         _castEnabled.value = enabled
     }
 
+    private val _coverBackdrop = MutableStateFlow(prefs.getBoolean(KEY_COVER_BACKDROP, true))
+
+    /** On (default): the cover, blurred, is the player's background. */
+    val coverBackdrop: StateFlow<Boolean> = _coverBackdrop.asStateFlow()
+
+    fun setCoverBackdrop(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_COVER_BACKDROP, enabled).apply()
+        _coverBackdrop.value = enabled
+    }
+
     private companion object {
+        const val KEY_COVER_BACKDROP = "cover_backdrop"
         const val KEY_STATION = "station_mode"
         const val KEY_CONTINUE = "continue_after_queue"
         const val KEY_CAST = "cast_enabled"

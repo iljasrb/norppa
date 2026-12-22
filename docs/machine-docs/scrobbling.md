@@ -25,7 +25,8 @@ fourth stage is the only stage that touches the network.
 says. It applies one way of joining collaborations, plain punctuation and no advertising. This document
 describes both stages below.
 
-`Scrobbler.kt` turns playback into scrobbles. `AudioscrobblerClient.kt`, `ListenBrainzClient.kt` and
+`Scrobbler.kt` decides when a play counts. `ScrobbleComposer.kt` writes the submission. `ScrobbleOutbox.kt`
+keeps it and delivers it. `AudioscrobblerClient.kt`, `ListenBrainzClient.kt` and
 `MusicBrainzClient.kt` are the wire. `TrackNormalizer.kt` holds the lookup cache, the spelling memory and
 the per-account model that the parser reads. `Naming.kt` is the last pass over the finished strings.
 
@@ -257,7 +258,7 @@ what ships. `Naming.kt` is idempotent, and cached answers therefore go through i
   `Maker featuring Other` whole — the catalogue files that as one act's name.
   The cutoff is the **First artist only** switch in the scrobbling settings. It is on by default; off
   sends the credit as it stands, guest and all, for a listener whose plays belong on the collaboration's
-  page. The sheet's `First act` row follows the switch, and is absent while the two names are the same.
+  page. The sheet's `Artist on Last.fm` row follows the switch, and is absent while the two names are the same.
 - ListenBrainz: the joined credit as `artist_name`, `track_name`, `release_name`, and `additional_info`
   with `duration_ms`, `isrc`, `recording_mbid` and `artist_mbids`, which is one id per act in credit order.
   It also receives `listen_type` `single`, `playing_now`, or `import` for a listen that the app hands over
@@ -275,14 +276,39 @@ between 1 ms and 2 s. A pause stops the samples and a seek is a step too big to 
 inflate a play. The code submits a scrobble once the configured share of the track has played. The default
 is half, capped at four minutes, and the user can configure both. Tracks under 30 s never count.
 
+## The outbox
+
+`ScrobbleOutbox` writes one `scrobble_log` row for each play and each service before it sends the first
+request. The queue and the history screen read the same rows.
+
+| status | meaning |
+|---|---|
+| `WAITING` | not decided yet. The app sends it again, and never deletes it |
+| `SENT` | the service accepted it |
+| `IGNORED` | Last.fm or Libre.fm took the request and refused the play (`ignoredMessage`) |
+| `REFUSED` | the service cannot read it (HTTP 400, 413 or 422, API error 6 or 7). The app does not send it again |
+
+`scrobbleAnswer` maps a failure to one of these. A refused sign-in (HTTP 401 or 403, API error 4, 9, 10, 13
+or 26) and every failure it does not know leave the row waiting, because a play that is dropped by mistake
+cannot come back.
+
+Waiting rows go out when the network returns, when an account is connected or switched on again, on **Send
+now**, and after a delay per service that grows from 30 s to 30 min. A longer `Retry-After` wins. A row goes
+only to the account it was made for. A late play is composed again from the cached track, so a lookup that
+could not run offline and a correction typed since both reach it. ListenBrainz receives a late play as an
+`import`. If the process dies between the answer and the write, the app sends the play twice, and the
+services store the same track at the same second once. The app keeps the newest 500 finished rows.
+
 ## The player's info sheet
 
-The details sheet shows the trace: `Scrobbling`, `Smart scrobbling`, `Title`, `Artists (n)`, `Version`, and
-a `Manual edit` row that opens the correction dialog. Below it is a timeline from `norppa` through one
-step per piece of the title that the parser used, to `MusicBrainz`. A step shows the recording, a live wave
-while the code asks, or `no verdict`. The timeline comes from `ParseResult.chunks`, so the player and the
-log tell the same story. Below it there is also a weight graph of every term that the winning reading was
-scored with, as diverging bars from a centre axis.
+The sheet shows the artist, the title and the version that a scrobble carries, and a button that opens the
+correction dialog. Below them is a timeline: the upload title, one step for each piece of it that the parser
+used (`ParseResult.chunks`), where the artist came from when the title did not name one, and MusicBrainz.
+The filled mark is the source that decided.
+
+Below the timeline is the weight graph. Each bar is the winning reading's weighted feature minus the
+runner-up's, because only the difference between two readings decides. A bar to the right argues for the
+reading that won. The bars add up to the score margin. A title with one possible reading has no graph.
 
 The details sheet starts with local or cached fields and can request catalogue metadata in the
 background. It updates when the lookup finishes. `ScrobbleTrace.onFile` marks a cached decision
@@ -393,5 +419,5 @@ buckets above, and they are the one part of the parser that no real-upload corpu
 
 The app does not ship these items: the ML labeller in `tools/scrobble-labeller/` (its bar is in its
 `TRAINING.md`), per-account training on user data, and the music state in the timeline rail, which does not
-yet show where the audio disagreed with the parse. The retry queue lives in memory, so a scrobble that the
-app cannot send survives only for the life of the process.
+yet show where the audio disagreed with the parse. The app sends waiting scrobbles only while its process
+is alive. A play that waits goes out at the next start of the app, not from the background.

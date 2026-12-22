@@ -188,7 +188,7 @@ class TrackNormalizer @Inject constructor(
      */
     suspend fun trace(track: Track): ScrobbleTrace? {
         // A correction outranks everything, so there is nothing left to reason about.
-        fixed(track.id)?.let { fix -> return traceOfFix(fix) }
+        if (fixed(track.id) != null) return ScrobbleTrace(confidence = 1.0, decidedBy = Decider.LISTENER)
         val input = inputOf(track)
         val parsed = parser().parse(input)
         val isrc = isrcOf(track)
@@ -201,44 +201,25 @@ class TrackNormalizer @Inject constructor(
         val onFile = cached(keyFor(track.id, input, isrc, duration, ambiguous), local)
         val cachedHit = onFile as? Cached.Hit
 
-        // Every weight the winning reading was scored on, heaviest first. The feature map carries the
-        // raw indicator; the weight it was read with is what turns it into the contribution the sheet
-        // draws. The sheet has room: a person who doubts the answer is exactly the person who wants to
-        // see all of the argument.
-        val table = ScrobbleWeights.of(model().weights).asMap()
-        val evidence = parsed.hypotheses.firstOrNull()?.features.orEmpty().entries
-            .map { (name, value) -> TraceRow(label = evidenceLabel(name), weight = (table[name] ?: 0.0) * value) }
-            .sortedByDescending { kotlin.math.abs(it.weight) }
-
-        val stages = mutableListOf(
-            TraceStage(
-                stage = ScrobbleTrace.TRACE_SEAL,
-                headline = when {
-                    ambiguous && cachedHit == null -> "Using upload details for an ambiguous title"
-                    parsed.artist.isNullOrBlank() -> "No act in the title"
-                    else -> "Read from the title"
-                },
-                rows = evidence,
-            ),
-        )
-        if (cachedHit != null) {
-            stages += TraceStage(
-                stage = ScrobbleTrace.TRACE_BRAINZ,
-                headline = if (cachedHit.identity.mbid != null) {
-                    "Recording matched: ${cachedHit.identity.artist} — ${cachedHit.identity.title}"
-                } else {
-                    "Metadata only · ${cachedHit.identity.artist} — ${cachedHit.identity.title}"
-                },
-            )
-        }
+        val best = parsed.hypotheses.firstOrNull()
+        val rival = parsed.hypotheses.getOrNull(1)
+        val namesAct = parsed.chunks.any { it.role == ChunkRole.ACT }
         return ScrobbleTrace(
-            chunks = parsed.chunks,
             confidence = if (parsed.artist.isNullOrBlank()) 1.0 else parsed.confidence,
-            decidedBy = if (cachedHit?.identity?.mbid != null) ScrobbleTrace.TRACE_BRAINZ else ScrobbleTrace.TRACE_SEAL,
+            decidedBy = if (cachedHit != null) Decider.CATALOGUE else Decider.TITLE,
             version = parsed.version?.canonical,
             versionArtists = parsed.versionArtists,
-            stages = stages,
-            reasons = parsed.reasons,
+            chunks = parsed.chunks,
+            artistFrom = if (namesAct) null else when (local.source) {
+                IdentitySource.PUBLISHER, IdentitySource.PREFIX_WITH_PUBLISHER -> ArtistOrigin.RELEASE_INFO
+                IdentitySource.BOOTLEG, IdentitySource.VERSION_MAKER -> ArtistOrigin.VERSION_MAKER
+                else -> if (Text.sameLetters(local.artist, track.artist)) ArtistOrigin.UPLOADER
+                else ArtistOrigin.RELEASE_INFO
+            },
+            clues = if (best != null && rival != null) cluesBetween(best, rival) else emptyList(),
+            rival = rival?.let { it.artistRaw.trim() to it.titleRaw.trim() },
+            undecided = ambiguous && cachedHit == null,
+            verdict = cachedHit?.identity?.let { CatalogueVerdict(it.artist, it.title, it.mbid != null) },
             // An answer is on file — the verdict, or a concluded "nothing under this name" — so the
             // scrobble will not ask again and neither should the sheet.
             onFile = onFile != Cached.Absent,
@@ -246,18 +227,17 @@ class TrackNormalizer @Inject constructor(
         )
     }
 
-    /** The reasoning when the answer was typed by the listener: short, because there is nothing to weigh. */
-    private fun traceOfFix(fix: FixEntity) = ScrobbleTrace(
-        confidence = 1.0,
-        decidedBy = ScrobbleTrace.TRACE_LISTENER,
-        stages = listOf(
-            TraceStage(
-                stage = ScrobbleTrace.TRACE_LISTENER,
-                headline = "${fix.artist} — ${fix.title}",
-            ),
-        ),
-        corrected = true,
-    )
+    /** What told [best] apart from [rival], heaviest first. A clue both readings share decided nothing. */
+    private suspend fun cluesBetween(best: Hypothesis, rival: Hypothesis): List<TraceRow> {
+        val table = ScrobbleWeights.of(model().weights).asMap()
+        return (best.features.keys + rival.features.keys)
+            .map { name ->
+                val difference = (best.features[name] ?: 0.0) - (rival.features[name] ?: 0.0)
+                TraceRow(label = evidenceLabel(name), weight = (table[name] ?: 0.0) * difference)
+            }
+            .filter { kotlin.math.abs(it.weight) > 0.005 }
+            .sortedByDescending { kotlin.math.abs(it.weight) }
+    }
 
     /** The upload, as the parser reads it: the same shape a SoundCloud track has, without Android. */
     private fun inputOf(track: Track) = TitleInput(
@@ -285,28 +265,28 @@ class TrackNormalizer @Inject constructor(
         )
     }
 
-    /** What each scored feature is called when a listener reads it. */
+    /** What each scored feature is called when a listener reads it, about the artist unless it says otherwise. */
     private fun evidenceLabel(name: String): String = when (name) {
-        "uploaderEqual" -> "the account names itself"
-        "uploaderCredit" -> "the account is one credit"
-        "uploaderWordsInArtist" -> "the account is inside the name"
-        "publisherCredit" -> "the publisher agrees"
-        "publisherEchoesUploader" -> "the publisher echoes the account"
-        "knownWhole" -> "a known act"
-        "knownCredit" -> "one credit is a known act"
-        "creditListShape" -> "reads as several acts"
-        "hasDigits" -> "a number in the name"
-        "wordCount3" -> "name length"
-        "wordCountLong" -> "long enough to be a song"
-        "titleIsKnownArtist" -> "the song side is a known act"
-        "isChannel" -> "reads as a channel"
-        "allCaps" -> "shouted"
-        "firstSidePrior" -> "the act usually comes first"
-        "noActPrior" -> "no act in the title"
-        "bracketAdjacency" -> "sits beside the version"
-        "bracketNamesUploader" -> "the version names the uploader"
-        "titleIsBareNumber" -> "the song side is only a number"
-        "nameCasing" -> "ordinary name casing"
+        "uploaderEqual" -> "Matches the uploader’s name"
+        "uploaderCredit" -> "Uploader is one of the artists"
+        "uploaderWordsInArtist" -> "Contains the uploader’s name"
+        "publisherCredit" -> "Matches the release info"
+        "publisherEchoesUploader" -> "Release info repeats the uploader"
+        "knownWhole" -> "Known artist"
+        "knownCredit" -> "Includes a known artist"
+        "creditListShape" -> "Looks like several artists"
+        "hasDigits" -> "Number in the name"
+        "wordCount3" -> "Length of a typical name"
+        "wordCountLong" -> "Long like a song title"
+        "titleIsKnownArtist" -> "Song is also an artist’s name"
+        "isChannel" -> "Looks like a channel"
+        "allCaps" -> "All capitals"
+        "firstSidePrior" -> "Artist usually comes first"
+        "noActPrior" -> "No artist in the title"
+        "bracketAdjacency" -> "Next to the version"
+        "bracketNamesUploader" -> "Version names the uploader"
+        "titleIsBareNumber" -> "Song would be only a number"
+        "nameCasing" -> "Written like a name"
         else -> name
     }
 

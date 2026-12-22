@@ -1,9 +1,7 @@
 package app.norppa.ui.screens
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,13 +12,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -32,9 +28,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -49,14 +44,17 @@ import app.norppa.data.repo.MusicRepository
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
+import app.norppa.ui.components.AppMenu
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.LikeButton
-import app.norppa.ui.components.LoadingBox
+import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.SoundCloudPages
+import app.norppa.ui.components.TrackListSkeleton
 import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.trackCountLabel
 import app.norppa.ui.theme.Dimens
+import app.norppa.ui.theme.itemMotion
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -157,26 +155,11 @@ fun LikedTracksScreen(
         contentPadding = PaddingValues(bottom = bottom + 24.dp),
     ) {
         item {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            PageHeader(
+                title = "Liked tracks",
+                subtitle = "${trackCountLabel(tracks.size)}  ·  ${state.sort.label}",
+                onBack = onBack,
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("Liked tracks", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        buildString {
-                            append(trackCountLabel(tracks.size))
-                            append("  ·  ").append(state.sort.label)
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
                 Box {
                     IconButton(onClick = { sortMenu = true }) {
                         Icon(
@@ -186,7 +169,7 @@ fun LikedTracksScreen(
                             else MaterialTheme.colorScheme.primary,
                         )
                     }
-                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                    AppMenu(expanded = sortMenu, onDismiss = { sortMenu = false }) {
                         LikedSort.entries.forEach { option ->
                             DropdownMenuItem(
                                 text = { Text(option.label) },
@@ -228,13 +211,13 @@ fun LikedTracksScreen(
         }
 
         when {
-            state.loading && state.tracks.isEmpty() -> item { LoadingBox() }
+            state.loading && state.tracks.isEmpty() -> item { TrackListSkeleton() }
             state.tracks.isEmpty() -> item { EmptyState("No liked tracks") }
             tracks.isEmpty() -> item { EmptyState("No liked tracks match your search") }
             else -> itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
                 TrackRow(
                     track = track,
-                    modifier = Modifier.animateItem(),
+                    modifier = itemMotion(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { actions.play(tracks, index, false) },

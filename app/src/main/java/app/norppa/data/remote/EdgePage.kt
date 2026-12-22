@@ -44,21 +44,5 @@ data class EdgePageSignals(
     companion object {
         /** How long a loaded page must show no widget before "nothing to answer" is believed. */
         const val SETTLE_MS = 2_500L
-
-        /**
-         * The support form DataDome puts on its templates. Present on the block page *and* on the check,
-         * so it only identifies the family the page belongs to.
-         */
-        const val NOTICE_SELECTOR = "[data-dd-captcha-contact-form], #show-human-auth"
-
-        /**
-         * What counts as something to answer. Attribute selectors carry bare values so the script needs
-         * no quoting, which keeps it readable inside the bridge's JavaScript.
-         */
-        const val WIDGET_SELECTOR =
-            "iframe, [role=slider], [class*=captcha__slider], [id*=ddv1], [data-dd-captcha-widget]"
-
-        /** Script hosts only a real check loads. */
-        val WIDGET_HOSTS = listOf("ct.captcha-delivery.com", "captcha.js")
     }
 }

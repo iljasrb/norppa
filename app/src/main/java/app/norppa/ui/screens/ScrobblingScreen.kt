@@ -59,15 +59,17 @@ import app.norppa.ui.theme.Dimens
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Where the scrobbling services are set up: one row each, the switch that turns it on, and the two
- * dialogs the setup needs — credentials, and the page the service approves on.
+ * All of scrobbling on one page: on or off, the services (with the two dialogs their setup needs —
+ * credentials, and the page the service approves on), and how a play is written and counted.
  */
 @Composable
 fun ScrobblingScreen(
     onBack: () -> Unit,
+    onHistory: () -> Unit,
     viewModel: ScrobblingViewModel = hiltViewModel(),
 ) {
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val enabled by viewModel.scrobblingEnabled.collectAsStateWithLifecycle()
     val auth by viewModel.auth.collectAsStateWithLifecycle()
 
     var editing by remember { mutableStateOf<ScrobbleService?>(null) }
@@ -82,6 +84,14 @@ fun ScrobblingScreen(
     }
 
     SettingsPage(title = "Scrobbling", onBack = onBack) {
+        SettingsGroup {
+            SettingSwitch(
+                title = "Scrobble plays",
+                checked = enabled,
+                onCheckedChange = viewModel::setScrobblingEnabled,
+            )
+            SettingLink("Scrobble history", onClick = onHistory)
+        }
         SettingsGroup("Services") {
             accounts.forEach { account ->
                 val onManage: () -> Unit = {
@@ -102,6 +112,7 @@ fun ScrobblingScreen(
                             Switch(
                                 checked = account.enabled,
                                 onCheckedChange = { viewModel.setEnabled(account.service, it) },
+                                enabled = enabled,
                                 modifier = Modifier.semantics {
                                     contentDescription = "Send plays to ${account.service.label}"
                                 },
@@ -114,6 +125,7 @@ fun ScrobblingScreen(
                 ) { Text(account.service.label) }
             }
         }
+        ScrobbleSettings(viewModel, enabled)
     }
 
     val sheet = auth?.takeIf { it.url != null }
@@ -155,7 +167,7 @@ private fun accountStatus(account: ScrobbleAccount): String {
     account.error?.let { return it }
     if (!account.connected) return "Not connected"
     val connected = account.username?.let { "Connected as $it" } ?: "Connected"
-    return if (account.enabled) connected else "$connected · Sending plays paused"
+    return if (account.enabled) connected else "$connected · Paused"
 }
 
 /**
@@ -190,7 +202,7 @@ private fun CredentialsDialog(
                 Text(
                     when {
                         service == ScrobbleService.LIBREFM ->
-                            "Sign in to Libre.fm and approve Norppa on the next screen."
+                            "Sign in to Libre.fm and approve norppa on the next screen."
                         service.isAudioscrobbler ->
                             "Enter the API key and shared secret from your ${service.label} API account."
                         else ->
@@ -332,7 +344,7 @@ private fun ScrobbleAuthSheet(
                 }
                 if (state.needsApproval) {
                     Text(
-                        "Once you’ve approved Norppa on this page, tap I approved.",
+                        "Once you’ve approved norppa on this page, tap I approved.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier

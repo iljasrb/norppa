@@ -20,7 +20,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-enum class LogExport(val fileName: String) {
+/** Kept as two files so a chatty one cannot push the other out; exported as one. */
+private enum class LogFile(val fileName: String) {
     TROUBLESHOOTING("troubleshooting"),
     SCROBBLING("scrobbling"),
 }
@@ -81,9 +82,10 @@ enum class ScrobbleDelivery {
     ACCEPTED,
     SIGN_IN_REQUIRED,
     IGNORED,
+    /** The service will never take this one as it stands, so it is not sent again. */
+    REFUSED,
+    /** Nothing was decided: it stays in the queue and is sent again. */
     FAILED,
-    QUEUED_FOR_RETRY,
-    DROPPED,
 }
 
 /** The export reads structured app events. Troubleshooting events contain only fixed names and numbers. */
@@ -99,8 +101,8 @@ class EventLog @Inject constructor(
         scope.launch(Dispatchers.IO) {
             for (command in commands) {
                 when (command) {
-                    is Command.Append -> runCatching { append(command.export, command.entry) }
-                    is Command.Snapshot -> command.result.complete(runCatching { read(command.export) })
+                    is Command.Append -> runCatching { append(command.file, command.entry) }
+                    is Command.Snapshot -> command.result.complete(runCatching { LogFile.entries.joinToString("\n") { read(it) } })
                 }
             }
         }
@@ -117,7 +119,7 @@ class EventLog @Inject constructor(
         elapsedMs: Long? = null,
         fields: JSONObject.() -> Unit = {},
     ) {
-        record(LogExport.TROUBLESHOOTING, event.name) {
+        record(LogFile.TROUBLESHOOTING, event.name) {
             put("code", code)
             put("elapsed_ms", elapsedMs)
             fields()
@@ -130,7 +132,7 @@ class EventLog @Inject constructor(
         identity: ScrobbleIdentity?,
         nowPlaying: Boolean,
     ) {
-        record(LogExport.SCROBBLING, "CREDIT_CHOSEN") {
+        record(LogFile.SCROBBLING, "CREDIT_CHOSEN") {
             put("track_id", trackId)
             put("play_started_at", audio.startedAt)
             put("kind", if (nowPlaying) "now_playing" else "scrobble")
@@ -152,7 +154,7 @@ class EventLog @Inject constructor(
         httpStatus: Int? = null,
         ignoredCode: Int? = null,
     ) {
-        record(LogExport.SCROBBLING, outcome.name) {
+        record(LogFile.SCROBBLING, outcome.name) {
             put("service", service.label)
             put("play_started_at", audio.startedAt)
             put("kind", if (nowPlaying) "now_playing" else "scrobble")
@@ -165,42 +167,43 @@ class EventLog @Inject constructor(
         }
     }
 
-    suspend fun snapshot(export: LogExport): String {
+    /** Every log in one text, one section after the other. */
+    suspend fun snapshot(): String {
         val result = CompletableDeferred<Result<String>>()
-        commands.send(Command.Snapshot(export, result))
+        commands.send(Command.Snapshot(result))
         return result.await().getOrThrow()
     }
 
-    private fun record(export: LogExport, event: String, fields: JSONObject.() -> Unit) {
+    private fun record(file: LogFile, event: String, fields: JSONObject.() -> Unit) {
         val entry = JSONObject().put("time", Instant.now().toString()).put("event", event).apply(fields)
-        commands.trySend(Command.Append(export, entry.toString() + "\n"))
+        commands.trySend(Command.Append(file, entry.toString() + "\n"))
     }
 
-    private fun append(export: LogExport, entry: String) {
+    private fun append(file: LogFile, entry: String) {
         directory.mkdirs()
-        val current = file(export)
+        val current = path(file)
         if (current.length() + entry.toByteArray().size > MAX_FILE_BYTES) {
-            Files.move(current.toPath(), file(export, previous = true).toPath(), StandardCopyOption.REPLACE_EXISTING)
+            Files.move(current.toPath(), path(file, previous = true).toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
         current.appendText(entry)
     }
 
-    private fun read(export: LogExport): String = buildString {
+    private fun read(file: LogFile): String = buildString {
         appendLine(
-            JSONObject().put("log", export.fileName).put("version", BuildConfig.VERSION_NAME)
+            JSONObject().put("log", file.fileName).put("version", BuildConfig.VERSION_NAME)
                 .put("exported_at", Instant.now().toString()).toString()
         )
-        for (file in listOf(file(export, previous = true), file(export))) {
-            if (file.isFile) append(file.readText())
+        for (part in listOf(path(file, previous = true), path(file))) {
+            if (part.isFile) append(part.readText())
         }
     }
 
-    private fun file(export: LogExport, previous: Boolean = false): File =
-        directory.resolve("${export.fileName}${if (previous) ".previous" else ""}.jsonl")
+    private fun path(file: LogFile, previous: Boolean = false): File =
+        directory.resolve("${file.fileName}${if (previous) ".previous" else ""}.jsonl")
 
     private sealed interface Command {
-        data class Append(val export: LogExport, val entry: String) : Command
-        data class Snapshot(val export: LogExport, val result: CompletableDeferred<Result<String>>) : Command
+        data class Append(val file: LogFile, val entry: String) : Command
+        data class Snapshot(val result: CompletableDeferred<Result<String>>) : Command
     }
 
     private companion object {

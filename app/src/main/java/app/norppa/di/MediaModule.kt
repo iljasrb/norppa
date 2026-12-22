@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.media3.database.DatabaseProvider
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import app.norppa.BuildConfig
+import okhttp3.OkHttpClient
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -51,9 +53,9 @@ object MediaModule {
 
     @Provides
     @Singleton
-    fun upstreamDataSource(): DataSource.Factory = DefaultHttpDataSource.Factory()
-        .setUserAgent("norppa/1.0")
-        .setAllowCrossProtocolRedirects(true)
+    fun upstreamDataSource(@TransferClient client: OkHttpClient): DataSource.Factory =
+        // The app's own client, so a stream reuses the connections (and HTTP/2) the API calls opened.
+        OkHttpDataSource.Factory(client).setUserAgent("norppa/${BuildConfig.VERSION_NAME}")
 
     @Provides
     @Singleton

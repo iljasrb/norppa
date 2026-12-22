@@ -2,11 +2,8 @@ package app.norppa.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,8 +29,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Tab
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -56,10 +53,13 @@ import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.ArtistRow
 import app.norppa.ui.components.EmptyState
-import app.norppa.ui.components.LoadingBox
 import app.norppa.ui.components.PlaylistRow
+import app.norppa.ui.components.TabHeader
+import app.norppa.ui.components.TrackListSkeleton
 import app.norppa.ui.components.TrackRow
 import app.norppa.ui.theme.Dimens
+import app.norppa.ui.theme.Motion
+import app.norppa.ui.theme.itemMotion
 
 @Composable
 fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
@@ -71,17 +71,8 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
     val keyboard = LocalSoftwareKeyboardController.current
     val bottom = LocalBottomInset.current
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .padding(horizontal = Dimens.screenPadding),
-    ) {
-        Text(
-            "Search",
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.padding(vertical = 12.dp),
-        )
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        TabHeader("Search")
         TextField(
             value = state.query,
             onValueChange = viewModel::onQueryChange,
@@ -109,10 +100,10 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                     keyboard?.hide()
                 },
             ),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding),
         )
 
-        AnimatedVisibility(state.query.isNotBlank(), enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
+        AnimatedVisibility(state.query.isNotBlank(), enter = Motion.appear + expandVertically(Motion.spatial()), exit = Motion.vanish + shrinkVertically(Motion.fastSpatial())) {
             PrimaryTabRow(
                 selectedTabIndex = state.category.ordinal,
                 containerColor = Color.Transparent,
@@ -132,7 +123,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
             targetState = state,
             contentKey = { if (it.query.isBlank()) null else it.category },
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            transitionSpec = { fadeIn(tween(180, delayMillis = 40)) togetherWith fadeOut(tween(100)) },
+            transitionSpec = { Motion.fade() },
             label = "Search results",
         ) { panel ->
             when {
@@ -143,7 +134,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                     onClear = viewModel::clearRecent,
                     bottom = bottom,
                 )
-                panel.loading -> LoadingBox()
+                panel.loading -> TrackListSkeleton(round = panel.category == SearchCategory.PEOPLE)
                 panel.failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     EmptyState("Could not load search results.")
                     TextButton(onClick = viewModel::retry) { Text("Try again") }
@@ -156,7 +147,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                         itemsIndexed(panel.tracks, key = { _, track -> track.id }) { index, track ->
                             TrackRow(
                                 track = track,
-                                modifier = Modifier.animateItem(),
+                                modifier = itemMotion(),
                                 isCurrent = playbackState.current?.id == track.id,
                                 isPlaying = playbackState.isPlaying,
                                 onClick = { actions.play(panel.tracks, index, true) },
@@ -168,7 +159,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                             item { EmptyState("No people found") }
                         }
                         items(panel.people, key = { it.id }) { person ->
-                            ArtistRow(person, Modifier.animateItem()) { actions.openArtist(person.id) }
+                            ArtistRow(person, itemMotion()) { actions.openArtist(person.id) }
                         }
                     }
                     SearchCategory.ALBUMS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
@@ -176,7 +167,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                             item { EmptyState("No albums found") }
                         }
                         items(panel.albums, key = { it.id }) { album ->
-                            PlaylistRow(album, Modifier.animateItem()) { actions.openPlaylist(album.routeKey) }
+                            PlaylistRow(album, itemMotion()) { actions.openPlaylist(album.routeKey) }
                         }
                     }
                     SearchCategory.PLAYLISTS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
@@ -184,7 +175,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                             item { EmptyState("No playlists found") }
                         }
                         items(panel.playlists, key = { it.id }) { playlist ->
-                            PlaylistRow(playlist, Modifier.animateItem()) { actions.openPlaylist(playlist.routeKey) }
+                            PlaylistRow(playlist, itemMotion()) { actions.openPlaylist(playlist.routeKey) }
                         }
                     }
                 }

@@ -1,5 +1,9 @@
 package app.norppa.ui.screens
 
+import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.delay
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,25 +17,30 @@ import app.norppa.data.repo.ExportProgress
 import app.norppa.data.repo.ExportResult
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.OriginalDownloadRepository
-import app.norppa.playback.DownloadRepository
-import app.norppa.playback.DownloadStatus
 import app.norppa.data.scrobble.ScrobbleAccountStore
 import app.norppa.data.scrobble.ScrobblePreview
 import app.norppa.data.scrobble.Scrobbler
+import app.norppa.playback.DownloadRepository
+import app.norppa.playback.DownloadStatus
 import app.norppa.playback.PlaybackConnection
 import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import javax.inject.Inject
+
+/** A track's title and artist as smart scrobbling reads them. */
+data class SmartNames(val trackId: Long, val title: String, val artist: String)
+
+private const val SMART_NAMES_AFTER_MS = 900L
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
@@ -49,6 +58,8 @@ class PlayerViewModel @Inject constructor(
     val castDevices: StateFlow<List<CastDevice>> = cast.devices
 
     val castState: StateFlow<CastState> = cast.state
+
+    val coverBackdrop: StateFlow<Boolean> = settings.coverBackdrop
 
     /** The settings toggle; off hides the cast button and stops discovery. */
     val castEnabled: StateFlow<Boolean> = settings.castEnabled
@@ -144,6 +155,27 @@ class PlayerViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /**
+     * The names smart scrobbling reads out of the upload, for the player to show. A track that has just
+     * started keeps its own names for a moment, so that the change can be seen.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val smartNames: StateFlow<SmartNames?> = flow {
+        var seen: Long? = null
+        emitAll(
+            scrobblePreview.transformLatest { preview ->
+                val names = preview?.takeIf { it.second.smart }
+                    ?.let { (id, reading) -> SmartNames(id, reading.title, reading.artist) }
+                if (names != null && names.trackId != seen) {
+                    emit(null)
+                    delay(SMART_NAMES_AFTER_MS)
+                    seen = names.trackId
+                }
+                emit(names)
+            },
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     /** The listener says the artist or title is wrong; typed in the sheet, remembered for good. */
     fun correctScrobble(track: Track, artist: String, title: String) {
         viewModelScope.launch { scrobbler.correct(track, artist, title) }
@@ -158,66 +190,33 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch { library.toggleLike(track) }
     }
 
-    /**
-     * What the last repost attempt said, shown inside the player.
-     *
-     * It cannot go through the app-wide snackbar: that host is composed *under* the player sheet, so
-     * the sentence explaining a refusal was painted where nobody could see it — which is exactly what
-     * "the button does nothing" looks like. The player carries its own line instead, right above the
-     * controls the button sits under.
-     */
-    private val _repostNote = MutableStateFlow<String?>(null)
-    val repostNote: StateFlow<String?> = _repostNote.asStateFlow()
-
     /** A repost write in flight, so the button can spin instead of accepting a second tap. */
     private val _repostBusy = MutableStateFlow(false)
     val repostBusy: StateFlow<Boolean> = _repostBusy.asStateFlow()
 
-    fun consumeRepostNote() {
-        _repostNote.value = null
-    }
-
     /** Repost, or take the repost back. The button flips first and rolls back if SoundCloud refuses. */
-    fun toggleRepost(track: Track) {
-        if (_repostBusy.value) return
-        if (!library.isSignedIn()) {
-            // Nothing is sent without an account, so say that rather than spending a request that
-            // would only ever come back refused.
-            _repostNote.value = "Sign in to repost"
-            return
-        }
-        val adding = track.id !in library.repostedIds.value
-        _repostBusy.value = true
-        viewModelScope.launch {
-            val ok = runCatching { library.setTrackReposted(track, adding) }.getOrDefault(false)
-            _repostBusy.value = false
-            _repostNote.value = when {
-                ok && adding -> "Reposted to your profile"
-                ok -> "Repost removed"
-                adding -> "Could not repost this track."
-                else -> "Could not remove the repost."
-            }
-        }
-    }
+    fun toggleRepost(track: Track) = setReposted(track, track.id !in library.repostedIds.value)
 
     /** Repost with a line of text above it, which only exists once the repost does. */
-    fun repostWithCaption(track: Track, caption: String) {
+    fun repostWithCaption(track: Track, caption: String) = setReposted(track, true, caption)
+
+    private fun setReposted(track: Track, reposted: Boolean, caption: String? = null) {
         if (_repostBusy.value) return
-        if (!library.isSignedIn()) {
-            _repostNote.value = "Sign in to repost"
-            return
-        }
         _repostBusy.value = true
         viewModelScope.launch {
             val ok = runCatching {
-                library.setTrackReposted(track, reposted = true, caption = caption)
+                if (caption == null) library.setTrackReposted(track, reposted)
+                else library.setTrackReposted(track, reposted, caption)
             }.getOrDefault(false)
             _repostBusy.value = false
-            _repostNote.value = if (ok) {
-                "Reposted to your profile"
-            } else {
-                "Could not repost this track."
-            }
+            playback.showMessage(
+                when {
+                    ok && reposted -> "Reposted to your profile"
+                    ok -> "Repost removed"
+                    reposted -> "Couldn’t repost this track"
+                    else -> "Couldn’t remove the repost"
+                },
+            )
         }
     }
 

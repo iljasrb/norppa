@@ -15,8 +15,18 @@ object Dimens {
     val shelfCardWidth = 168.dp
     val shelfArtwork = 168.dp
     val shelfCorner = 22.dp
+    val homeHero = 232.dp
+    val homeTile = 60.dp
+    val homeMix = 224.dp
+    val homeWideCover = 104.dp
     val heroArtwork = 148.dp
-    val navBarHeight = 80.dp
+    val navBarHeight = 64.dp
+    val floatingMargin = 12.dp
+    val floatingGap = 8.dp
+    val headerHeight = 64.dp
+    val shelfGap = 24.dp
+    /** Between cards that belong to one group. */
+    val cardGap = 12.dp
 
     /**
      * The floating now-playing bar: the cover, the two buttons and the progress line, plus the

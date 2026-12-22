@@ -627,10 +627,6 @@ class MusicBrainzDialogue(
         durationMs <= 0 || candidate.lengthMs <= 0 ||
             kotlin.math.abs(candidate.lengthMs - durationMs) < DURATION_CONTRADICTS_MS
 
-    private fun durationAgrees(candidate: MbTrack, durationMs: Long): Boolean =
-        durationMs > 0 && candidate.lengthMs > 0 &&
-            kotlin.math.abs(candidate.lengthMs - durationMs) <= DURATION_AGREES_MS
-
     /** A credit rewritten the catalogue's way, with one reason per act that changed, and the acts' MBIDs. */
     private data class Canonical(
         val credit: String,

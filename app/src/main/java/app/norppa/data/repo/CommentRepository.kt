@@ -8,14 +8,12 @@ import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.WebBridge
 import app.norppa.data.remote.attempt
+import javax.inject.Inject
+import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * Reading and writing the comments on a track.
@@ -111,12 +109,6 @@ class CommentRepository @Inject constructor(
     private fun graphAccepted(body: String): Boolean = runCatching {
         json.parseToJsonElement(body).jsonObject["data"] != null
     }.getOrDefault(false)
-
-    private fun createUrl(trackId: Long, body: String, timestamp: Long?): String = buildString {
-        append("https://api-v2.soundcloud.com/tracks/$trackId/comments")
-        append("?body=").append(URLEncoder.encode(body, StandardCharsets.UTF_8.name()))
-        timestamp?.let { append("&timestamp=").append(it) }
-    }
 
     private suspend fun deleteDirect(commentId: Long): Boolean = attempt {
         val response = api.deleteComment(commentId)

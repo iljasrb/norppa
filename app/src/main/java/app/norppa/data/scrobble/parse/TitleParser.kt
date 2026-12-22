@@ -39,8 +39,6 @@ internal class TitleParser(
     /** The name a take is attributed to after the marker: "Slowed by Maker". */
     private val BY_TAIL = Regex("\\s+by\\s+\\S.*$", RegexOption.IGNORE_CASE)
 
-    /** The version heads that turn a dash into a version separator. Never act names. */
-    private val DASH_VERSION_TYPES = VersionLexicon.speedTypes
     /**
      * Quote marks that wrap a title, and the mark that closes each. Apostrophes are not here: they end
      * real names ("Sick 'o Pussies") and are never packaging.

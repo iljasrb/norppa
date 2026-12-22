@@ -2,6 +2,7 @@ package app.norppa.data.scrobble
 
 import app.norppa.data.scrobble.parse.Text
 import java.net.URLEncoder
+import kotlinx.serialization.Serializable
 
 /**
  * What issue #3 asks to submit to. Last.fm and Libre.fm speak the same Audioscrobbler 2.0 API, so one
@@ -57,6 +58,7 @@ fun scrobbleThresholdMs(durationMs: Long, percent: Int, capMinutes: Int): Long {
 }
 
 /** What a scrobble submission needs, lifted out of [app.norppa.data.model.Track] once per play. */
+@Serializable
 data class ScrobbleTrack(
     val artist: String,
     /**
@@ -156,62 +158,51 @@ data class ScrobblePreview(
 )
 
 /**
- * The work behind one scrobble, written out.
- *
- * The player shows this so that a rewritten artist is never a mystery: which stage decided, on what
- * evidence, how sure it is, and which readings lost. It is data, not text — the UI decides how to draw
- * it, and the same structure feeds the debug log.
+ * The work behind one scrobble, written out, so a rewritten artist is never a mystery. It is data and
+ * not text: the UI decides how to say it.
  */
 data class ScrobbleTrace(
-    /** 0..1, calibrated: what the parser itself thought before any lookup. */
+    /** 0..1: what the parser itself thought before any lookup. */
     val confidence: Double,
-    /** Where the final answer came from: [TRACE_SEAL] or [TRACE_BRAINZ]. */
-    val decidedBy: String,
+    /** Where the final answer came from. */
+    val decidedBy: Decider,
     /** The version this audio is, when the title named one ("Edit", "Remix", "VIP"). */
     val version: String? = null,
     /** Who made that version. They belong in the title, not in the artist field. */
     val versionArtists: List<String> = emptyList(),
-    val stages: List<TraceStage> = emptyList(),
-    /**
-     * What the parser decided, one sentence per decision, in the order it decided them — the dash it
-     * split on, the version that owns the audio, the featured act it moved. The player draws these as
-     * the steps of its timeline, which is why they are written for a person, not for a log.
-     */
-    val reasons: List<String> = emptyList(),
     /** The upload title cut into the pieces the reading used, in the order it was typed. */
     val chunks: List<TitleChunk> = emptyList(),
+    /** Where the artist was found when the title did not name one. */
+    val artistFrom: ArtistOrigin? = null,
+    /**
+     * Each clue's say in choosing this reading over [rival], positive when it argued for the one that
+     * won. A score on its own says nothing — only the difference between two readings decides — so
+     * there are no rows when the title could be read just one way.
+     */
+    val clues: List<TraceRow> = emptyList(),
+    /** The reading that came second, as artist and title; the artist is empty when it named none. */
+    val rival: Pair<String, String>? = null,
+    /** The title reads as well one way as the other, so the upload's own details are kept. */
+    val undecided: Boolean = false,
+    /** What MusicBrainz answered, when it had an answer. */
+    val verdict: CatalogueVerdict? = null,
     /** True while the catalogue is being asked about this very track. */
     val asking: Boolean = false,
-    /**
-     * An answer about this track is already on file — the catalogue's verdict, or a concluded "it holds
-     * nothing under this name". Either way the scrobble will not ask again, which is what the sheet
-     * needs to know before promising that it will.
-     */
+    /** The catalogue was asked and answered, with a verdict or with nothing under this name. */
     val onFile: Boolean = false,
-    /**
-     * The local reading is thin enough that asking the catalogue is worth a request, and nothing is on
-     * file for it yet. The player shows the wave turning for as long as [asking] lasts; this is what
-     * starts it.
-     */
+    /** The reading is thin enough to be worth a request, and nothing is on file for it yet. */
     val wantsCatalogue: Boolean = false,
-    /** The listener corrected this track, so nothing below was consulted. */
-    val corrected: Boolean = false,
 ) {
-    companion object {
-        const val TRACE_SEAL = "seal"
-        const val TRACE_BRAINZ = "brainz"
-        const val TRACE_LISTENER = "listener"
-    }
+    /** The listener corrected this track, so nothing else was consulted. */
+    val corrected: Boolean get() = decidedBy == Decider.LISTENER
 }
 
-/** One stage of the reasoning: the local read, or the catalogue's verdict. */
-data class TraceStage(
-    /** [ScrobbleTrace.TRACE_SEAL], [ScrobbleTrace.TRACE_BRAINZ] or [ScrobbleTrace.TRACE_LISTENER]. */
-    val stage: String,
-    /** What this stage found, in a few words: the catalogue's recording, or who answered. */
-    val headline: String,
-    val rows: List<TraceRow> = emptyList(),
-)
+enum class Decider { TITLE, CATALOGUE, LISTENER }
+
+enum class ArtistOrigin { RELEASE_INFO, UPLOADER, VERSION_MAKER }
+
+/** @param recording the catalogue named this very recording, not only the act and the song. */
+data class CatalogueVerdict(val artist: String, val title: String, val recording: Boolean)
 
 /** One piece of evidence: what was noticed, and how much it weighed. */
 data class TraceRow(val label: String, val weight: Double)

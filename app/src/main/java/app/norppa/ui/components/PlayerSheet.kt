@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -141,6 +142,7 @@ internal data class PlayerSheetContainerStyle(
 }
 
 private const val EXPRESSIVE_SHAPE_MAX_PROGRESS = 0.2f
+private const val FROST_MAX_PROGRESS = 0.25f
 private const val EXPRESSIVE_SHAPE_SMOOTHNESS_PERCENT = 60
 
 /**
@@ -363,6 +365,8 @@ fun BottomSheet(
     collapsedCardHeight: Dp = collapsedHeaderHeight,
     /** Side margin of that card, so a floating bar grows from its own rectangle, not the full width. */
     collapsedCardMargin: Dp = 0.dp,
+    /** What the collapsed card is made of, if it is see-through. It turns solid as the sheet opens. */
+    collapsedFrost: Frost? = null,
     background: @Composable (BoxScope.() -> Unit) = { },
     collapsedContentAlpha: (Float) -> Float = { progress -> 1f - (progress * 4).coerceAtMost(1f) },
     contentAlpha: (Float) -> Float = { progress -> ((progress - 0.15f) * 4).coerceIn(0f, 1f) },
@@ -521,7 +525,18 @@ fun BottomSheet(
                             ).createOutline(size, layoutDirection, this)
                         }
                     if (morphCollapsedContainer) {
-                        val color = if (style != null) lerpColor(style.color.copy(alpha = 1f), expandedColor, progress) else expandedColor
+                        val solid = (progress / FROST_MAX_PROGRESS).coerceAtMost(1f)
+                        if (collapsedFrost != null && style != null && solid < 1f) {
+                            val offset = Offset(0f, (state.expandedBound - state.value).toPx().coerceAtLeast(0f))
+                            val height = playerSheetBounds(size, cardHeightPx, cardMarginPx, progress).height
+                            with(collapsedFrost) { drawFrost(offset, height) }
+                        }
+                        val color = if (style != null) {
+                            val alpha = if (collapsedFrost != null) lerp(style.color.alpha, 1f, solid) else 1f
+                            lerpColor(style.color, expandedColor, progress).copy(alpha = alpha)
+                        } else {
+                            expandedColor
+                        }
                         drawOutline(outline, color)
                     }
                     // The layer above already clips to this outline; clipping again doubles the mask cost.

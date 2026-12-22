@@ -1,13 +1,5 @@
 package app.norppa.data.remote
 
-import app.norppa.data.DiagnosticEvent
-import app.norppa.data.EventLog
-import app.norppa.di.ApplicationScope
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.os.SystemClock
@@ -21,17 +13,22 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import app.norppa.data.DiagnosticEvent
+import app.norppa.data.EventLog
+import app.norppa.di.ApplicationScope
+import javax.inject.Inject
+import javax.inject.Singleton
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.json.JSONTokener
-import javax.inject.Inject
-import javax.inject.Singleton
 
 data class BridgeResponse(val code: Int, val body: String) {
     val ok: Boolean get() = code in 200..299
@@ -115,6 +112,8 @@ class WebBridge @Inject constructor(
             settings.userAgentString = androidWebUserAgent()
             setBackgroundColor(0x00000000)
             alpha = 0.01f
+            // Invisible to the eye only: a screen reader would otherwise walk the whole site.
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             isClickable = false
             isFocusable = false
             isFocusableInTouchMode = false
@@ -181,6 +180,8 @@ class WebBridge @Inject constructor(
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             alpha = 0.01f
+            // Invisible to the eye only: a screen reader would otherwise walk the whole site.
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             isFocusable = false
             isClickable = false
             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -613,14 +614,6 @@ class WebBridge @Inject constructor(
             delay(150)
         }
         return null
-    }
-
-    /**
-     * Loads the bridge page again. A page load is where the edge reissues its cookies, so this is what a
-     * caller does before asking a refused write again.
-     */
-    suspend fun refreshPage() {
-        reloadPage()
     }
 
     /**

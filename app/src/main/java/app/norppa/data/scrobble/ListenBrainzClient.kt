@@ -1,6 +1,7 @@
 package app.norppa.data.scrobble
 
 import app.norppa.BuildConfig
+import app.norppa.data.remote.await
 import app.norppa.di.PlainClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,7 +39,7 @@ class ListenBrainzClient @Inject constructor(
             .header("User-Agent", userAgent())
             .get()
             .build()
-        return execute(request).mapCatching { body ->
+        return execute(request).then { body ->
             val valid = body["valid"]?.jsonPrimitive?.contentOrNull == "true"
             val name = body["user_name"]?.jsonPrimitive?.contentOrNull
             if (!valid || name.isNullOrBlank()) {
@@ -128,15 +129,17 @@ class ListenBrainzClient @Inject constructor(
     }
 
     private suspend fun execute(request: Request): Result<JsonObject> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.newCall(request).execute().use { response ->
+        answered {
+            client.newCall(request).await().use { response ->
                 val text = response.body?.string().orEmpty()
                 val body = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
                 if (!response.isSuccessful) {
                     val message = body?.get("error")?.jsonPrimitive?.contentOrNull
                         ?: body?.get("message")?.jsonPrimitive?.contentOrNull
                         ?: "HTTP ${response.code}"
-                    throw ScrobbleException(message, httpStatus = response.code)
+                    throw ScrobbleException(
+                        message, httpStatus = response.code, retryAfterMs = response.retryAfterMs(),
+                    )
                 }
                 body ?: throw ScrobbleException("Unexpected reply")
             }

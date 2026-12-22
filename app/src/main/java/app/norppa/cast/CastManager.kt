@@ -1,5 +1,7 @@
 package app.norppa.cast
 
+import okhttp3.OkHttpClient
+import app.norppa.di.TransferClient
 import android.content.Context
 import android.util.Log
 import app.norppa.BuildConfig
@@ -72,6 +74,7 @@ internal class CastOperationLock {
 class CastManager @Inject constructor(
     @ApplicationContext context: Context,
     private val settings: SettingsStore,
+    @TransferClient private val client: OkHttpClient,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val mdnsDiscovery = AndroidMdnsCastDiscovery(context)
@@ -196,7 +199,7 @@ class CastManager @Inject constructor(
                         val localAddress = localAddressFor(receiverAddress)
                         stage = "start_proxy"
                         val nextProxy =
-                            CastProxyServer(receiverAddress, localAddress, media, refresh).also { proxy = it }
+                            CastProxyServer(receiverAddress, localAddress, media, refresh, client = client).also { proxy = it }
                         Log.d("NorppaCast", "CastManager: proxy on ${localAddress.hostAddress}:${nextProxy.port}, receiver $receiverAddress, url=${nextProxy.mediaUrl()}")
                         stage = "create_session"
                         val nextSession: CastSession =

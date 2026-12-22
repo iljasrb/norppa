@@ -53,6 +53,8 @@ data class AudioStats(
     val encryption: String? = null,
 )
 
+class Undo(val message: String, val restore: () -> Unit)
+
 data class PlaybackUiState(
     val isPlaying: Boolean = false,
     val buffering: Boolean = false,
@@ -65,6 +67,8 @@ data class PlaybackUiState(
     val shuffle: Boolean = false,
     val repeatAll: Boolean = false,
     val message: String? = null,
+    /** Takes back what a message reported; it goes with that one message and no other. */
+    val undo: Undo? = null,
     val audio: AudioStats? = null,
     val playWhenReady: Boolean = false,
 ) {
@@ -240,8 +244,8 @@ class PlaybackConnection @Inject constructor(
         commands.previous = { mainScope.launch { previous() } }
         // The session commands answer the same question the transport buttons do, repeat-all
         // included: with repeat on, "next" at the last track wraps instead of greying out.
-        commands.canNext = { queue.isNotEmpty() && (index + 1 < queue.size || autoExtend || repeatAll) }
-        commands.canPrevious = { queue.isNotEmpty() && (index > 0 || repeatAll) }
+        commands.canNext = ::canSkipToNext
+        commands.canPrevious = ::canSkipToPrevious
         // While casting, the receiver is the player: its state drives the UI, the scrobbler and
         // the queue advance, and a disconnect hands playback back to the local player.
         mainScope.launch {
@@ -995,23 +999,25 @@ class PlaybackConnection @Inject constructor(
         }
     }
 
+    fun canSkipToNext(): Boolean =
+        queue.isNotEmpty() && (index + 1 < queue.size || autoExtend || repeatAll)
+
+    fun canSkipToPrevious(): Boolean = queue.isNotEmpty() && (index > 0 || repeatAll)
+
+    /** Back to the start of this track, or to the one before when it has only just begun. */
     fun previous() {
-        if (cast.state.value.isConnected) {
-            if (cast.state.value.positionMs > 3_000) {
-                mainScope.launch { cast.seekTo(0) }
-            } else {
-                playLogical(index - 1)
-            }
-            return
+        val casting = cast.state.value
+        val position = if (casting.isConnected) casting.positionMs else controller?.currentPosition ?: return
+        if (position > 3_000) seekTo(0) else skipToPrevious()
+    }
+
+    /** The track before this one, however far into this one playback is. */
+    fun skipToPrevious() {
+        when {
+            index > 0 -> playLogical(index - 1)
+            repeatAll && queue.isNotEmpty() -> playLogical(queue.lastIndex)
+            else -> seekTo(0)
         }
-        val c = controller ?: return
-        if (c.currentPosition > 3_000) {
-            c.seekTo(0)
-            return
-        }
-        if (index > 0) playLogical(index - 1)
-        else if (repeatAll && queue.isNotEmpty()) playLogical(queue.lastIndex)
-        else c.seekTo(0)
     }
 
     fun seekTo(positionMs: Long) {
@@ -1037,6 +1043,25 @@ class PlaybackConnection @Inject constructor(
         shuffle = !shuffle
         val ordered = if (shuffle) queue.take(index + 1) + queue.drop(index + 1).shuffled() else queue
         replaceUpcoming(c, ordered)
+    }
+
+    /** Take one upcoming track out of the queue, and offer to put it back. */
+    fun removeUpcoming(expectedQueue: List<Track>, at: Int) {
+        val c = controller ?: return
+        if (queue !== expectedQueue || _state.value.preparing || at !in index + 1..queue.lastIndex) return
+        val removed = queue[at]
+        replaceUpcoming(c, queue.filterIndexed { position, _ -> position != at })
+        // The window held the track that is gone; ask for the new next one now, not at the next tick.
+        if (at == index + 1) prepareNext()
+        val message = "Removed “${removed.title}”"
+        _state.update { it.copy(message = message, undo = Undo(message) { putBack(removed, at) }) }
+    }
+
+    private fun putBack(track: Track, at: Int) {
+        val c = controller ?: return
+        val position = at.coerceIn(index + 1, queue.size)
+        replaceUpcoming(c, queue.toMutableList().apply { add(position, track) })
+        if (position == index + 1) prepareNext()
     }
 
     fun moveUpcoming(expectedQueue: List<Track>, from: Int, to: Int) {
@@ -1115,7 +1140,7 @@ class PlaybackConnection @Inject constructor(
 
     fun playAt(position: Int) = playLogical(position)
 
-    fun consumeMessage() = _state.update { it.copy(message = null) }
+    fun consumeMessage() = _state.update { it.copy(message = null, undo = null) }
 
     /** Surfaces a one-off notice in the app's snackbar (library edits use it too). */
     fun showMessage(text: String) = _state.update { it.copy(message = text) }

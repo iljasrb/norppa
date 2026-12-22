@@ -84,14 +84,6 @@ class LibraryRepository @Inject constructor(
 
     fun isLiked(trackId: Long): Boolean = trackId in _likedIds.value
 
-    /**
-     * Whether there is an account to write as. One predicate for the whole app — the session's
-     * loggedIn flag every screen gates on — so a feature never hides for a session another feature
-     * accepts. (The userId guards inside the write functions stay: they are data the API path
-     * needs, not a second opinion about the session.)
-     */
-    fun isSignedIn(): Boolean = session.loggedIn.value
-
     fun isReposted(trackId: Long): Boolean = trackId in _repostedIds.value
 
     fun isPlaylistReposted(playlistId: Long): Boolean = playlistId in repostedPlaylists.value

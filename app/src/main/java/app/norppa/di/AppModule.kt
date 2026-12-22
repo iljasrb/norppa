@@ -5,6 +5,7 @@ import androidx.room.Room
 import app.norppa.data.local.NorppaDatabase
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.remote.AuthInterceptor
+import app.norppa.data.remote.ServerRetryInterceptor
 import app.norppa.data.remote.SoundCloudApi
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import dagger.Module
@@ -14,6 +15,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -29,8 +31,13 @@ annotation class PlainClient
 @Retention(AnnotationRetention.BINARY)
 annotation class ApiClient
 
+/** For audio and file transfers: the same connections as every other call, with no overall deadline. */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class TransferClient
+
 /**
- * For the `client_id` scrape and nothing else. It gets its own client because it is the one call that
+ * For the `client_id` scrape and nothing else. It gets its own dispatcher because it is the one call that
  * runs while an api-v2 request is already in flight, waiting on it: a bundle that never answers must
  * not hold an OkHttp dispatcher thread for a read timeout of 30 s, let alone for four of them.
  */
@@ -67,21 +74,31 @@ object AppModule {
     @Singleton
     @PlainClient
     fun plainClient(): OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        // The whole call, retries and redirects included: a caller is always answered.
+        .callTimeout(45, TimeUnit.SECONDS)
         .cache(null)
         .build()
 
     @Provides
     @Singleton
+    @TransferClient
+    fun transferClient(@PlainClient base: OkHttpClient): OkHttpClient = base.newBuilder()
+        // Audio and whole files take as long as they take; only a silent connection is given up on.
+        .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.SECONDS)
+        .build()
+
+    @Provides
+    @Singleton
     @ScrapeClient
-    fun scrapeClient(): OkHttpClient = OkHttpClient.Builder()
+    fun scrapeClient(@PlainClient base: OkHttpClient): OkHttpClient = base.newBuilder()
+        .dispatcher(Dispatcher())
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         // One scrape is a page plus at most four bundles; past this it is not going to finish.
         .callTimeout(12, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .cache(null)
         .build()
 
     @Provides
@@ -89,6 +106,7 @@ object AppModule {
     @ApiClient
     fun apiClient(@PlainClient base: OkHttpClient, auth: AuthInterceptor): OkHttpClient =
         base.newBuilder()
+            .addInterceptor(ServerRetryInterceptor())
             .addInterceptor(auth)
             .apply {
                 if (app.norppa.BuildConfig.DEBUG || app.norppa.BuildConfig.LOG_HTTP) {
@@ -123,6 +141,7 @@ object AppModule {
                 NorppaDatabase.MIGRATION_8_9,
                 NorppaDatabase.MIGRATION_9_10,
                 NorppaDatabase.MIGRATION_10_11,
+                NorppaDatabase.MIGRATION_11_12,
             )
             .build()
 

@@ -40,7 +40,9 @@ while the 479 uploads are real SoundCloud titles verified against Deezer and Mus
 second number is the one that reflects production reality. norppa does not use user data
 to train the model. An opt-in for training may come in the future.
 
-The feature is experimental and it uses the MusicBrainz API. Enabling it is still recommended.
+The feature is on by default and it uses the MusicBrainz API. You can turn it off in the scrobbling
+settings. A scrobble that cannot be sent is saved and sent later, and the scrobble history shows what
+each service answered.
 
 ## Credits
 

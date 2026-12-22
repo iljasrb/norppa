@@ -1,5 +1,7 @@
 package app.norppa.ui.screens
 
+import app.norppa.data.remote.attempt
+import app.norppa.data.remote.NetworkMonitor
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -137,28 +139,43 @@ class PlaylistViewModel @Inject constructor(
 
 data class FeedUiState(
     val loading: Boolean = true,
+    val refreshing: Boolean = false,
+    /** The last answer never came, which is not the same as an empty feed. */
+    val failed: Boolean = false,
     val tracks: List<Track> = emptyList(),
 )
 
 @HiltViewModel
 class FeedViewModel @Inject constructor(
     private val music: MusicRepository,
+    network: NetworkMonitor,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(FeedUiState())
     val state: StateFlow<FeedUiState> = _state.asStateFlow()
 
     init {
-        refresh(force = false)
+        load(force = false)
+        // Opened without a connection: fill in as soon as there is one.
+        viewModelScope.launch {
+            network.online.collect { online ->
+                if (online && _state.value.let { !it.loading && it.tracks.isEmpty() && it.failed }) load(force = true)
+            }
+        }
     }
 
-    /** [force] is the refresh button; opening the tab again reuses a recent answer. */
-    fun refresh(force: Boolean = true) {
+    fun refresh() = load(force = true)
+
+    /** [force] is the pull; opening the tab again reuses a recent answer. */
+    private fun load(force: Boolean) {
         viewModelScope.launch {
-            _state.update { it.copy(loading = it.tracks.isEmpty()) }
-            val tracks = runCatching { music.followingFeed(force) }.getOrDefault(emptyList())
-            _state.value = FeedUiState(loading = false, tracks = tracks)
-            runCatching { music.cacheTracks(tracks) }
+            _state.update { it.copy(loading = it.tracks.isEmpty(), refreshing = it.tracks.isNotEmpty(), failed = false) }
+            val answer = attempt { music.followingFeed(force) }
+            // A refresh that failed keeps the tracks that are already there.
+            _state.update {
+                FeedUiState(loading = false, tracks = answer ?: it.tracks, failed = answer == null)
+            }
+            answer?.let { tracks -> attempt { music.cacheTracks(tracks) } }
         }
     }
 }

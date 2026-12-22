@@ -2,17 +2,12 @@ package app.norppa.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,9 +30,10 @@ import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,18 +45,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
 import app.norppa.ui.theme.Dimens
+import app.norppa.ui.theme.Motion
 import coil.compose.AsyncImage
 import java.util.Locale
 
@@ -164,43 +159,6 @@ fun SectionHeader(
     }
 }
 
-/** A section label in a details sheet: small, tinted, and the only thing that names a group. */
-@Composable
-fun DetailSection(title: String) {
-    Text(
-        title,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 16.dp, bottom = 2.dp),
-    )
-}
-
-/**
- * One row of a details table: what is being described on the left, what it is on the right, in the
- * sheet's monospaced value face. Values are never truncated — this panel is meant to be read.
- */
-@Composable
-fun DetailRow(label: String, value: String) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(0.42f),
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(0.58f),
-        )
-    }
-}
-
 /** A dense, tappable track row: artwork, two lines of text, and one or two trailing actions. */
 @Composable
 fun TrackRow(
@@ -223,7 +181,7 @@ fun TrackRow(
     ) {
         Box {
             Artwork(track.artwork_url, Dimens.thumbnail)
-            this@Row.AnimatedVisibility(visible = isCurrent, enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
+            this@Row.AnimatedVisibility(visible = isCurrent, enter = Motion.appear, exit = Motion.vanish) {
                 Box(
                     Modifier
                         .size(Dimens.thumbnail)
@@ -264,13 +222,17 @@ fun TrackRow(
 
 @Composable
 fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
+    val haptics = rememberHaptics()
     IconButton(
-        onClick = onToggle,
+        onClick = {
+            haptics(if (liked) Haptic.UNLIKE else Haptic.LIKE)
+            onToggle()
+        },
         modifier = Modifier.semantics { contentDescription = if (liked) "Unlike" else "Like" },
     ) {
         AnimatedContent(
             targetState = liked,
-            transitionSpec = { (fadeIn(tween(160)) + scaleIn(tween(160), initialScale = 0.8f)) togetherWith fadeOut(tween(100)) },
+            transitionSpec = { Motion.glyph() },
             modifier = Modifier.clearAndSetSemantics {},
             label = "Like state",
         ) { selected ->
@@ -283,45 +245,6 @@ fun LikeButton(liked: Boolean, onToggle: () -> Unit) {
     }
 }
 
-@Composable
-fun TrackShelf(
-    tracks: List<Track>,
-    onPlay: (Int) -> Unit,
-) {
-    LazyRow(
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Dimens.screenPadding),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        items(tracks, key = { it.id }) { track ->
-            val openMenu = LocalTrackMenu.current
-            Column(
-                Modifier
-                    .width(Dimens.shelfCardWidth)
-                    .combinedClickable(
-                        onClick = { onPlay(tracks.indexOf(track)) },
-                        onLongClick = { openMenu(track) },
-                    )
-            ) {
-                Artwork(track.artwork_url, Dimens.shelfArtwork, radius = Dimens.shelfCorner)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    track.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    track.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
 /** Horizontal shelf of playlist/album covers, as SoundCloud's home draws them. */
 @Composable
 fun PlaylistShelf(
@@ -330,7 +253,7 @@ fun PlaylistShelf(
 ) {
     LazyRow(
         contentPadding = PaddingValues(horizontal = Dimens.screenPadding),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Dimens.cardGap),
     ) {
         // No item keys: SoundCloud repeats a playlist across the same shelf (a mix can be both in
         // Recently Played and in "Mixed for you"), and duplicate keys crash a lazy list.
@@ -355,7 +278,7 @@ fun ArtistShelf(
 ) {
     LazyRow(
         contentPadding = PaddingValues(horizontal = Dimens.screenPadding),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Dimens.cardGap),
     ) {
         items(artists.size) { index ->
             val user = artists[index]
@@ -383,15 +306,14 @@ private fun ShelfCard(
     Column(
         Modifier
             .width(Dimens.shelfCardWidth)
-            .clickable(onClick = onClick)
-            .padding(bottom = 2.dp),
+            .springyClickable(onClick = onClick),
     ) {
         // The clip belongs to the artwork only: clipping the whole column rounded the text's
         // bottom corners and cut the second title line.
         Artwork(
             artwork,
             Dimens.shelfArtwork,
-            radius = if (round) 50.dp else Dimens.shelfCorner,
+            radius = if (round) Dimens.shelfArtwork / 2 else Dimens.shelfCorner,
             icon = icon,
         )
         Spacer(Modifier.height(6.dp))
@@ -484,11 +406,10 @@ fun EmptyState(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LoadingBox(modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
-    }
+    Box(modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
 }
 
 /**

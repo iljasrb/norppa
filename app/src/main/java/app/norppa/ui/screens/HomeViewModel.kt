@@ -1,15 +1,18 @@
 package app.norppa.ui.screens
 
+import app.norppa.data.model.Track
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.norppa.data.SettingsStore
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Shelf
-import app.norppa.data.model.Track
+import app.norppa.data.remote.NetworkMonitor
 import app.norppa.data.remote.SessionStore
-import app.norppa.data.SettingsStore
+import app.norppa.data.remote.attempt
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.repo.PlayedTrack
 import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -19,11 +22,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import javax.inject.Inject
 
 data class HomeUiState(
     val loading: Boolean = true,
     val shelves: List<Shelf> = emptyList(),
+    /** New tracks from the people this account follows, newest first. */
+    val fresh: List<Track> = emptyList(),
     val message: String? = null,
 )
 
@@ -33,6 +37,7 @@ class HomeViewModel @Inject constructor(
     private val session: SessionStore,
     private val settings: SettingsStore,
     private val db: NorppaDb,
+    private val network: NetworkMonitor,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(HomeUiState())
@@ -50,9 +55,14 @@ class HomeViewModel @Inject constructor(
     private var serverRecents: List<PlayedTrack> = emptyList()
 
     private var refreshJob: Job? = null
+    private var failed = false
 
     init {
         refresh()
+        // Opened without a connection: the shelves come in as soon as there is one.
+        viewModelScope.launch {
+            network.online.collect { online -> if (online && failed) refresh() }
+        }
         viewModelScope.launch {
             db.recentlyPlayed().collect { entities ->
                 localRecents = withContext(Dispatchers.Default) {
@@ -76,9 +86,15 @@ class HomeViewModel @Inject constructor(
     fun refresh() {
         if (refreshJob?.isActive == true) return
         _state.update { it.copy(loading = true, message = null) }
+        loadFresh()
         refreshJob = viewModelScope.launch {
-            val selections = runCatching { music.homeSelections() }.getOrDefault(emptyList())
-            ensureActive()
+            val selections = attempt { music.homeSelections() }.orEmpty()
+            failed = selections.isEmpty()
+            // A refresh that got nothing keeps the shelves that are already there.
+            if (failed) {
+                rebuild(loading = false)
+                return@launch
+            }
             serverShelves = selections
                 .filter { selection -> keep(selection.urn) }
                 .mapNotNull { selection ->
@@ -113,6 +129,15 @@ class HomeViewModel @Inject constructor(
                 }
             if (!settings.deviceRecents.value) loadServerRecents()
             rebuild(loading = false)
+        }
+    }
+
+    /** The Feed tab's own list, which is kept for a while, so the two do not ask twice. */
+    private fun loadFresh() {
+        if (session.accessToken == null) return
+        viewModelScope.launch {
+            val fresh = attempt { music.followingFeed() }.orEmpty()
+            if (fresh.isNotEmpty()) _state.update { it.copy(fresh = fresh) }
         }
     }
 
@@ -168,7 +193,7 @@ class HomeViewModel @Inject constructor(
                 loading = loading,
                 shelves = shelves,
                 message = if (!loading && shelves.isEmpty()) {
-                    "Couldn’t load Home. Check your connection and try again."
+                    if (network.online.value) "Couldn’t load Home." else "You’re offline."
                 } else {
                     null
                 },

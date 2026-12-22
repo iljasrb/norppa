@@ -27,7 +27,6 @@ import app.norppa.data.model.TrackLinks
 import app.norppa.data.scrobble.ScrobblePreview
 import app.norppa.playback.AudioStats
 import app.norppa.ui.components.Artwork
-import app.norppa.ui.components.ScrobbleThinking
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.theme.Dimens
 import java.text.NumberFormat
@@ -106,7 +105,7 @@ internal fun TrackInfoSheet(
             }
         }
 
-        InfoSection("Audio details") {
+        InfoSection("Audio") {
             val streamSpecs = listOf(
                 "Codec" to audio?.codec,
                 "Sample rate" to audio?.sampleRateHz?.let { "${NumberFormat.getIntegerInstance().format(it)} Hz" },
@@ -148,7 +147,7 @@ internal fun TrackInfoSheet(
 
         key(track.id) {
             if (scrobble != null) {
-                ScrobbleThinking(
+                ScrobbleInfo(
                     preview = scrobble,
                     onCorrect = { artist, title -> onCorrect(track, artist, title) },
                     onForget = { onForget(track.id) },
@@ -175,7 +174,7 @@ internal fun TrackInfoSheet(
             }
         }
 
-        InfoSection("Track identifiers") {
+        InfoSection("Identifiers") {
             SelectionContainer {
                 InfoRows(
                     listOf(
@@ -190,7 +189,7 @@ internal fun TrackInfoSheet(
 }
 
 @Composable
-private fun InfoSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun InfoSection(title: String, content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -204,7 +203,7 @@ private fun InfoSection(title: String, content: @Composable ColumnScope.() -> Un
 }
 
 @Composable
-private fun InfoRows(rows: List<Pair<String, String?>>) {
+internal fun InfoRows(rows: List<Pair<String, String?>>) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((label, value) in rows) {
             if (value.isNullOrBlank()) continue
