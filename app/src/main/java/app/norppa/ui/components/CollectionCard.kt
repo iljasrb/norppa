@@ -163,6 +163,7 @@ private class Tile(
     val subtitle: String,
     val covers: List<String?>,
     val icon: ImageVector,
+    val enabled: Boolean,
     val onClick: () -> Unit,
 )
 
@@ -170,8 +171,15 @@ class CollectionGridScope internal constructor() {
     private val entries = mutableListOf<Tile>()
     internal fun rows(): List<List<Any>> = entries.chunked(2)
 
-    fun tile(title: String, subtitle: String, covers: List<String?>, icon: ImageVector, onClick: () -> Unit) {
-        entries += Tile(title, subtitle, covers, icon, onClick)
+    fun tile(
+        title: String,
+        subtitle: String,
+        covers: List<String?>,
+        icon: ImageVector,
+        enabled: Boolean = true,
+        onClick: () -> Unit,
+    ) {
+        entries += Tile(title, subtitle, covers, icon, enabled, onClick)
     }
 }
 
@@ -201,6 +209,7 @@ private fun CollectionTile(tile: Tile, width: Dp) {
     val interaction = remember { MutableInteractionSource() }
     Card(
         onClick = tile.onClick,
+        enabled = tile.enabled,
         interactionSource = interaction,
         modifier = Modifier.width(width).fillMaxHeight().pressScale(interaction, pressed = 0.95f),
         shape = MaterialTheme.shapes.extraLarge,

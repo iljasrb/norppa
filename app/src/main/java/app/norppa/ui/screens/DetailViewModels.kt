@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.exoplayer.offline.Download
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Comment
+import app.norppa.data.model.FeedPage
+import app.norppa.data.model.FeedPost
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
@@ -17,6 +19,7 @@ import app.norppa.data.repo.MusicRepository
 import app.norppa.data.remote.SessionStore
 import app.norppa.playback.DownloadRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +43,7 @@ data class PlaylistUiState(
     val deleted: Boolean = false,
     /** Whether this account reposted the playlist (or album) this page shows. */
     val reposted: Boolean = false,
+    val liked: Boolean = false,
 )
 
 @HiltViewModel
@@ -70,8 +74,26 @@ class PlaylistViewModel @Inject constructor(
                 // Only your own playlists accept edits; system mixes and someone else's are read-only.
                 owned = playlist != null && playlist.user?.id == session.userId.value,
                 reposted = playlist != null && library.isPlaylistReposted(playlist.id),
+                liked = playlist != null && playlist.likeKey in library.likedPlaylistKeys.value,
             )
             music.cacheTracks(tracks)
+        }
+        viewModelScope.launch {
+            library.likedPlaylistKeys.collect { keys ->
+                _state.update { it.copy(liked = it.playlist?.likeKey in keys) }
+            }
+        }
+        viewModelScope.launch { library.syncPlaylistLikes() }
+    }
+
+    /** The repository flips the heart at once, and back when SoundCloud refuses. */
+    fun toggleLike() {
+        val playlist = _state.value.playlist ?: return
+        if (_state.value.busy) return
+        _state.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            val ok = attempt { library.setPlaylistLiked(playlist, liked = !_state.value.liked) } ?: false
+            _state.update { it.copy(busy = false, failed = !ok) }
         }
     }
 
@@ -142,7 +164,9 @@ data class FeedUiState(
     val refreshing: Boolean = false,
     /** The last answer never came, which is not the same as an empty feed. */
     val failed: Boolean = false,
-    val tracks: List<Track> = emptyList(),
+    val posts: List<FeedPost> = emptyList(),
+    /** Where the next page starts; null at the end. */
+    val next: String? = null,
 )
 
 @HiltViewModel
@@ -154,12 +178,14 @@ class FeedViewModel @Inject constructor(
     private val _state = MutableStateFlow(FeedUiState())
     val state: StateFlow<FeedUiState> = _state.asStateFlow()
 
+    private var job: Job? = null
+
     init {
         load(force = false)
         // Opened without a connection: fill in as soon as there is one.
         viewModelScope.launch {
             network.online.collect { online ->
-                if (online && _state.value.let { !it.loading && it.tracks.isEmpty() && it.failed }) load(force = true)
+                if (online && _state.value.let { !it.loading && it.posts.isEmpty() && it.failed }) load(force = true)
             }
         }
     }
@@ -168,15 +194,40 @@ class FeedViewModel @Inject constructor(
 
     /** [force] is the pull; opening the tab again reuses a recent answer. */
     private fun load(force: Boolean) {
-        viewModelScope.launch {
-            _state.update { it.copy(loading = it.tracks.isEmpty(), refreshing = it.tracks.isNotEmpty(), failed = false) }
-            val answer = attempt { music.followingFeed(force) }
-            // A refresh that failed keeps the tracks that are already there.
+        job?.cancel()
+        job = viewModelScope.launch {
+            _state.update { it.copy(loading = it.posts.isEmpty(), refreshing = it.posts.isNotEmpty(), failed = false) }
+            val page = attempt { music.feed(force) }
+            // A refresh that failed keeps what is already there.
             _state.update {
-                FeedUiState(loading = false, tracks = answer ?: it.tracks, failed = answer == null)
+                if (page == null) it.copy(loading = false, refreshing = false, failed = true)
+                else FeedUiState(loading = false, posts = page.posts.distinctBy(FeedPost::key), next = page.next)
             }
-            answer?.let { tracks -> attempt { music.cacheTracks(tracks) } }
+            page?.let { remember(it) }
         }
+    }
+
+    fun loadMore() {
+        val from = _state.value.next ?: return
+        if (job?.isActive == true) return
+        job = viewModelScope.launch {
+            // Pages of nothing but music that is already on screen are passed over, but not for ever.
+            var next: String? = from
+            var guard = 0
+            val known = _state.value.posts
+            var all = known
+            while (next != null && all.size == known.size && guard++ < 4) {
+                val page = attempt { music.nextFeed(next!!) }
+                all = (all + page?.posts.orEmpty()).distinctBy(FeedPost::key)
+                next = page?.next
+                page?.let { remember(it) }
+            }
+            _state.update { it.copy(posts = all, next = next.takeIf { all.size > known.size }) }
+        }
+    }
+
+    private suspend fun remember(page: FeedPage) {
+        attempt { music.cacheTracks(page.posts.mapNotNull { it.track }) }
     }
 }
 

@@ -1,6 +1,5 @@
 package app.norppa.ui.screens
 
-import app.norppa.ui.theme.Motion
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -24,10 +24,10 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -42,10 +42,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
@@ -57,27 +60,25 @@ import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.ArtistShelf
 import app.norppa.ui.components.Artwork
-import app.norppa.ui.components.CollectionCard
+import app.norppa.ui.components.CollectionGrid
 import app.norppa.ui.components.EmptyState
+import app.norppa.ui.components.HeroBackdrop
 import app.norppa.ui.components.LoadingBox
 import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.TrackTableRow
+import app.norppa.ui.components.WideButton
 import app.norppa.ui.components.countLabel
 import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.openExternal
 import app.norppa.ui.theme.Dimens
+import app.norppa.ui.theme.Motion
 import app.norppa.ui.theme.itemMotion
 
 /**
- * An account as a hub: who they are, what they have, and what they say about themselves.
- *
- * The lists used to be stacked into this one scroll — popular, then playlists, then the latest
- * uploads, each as long as it happened to be — which made the page bottomless and buried everything
- * below the first list. Now each collection is a card with its own page, the way the Library tab
- * works, and the only list that stays is the small chart at the top: five lines of a table, not five
- * cards' worth of artwork.
+ * One account: who they are, what they are known for, and a tile for each collection, which has a page
+ * of its own. The only list here is the short chart at the top.
  */
 @Composable
 fun ProfileScreen(
@@ -98,7 +99,10 @@ fun ProfileScreen(
         viewModel.consumeMessage()
     }
 
+    val list = rememberLazyListState()
+    HeroBackdrop(state.user?.avatar_url, list)
     LazyColumn(
+        state = list,
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
@@ -110,9 +114,6 @@ fun ProfileScreen(
                 // The profile's own page, handed to whatever app the listener shares it to.
                 ShareButton(state.user?.pageUrl, state.user?.displayName)
             }
-        }
-
-        item {
             ProfileHeader(
                 state = state,
                 onFollow = viewModel::toggleFollow,
@@ -146,63 +147,58 @@ fun ProfileScreen(
             item { LoadingBox() }
         }
 
-        // One card per collection. The counts come from what was actually fetched, so a card never
-        // promises a page that turns out to be empty.
+        // The counts come from what was actually fetched, so a tile never promises a page that turns
+        // out to be empty.
         item {
+            val open = { section: ProfileSection -> actions.openProfileSection(state.profileId, section) }
+            val loaded = state.user != null
             Spacer(Modifier.height(4.dp))
-            CollectionCard(
-                title = "Tracks",
-                subtitle = if (state.trackCount == 0) "No uploads yet"
-                else countLabel(state.trackCount, "upload"),
-                covers = state.trackCovers,
-                icon = Icons.Filled.MusicNote,
-                enabled = state.user != null,
-                onClick = { actions.openProfileSection(state.profileId, ProfileSection.TRACKS) },
-            )
-        }
-        item {
-            CollectionCard(
-                title = "Playlists & albums",
-                subtitle = when {
-                    state.playlistCount + state.albumCount == 0 -> "Nothing published yet"
-                    state.albumCount == 0 -> countLabel(state.playlistCount, "playlist")
-                    state.playlistCount == 0 -> countLabel(state.albumCount, "album")
-                    else -> "${countLabel(state.playlistCount, "playlist")} · " +
-                        countLabel(state.albumCount, "album")
-                },
-                covers = state.playlistCovers + state.albumCovers,
-                icon = Icons.AutoMirrored.Filled.QueueMusic,
-                enabled = state.user != null,
-                onClick = { actions.openProfileSection(state.profileId, ProfileSection.PLAYLISTS) },
-            )
-        }
-        item {
-            CollectionCard(
-                title = "Reposts",
-                subtitle = if (state.repostCount == 0) "Nothing reposted yet"
-                else countLabel(state.repostCount, "repost"),
-                covers = state.repostCovers,
-                icon = Icons.Filled.Repeat,
-                enabled = state.user != null,
-                onClick = { actions.openProfileSection(state.profileId, ProfileSection.REPOSTS) },
-            )
-        }
-        item {
-            CollectionCard(
-                title = "Likes",
-                subtitle = if (state.likeCount == 0) "Nothing liked yet"
-                else countLabel(state.likeCount, "like"),
-                covers = state.likeCovers,
-                icon = Icons.Filled.Favorite,
-                enabled = state.user != null,
-                onClick = { actions.openProfileSection(state.profileId, ProfileSection.LIKES) },
-            )
+            CollectionGrid {
+                tile(
+                    title = "Tracks",
+                    subtitle = if (state.trackCount == 0) "No uploads" else countLabel(state.trackCount, "upload"),
+                    covers = state.trackCovers,
+                    icon = Icons.Filled.MusicNote,
+                    enabled = loaded,
+                    onClick = { open(ProfileSection.TRACKS) },
+                )
+                val sets = state.playlistCount + state.albumCount
+                tile(
+                    title = "Playlists & albums",
+                    subtitle = when {
+                        sets == 0 -> "Nothing published"
+                        state.albumCount == 0 -> countLabel(state.playlistCount, "playlist")
+                        state.playlistCount == 0 -> countLabel(state.albumCount, "album")
+                        else -> "${countLabel(state.playlistCount, "playlist")}, ${countLabel(state.albumCount, "album")}"
+                    },
+                    covers = state.playlistCovers + state.albumCovers,
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    enabled = loaded,
+                    onClick = { open(ProfileSection.PLAYLISTS) },
+                )
+                tile(
+                    title = "Reposts",
+                    subtitle = if (state.repostCount == 0) "Nothing reposted" else countLabel(state.repostCount, "repost"),
+                    covers = state.repostCovers,
+                    icon = Icons.Filled.Repeat,
+                    enabled = loaded,
+                    onClick = { open(ProfileSection.REPOSTS) },
+                )
+                tile(
+                    title = "Likes",
+                    subtitle = if (state.likeCount == 0) "Nothing liked" else countLabel(state.likeCount, "like"),
+                    covers = state.likeCovers,
+                    icon = Icons.Filled.Favorite,
+                    enabled = loaded,
+                    onClick = { open(ProfileSection.LIKES) },
+                )
+            }
         }
 
         val description = state.user?.description?.trim().orEmpty()
         if (description.isNotEmpty() || state.links.isNotEmpty()) {
             item {
-                SectionHeader("About", subtitle = state.user?.place)
+                SectionHeader("About")
             }
             if (description.isNotEmpty()) {
                 item { DescriptionCard(description) }
@@ -248,79 +244,70 @@ private fun ProfileHeader(
     onStartStation: (() -> Unit)?,
 ) {
     val user = state.user
-    Column(Modifier.padding(horizontal = Dimens.screenPadding)) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Artwork(user?.avatar_url, Dimens.heroArtwork, radius = Dimens.heroArtwork / 2, icon = Icons.Filled.Person)
+        Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Artwork(user?.avatar_url, 96.dp, radius = 50.dp, icon = Icons.Filled.Person)
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        user?.displayName ?: "Profile",
-                        style = MaterialTheme.typography.headlineSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (user?.verified == true) {
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            Icons.Filled.Verified,
-                            contentDescription = "Verified",
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-                // The account name under the display name, unless the display name is the account.
-                user?.full_name?.takeIf { it.isNotBlank() && it != user.username }?.let { full ->
-                    Text(
-                        full,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    buildString {
-                        append(formatCount(user?.followers_count))
-                        append(" followers")
-                        append("  ·  ")
-                        append(formatCount(user?.followings_count))
-                        append(" following")
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text(
+                user?.displayName ?: "Profile",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+            )
+            if (user?.verified == true) {
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    Icons.Filled.Verified,
+                    contentDescription = "Verified",
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.primary,
                 )
-                if ((!state.isMine && user != null) || onStartStation != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        onStartStation?.let { start ->
-                            FilledTonalButton(onClick = start) {
-                                Icon(
-                                    Icons.Filled.Radio,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Station")
-                            }
-                        }
-                        if (!state.isMine && user != null) {
-                            FilledTonalButton(onClick = onFollow) {
-                                Icon(
-                                    if (state.following) Icons.Filled.Check else Icons.Filled.Person,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (state.following) "Following" else "Follow")
-                            }
-                        }
-                    }
-                }
             }
         }
+        // The account name under the display name, unless the display name is the account.
+        val account = user?.username?.takeIf { it.isNotBlank() && it != user.displayName }
+        listOfNotNull(account, user?.place).takeIf { it.isNotEmpty() }?.let { about ->
+            Text(
+                about.joinToString("  ·  "),
+                style = MaterialTheme.typography.bodyMedium,
+                color = quiet,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(Modifier.padding(vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+            Figure(formatCount(user?.followers_count), "Followers")
+            Figure(formatCount(user?.followings_count), "Following")
+            Figure(formatCount(state.trackCount.toLong()), "Tracks")
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!state.isMine && user != null) {
+                WideButton(
+                    if (state.following) "Following" else "Follow",
+                    if (state.following) Icons.Filled.Check else Icons.Filled.PersonAdd,
+                    primary = !state.following,
+                    onClick = onFollow,
+                )
+            }
+            onStartStation?.let { start ->
+                WideButton("Station", Icons.Filled.Radio, primary = state.isMine, onClick = start)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Figure(value: String, label: String) {
+    Column(Modifier.semantics(mergeDescendants = true) {}, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = MaterialTheme.typography.titleMedium)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

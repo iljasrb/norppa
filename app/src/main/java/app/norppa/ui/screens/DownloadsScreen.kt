@@ -45,6 +45,7 @@ import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.PageHeader
+import app.norppa.ui.components.PlayButtons
 import app.norppa.ui.components.PlayingIndicator
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.theme.Dimens
@@ -87,6 +88,10 @@ fun DownloadsScreen(
         }
         if (state.items.isEmpty()) {
             item { EmptyState("No downloads") }
+        } else {
+            item {
+                PlayButtons(playable.mapNotNull { it.track }, Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp)) { actions.play(it, 0, false) }
+            }
         }
         items(state.items, key = { it.download.request.id }) { item ->
             val index = playable.indexOfFirst { it.download.request.id == item.download.request.id }

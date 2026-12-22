@@ -19,9 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
@@ -29,20 +26,13 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -53,7 +43,9 @@ import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.ArtistRow
 import app.norppa.ui.components.EmptyState
-import app.norppa.ui.components.PlaylistRow
+import app.norppa.ui.components.ChoiceChips
+import app.norppa.ui.components.PlaylistGrid
+import app.norppa.ui.components.SearchField
 import app.norppa.ui.components.TabHeader
 import app.norppa.ui.components.TrackListSkeleton
 import app.norppa.ui.components.TrackRow
@@ -62,61 +54,42 @@ import app.norppa.ui.theme.Motion
 import app.norppa.ui.theme.itemMotion
 
 @Composable
-fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
+fun SearchScreen(
+    /** Something to look for right away, from elsewhere in the app. */
+    request: String? = null,
+    onRequestTaken: () -> Unit = {},
+    viewModel: SearchViewModel = hiltViewModel(),
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val recent by viewModel.recent.collectAsStateWithLifecycle()
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
     val playbackState by playback.state.collectAsStateWithLifecycle()
-    val keyboard = LocalSoftwareKeyboardController.current
     val bottom = LocalBottomInset.current
+
+    LaunchedEffect(request) {
+        if (request == null) return@LaunchedEffect
+        viewModel.submit(request)
+        onRequestTaken()
+    }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         TabHeader("Search")
-        TextField(
-            value = state.query,
-            onValueChange = viewModel::onQueryChange,
-            placeholder = { Text("Search SoundCloud") },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            trailingIcon = {
-                if (state.query.isNotEmpty()) {
-                    IconButton(onClick = { viewModel.onQueryChange("") }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(24.dp),
-            colors = TextFieldDefaults.colors(
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(
-                onSearch = {
-                    viewModel.submit()
-                    keyboard?.hide()
-                },
-            ),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding),
+        SearchField(
+            query = state.query,
+            placeholder = "Search SoundCloud",
+            onQueryChange = viewModel::onQueryChange,
+            onSearch = { viewModel.submit() },
         )
 
         AnimatedVisibility(state.query.isNotBlank(), enter = Motion.appear + expandVertically(Motion.spatial()), exit = Motion.vanish + shrinkVertically(Motion.fastSpatial())) {
-            PrimaryTabRow(
-                selectedTabIndex = state.category.ordinal,
-                containerColor = Color.Transparent,
-                modifier = Modifier.padding(top = 8.dp),
-            ) {
-                SearchCategory.entries.forEach { category ->
-                    Tab(
-                        selected = state.category == category,
-                        onClick = { viewModel.onTabChange(category) },
-                        text = { Text(category.label, style = MaterialTheme.typography.labelLarge) },
-                    )
-                }
-            }
+            ChoiceChips(
+                options = SearchCategory.entries,
+                selected = state.category,
+                label = { it.label },
+                onSelect = viewModel::onTabChange,
+                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+            )
         }
 
         AnimatedContent(
@@ -150,6 +123,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                                 modifier = itemMotion(),
                                 isCurrent = playbackState.current?.id == track.id,
                                 isPlaying = playbackState.isPlaying,
+                                cover = Dimens.largeThumbnail,
                                 onClick = { actions.play(panel.tracks, index, true) },
                             )
                         }
@@ -159,25 +133,13 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                             item { EmptyState("No people found") }
                         }
                         items(panel.people, key = { it.id }) { person ->
-                            ArtistRow(person, itemMotion()) { actions.openArtist(person.id) }
+                            ArtistRow(person, itemMotion(), cover = Dimens.largeThumbnail) { actions.openArtist(person.id) }
                         }
                     }
-                    SearchCategory.ALBUMS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
-                        if (panel.albums.isEmpty()) {
-                            item { EmptyState("No albums found") }
-                        }
-                        items(panel.albums, key = { it.id }) { album ->
-                            PlaylistRow(album, itemMotion()) { actions.openPlaylist(album.routeKey) }
-                        }
-                    }
-                    SearchCategory.PLAYLISTS -> LazyColumn(contentPadding = PaddingValues(bottom = bottom + 16.dp, top = 8.dp)) {
-                        if (panel.playlists.isEmpty()) {
-                            item { EmptyState("No playlists found") }
-                        }
-                        items(panel.playlists, key = { it.id }) { playlist ->
-                            PlaylistRow(playlist, itemMotion()) { actions.openPlaylist(playlist.routeKey) }
-                        }
-                    }
+                    SearchCategory.ALBUMS ->
+                        PlaylistGrid(panel.albums, "No albums found", bottom, actions.openPlaylist)
+                    SearchCategory.PLAYLISTS ->
+                        PlaylistGrid(panel.playlists, "No playlists found", bottom, actions.openPlaylist)
                 }
             }
         }
@@ -202,7 +164,7 @@ private fun RecentSearches(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp),
+                    .padding(start = Dimens.screenPadding, end = 4.dp, top = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -218,9 +180,8 @@ private fun RecentSearches(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
                     .clickable { onPick(query) }
-                    .padding(start = 8.dp, end = 4.dp)
+                    .padding(start = Dimens.screenPadding, end = 4.dp)
                     .height(Dimens.listRowHeight),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

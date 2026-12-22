@@ -153,6 +153,11 @@ fun SectionHeader(
     }
 }
 
+private fun rowHeight(cover: Dp): Dp = cover + 16.dp
+
+/** Larger covers are rounder ones. */
+internal fun coverRadius(cover: Dp): Dp = if (cover > Dimens.thumbnail) 12.dp else Dimens.thumbnailRadius
+
 /** A dense, tappable track row: artwork, two lines of text, and one or two trailing actions. */
 @Composable
 fun TrackRow(
@@ -161,6 +166,7 @@ fun TrackRow(
     modifier: Modifier = Modifier,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
+    cover: Dp = Dimens.thumbnail,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     // A list knows a track, not what the app can do with it: the menu is asked for from the host.
@@ -168,18 +174,18 @@ fun TrackRow(
     Row(
         modifier
             .fillMaxWidth()
-            .height(Dimens.listRowHeight)
+            .height(rowHeight(cover))
             .combinedClickable(onClick = onClick, onLongClick = { openMenu(track) })
             .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
-            Artwork(track.artwork_url, Dimens.thumbnail)
+            Artwork(track.artwork_url, cover, radius = coverRadius(cover))
             this@Row.AnimatedVisibility(visible = isCurrent, enter = Motion.appear, exit = Motion.vanish) {
                 Box(
                     Modifier
-                        .size(Dimens.thumbnail)
-                        .clip(RoundedCornerShape(Dimens.thumbnailRadius))
+                        .size(cover)
+                        .clip(RoundedCornerShape(coverRadius(cover)))
                         .background(Color.Black.copy(alpha = 0.55f)),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -337,19 +343,24 @@ fun PlaylistRow(playlist: Playlist, modifier: Modifier = Modifier, onClick: () -
 }
 
 @Composable
-fun ArtistRow(user: User, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun ArtistRow(user: User, modifier: Modifier = Modifier, cover: Dp = Dimens.thumbnail, onClick: () -> Unit) {
     Row(
         modifier
             .fillMaxWidth()
-            .height(Dimens.listRowHeight)
+            .height(rowHeight(cover))
             .clickable(onClick = onClick)
             .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(user.avatar_url, Dimens.thumbnail, radius = 50.dp)
+        Artwork(user.avatar_url, cover, radius = 50.dp, icon = Icons.Filled.Person)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(user.displayName, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+            Text(
+                user.displayName,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 formatCount(user.followers_count) + " followers",
                 style = MaterialTheme.typography.bodySmall,
@@ -392,6 +403,16 @@ fun formatCount(count: Long?): String {
         value >= 1_000_000 -> String.format(Locale.ROOT, "%.1fM", value / 1_000_000.0).replace(".0M", "M")
         value >= 1_000 -> String.format(Locale.ROOT, "%.1fK", value / 1_000.0).replace(".0K", "K")
         else -> value.toString()
+    }
+}
+
+/** Time spent listening, to the minute: `45 min`, `3 h`, `3 h 12 min`. */
+fun formatListened(ms: Long): String {
+    val minutes = ms / 60_000
+    return when {
+        minutes < 60 -> "$minutes min"
+        minutes % 60 == 0L -> "${minutes / 60} h"
+        else -> "${minutes / 60} h ${minutes % 60} min"
     }
 }
 

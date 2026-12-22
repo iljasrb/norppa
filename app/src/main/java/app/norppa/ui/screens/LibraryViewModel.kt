@@ -8,19 +8,27 @@ import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.attempt
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.MusicRepository
+import app.norppa.data.stats.Activity
+import app.norppa.data.stats.SmartMix
+import app.norppa.data.stats.StatsRange
+import app.norppa.data.stats.ranked
 import app.norppa.playback.DownloadRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The Library hub: who you are signed in as, and how much sits behind each card.
@@ -43,7 +51,15 @@ data class LibraryUiState(
     val playlistCovers: List<String?> = emptyList(),
     val historyCount: Int = 0,
     val historyCovers: List<String?> = emptyList(),
+    val week: Activity? = null,
+    /** Who was played most this week. */
+    val weekArtist: String? = null,
+    val followingCount: Int? = null,
+    val followingCovers: List<String?> = emptyList(),
 )
+
+/** A smart mix that has something in it. */
+data class ShownMix(val mix: SmartMix, val tracks: Int, val covers: List<String?>)
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
@@ -76,7 +92,25 @@ class LibraryViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val mixes: StateFlow<List<ShownMix>> = combine(
+        SmartMix.entries.map { mix ->
+            mix.rows(db).map { rows -> ShownMix(mix, rows.size, rows.take(4).map { it.artworkUrl }) }
+        },
+    ) { shown -> shown.filter { it.tracks > 0 } }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     init {
+        viewModelScope.launch {
+            db.plays().conflate().collect { plays ->
+                val (week, artist) = withContext(Dispatchers.Default) {
+                    val stats = listeningStats(plays)
+                    stats.activity(StatsRange.WEEK) to
+                        stats.plays(StatsRange.WEEK).ranked { it.artist }.firstOrNull()?.item?.artist
+                }
+                _state.update { it.copy(week = week, weekArtist = artist) }
+            }
+        }
         viewModelScope.launch {
             session.loggedIn.collect { signedIn ->
                 _state.update {
@@ -125,6 +159,12 @@ class LibraryViewModel @Inject constructor(
             return@coroutineScope
         }
         launch { attempt { library.syncLikes(force) } }
+        launch {
+            val followings = attempt { music.followings() }.orEmpty()
+            _state.update {
+                it.copy(followingCount = followings.size, followingCovers = followings.take(4).map { user -> user.avatar_url })
+            }
+        }
         launch {
             val profile = attempt { music.me() } ?: return@launch
             _state.update { it.copy(username = profile.username, avatarUrl = profile.avatar_url ?: it.avatarUrl) }

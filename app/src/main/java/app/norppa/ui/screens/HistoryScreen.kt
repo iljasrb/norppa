@@ -29,10 +29,12 @@ import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.PageHeader
+import app.norppa.ui.components.PlayButtons
 import app.norppa.ui.components.TrackListSkeleton
 import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.ageAt
 import app.norppa.ui.components.countLabel
+import app.norppa.ui.theme.Dimens
 import app.norppa.ui.theme.itemMotion
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -155,6 +157,9 @@ fun HistoryScreen(
             state.loading && state.items.isEmpty() -> item { TrackListSkeleton() }
             state.items.isEmpty() -> item { EmptyState("No playback history") }
             else -> {
+                item {
+                    PlayButtons(state.items.map { it.track }, Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp)) { actions.play(it, 0, false) }
+                }
                 itemsIndexed(state.items, key = { _, item -> item.track.id }) { index, item ->
                     TrackRow(
                         track = item.track,

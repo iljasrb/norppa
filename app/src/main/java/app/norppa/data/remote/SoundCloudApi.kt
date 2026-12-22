@@ -9,6 +9,7 @@ import app.norppa.data.model.SelectionCollection
 import app.norppa.data.model.StreamItem
 import app.norppa.data.model.StreamUrlResponse
 import app.norppa.data.model.Track
+import app.norppa.data.model.UrnCollection
 import app.norppa.data.model.User
 import app.norppa.data.model.WebProfile
 import kotlinx.serialization.Serializable
@@ -214,6 +215,10 @@ interface SoundCloudApi {
         @Query("limit") limit: Int = 50,
     ): Collection<StreamItem>
 
+    /** What the people this account follows uploaded and reposted, newest first. OAuth required. */
+    @GET("stream")
+    suspend fun stream(@Query("limit") limit: Int = 40): Collection<StreamItem>
+
     @GET
     suspend fun nextStream(@Url url: String): Collection<StreamItem>
 
@@ -235,6 +240,9 @@ interface SoundCloudApi {
         @Query("limit") limit: Int = 50,
         @Query("linked_partitioning") linkedPartitioning: Int = 1,
     ): Collection<User>
+
+    @GET
+    suspend fun nextUsers(@Url url: String): Collection<User>
 
     @GET("playlists/{id}")
     suspend fun playlist(@Path("id") id: Long): Playlist
@@ -260,6 +268,31 @@ interface SoundCloudApi {
 
     @DELETE("users/{userId}/track_likes/{trackId}")
     suspend fun unlikeTrack(@Path("userId") userId: Long, @Path("trackId") trackId: Long): Response<Unit>
+
+    /** Playlists and albums are liked by id, and the ones SoundCloud makes by urn, on a path of their own. */
+    @PUT("users/{userId}/playlist_likes/{id}")
+    suspend fun likePlaylist(@Path("userId") userId: Long, @Path("id") playlistId: Long): Response<Unit>
+
+    @DELETE("users/{userId}/playlist_likes/{id}")
+    suspend fun unlikePlaylist(@Path("userId") userId: Long, @Path("id") playlistId: Long): Response<Unit>
+
+    @PUT("users/{userId}/system_playlist_likes/{urn}")
+    suspend fun likeSystemPlaylist(
+        @Path("userId") userId: Long,
+        @Path(value = "urn", encoded = true) urn: String,
+    ): Response<Unit>
+
+    @DELETE("users/{userId}/system_playlist_likes/{urn}")
+    suspend fun unlikeSystemPlaylist(
+        @Path("userId") userId: Long,
+        @Path(value = "urn", encoded = true) urn: String,
+    ): Response<Unit>
+
+    @GET("me/playlist_likes/ids")
+    suspend fun myLikedPlaylistIds(@Query("limit") limit: Int = 5000): IdCollection
+
+    @GET("me/system_playlist_likes/urns")
+    suspend fun myLikedSystemPlaylistUrns(@Query("limit") limit: Int = 5000): UrnCollection
 
     /**
      * Follow and unfollow, on the paths the web player uses: `POST` creates, `DELETE` removes.

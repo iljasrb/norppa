@@ -46,7 +46,7 @@ private const val RADIUS = 3
 private const val PASSES = 3
 
 /** Blurring averages colours towards grey; this gives back what it took. */
-private val Vivid = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.9f) })
+internal val Vivid = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.9f) })
 
 /** Where the sharp cover is, so that the blurred one can lie exactly under it. */
 class BackdropAnchor {
@@ -68,22 +68,7 @@ class BackdropAnchor {
  */
 @Composable
 fun CoverBackdrop(url: String?, anchor: BackdropAnchor, dimmed: Boolean, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    var blurred by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(url) {
-        val model = ArtworkUrls.at(url, 100)
-        blurred = if (model == null) null else {
-            val request = ImageRequest.Builder(context).data(model).size(SIDE).allowHardware(false).build()
-            context.imageLoader.execute(request).drawable?.let { cover ->
-                withContext(Dispatchers.Default) {
-                    val pixels = IntArray(SIDE * SIDE)
-                    cover.toBitmap(SIDE, SIDE, Bitmap.Config.ARGB_8888).getPixels(pixels, 0, SIDE, 0, 0, SIDE, SIDE)
-                    Bitmap.createBitmap(blur(pixels, SIDE, RADIUS, PASSES), SIDE, SIDE, Bitmap.Config.ARGB_8888)
-                        .asImageBitmap()
-                }
-            }
-        }
-    }
+    val blurred = rememberBlurredCover(url)
     val surface = MaterialTheme.colorScheme.surface
     // Text in the queue sits on the bright part, so it is dimmed for as long as the queue is up.
     val dim = animateFloatAsState(if (dimmed) 0.62f else 0f, Motion.effects(), label = "Backdrop dim")
@@ -125,6 +110,28 @@ fun CoverBackdrop(url: String?, anchor: BackdropAnchor, dimmed: Boolean, modifie
             },
         )
     }
+}
+
+/** The cover at [url], blurred. Keeps the last one until the next is ready. */
+@Composable
+internal fun rememberBlurredCover(url: String?): ImageBitmap? {
+    val context = LocalContext.current
+    var blurred by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(url) {
+        val model = ArtworkUrls.at(url, 100)
+        blurred = if (model == null) null else {
+            val request = ImageRequest.Builder(context).data(model).size(SIDE).allowHardware(false).build()
+            context.imageLoader.execute(request).drawable?.let { cover ->
+                withContext(Dispatchers.Default) {
+                    val pixels = IntArray(SIDE * SIDE)
+                    cover.toBitmap(SIDE, SIDE, Bitmap.Config.ARGB_8888).getPixels(pixels, 0, SIDE, 0, 0, SIDE, SIDE)
+                    Bitmap.createBitmap(blur(pixels, SIDE, RADIUS, PASSES), SIDE, SIDE, Bitmap.Config.ARGB_8888)
+                        .asImageBitmap()
+                }
+            }
+        }
+    }
+    return blurred
 }
 
 /** Box blur of a square image; three passes of it are as good as a Gaussian. Edges repeat outwards. */

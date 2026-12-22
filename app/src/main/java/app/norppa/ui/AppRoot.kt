@@ -1,6 +1,6 @@
 package app.norppa.ui
 
-import androidx.compose.ui.graphics.Brush
+import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
@@ -70,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -94,10 +95,12 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.model.TrackLinks
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.LinkTarget
+import app.norppa.data.stats.SmartMix
 import app.norppa.playback.PlaybackConnection
 import app.norppa.playback.PlaybackUiState
 import app.norppa.ui.components.AddToPlaylistDialog
@@ -124,11 +127,13 @@ import app.norppa.ui.components.rememberHaptics
 import app.norppa.ui.components.shareLink
 import app.norppa.ui.screens.DownloadsScreen
 import app.norppa.ui.screens.FeedScreen
+import app.norppa.ui.screens.FollowingScreen
 import app.norppa.ui.screens.HistoryScreen
 import app.norppa.ui.screens.HomeScreen
 import app.norppa.ui.screens.LibraryScreen
 import app.norppa.ui.screens.LikedTracksScreen
 import app.norppa.ui.screens.LoginScreen
+import app.norppa.ui.screens.OwnTracksScreen
 import app.norppa.ui.screens.PlayerScreen
 import app.norppa.ui.screens.PlaylistScreen
 import app.norppa.ui.screens.PlaylistsScreen
@@ -139,6 +144,7 @@ import app.norppa.ui.screens.ScrobbleHistoryScreen
 import app.norppa.ui.screens.ScrobblingScreen
 import app.norppa.ui.screens.SearchScreen
 import app.norppa.ui.screens.SettingsScreen
+import app.norppa.ui.screens.StatsScreen
 import app.norppa.ui.screens.TrackMenuViewModel
 import app.norppa.ui.theme.Dimens
 import app.norppa.ui.theme.Motion
@@ -152,6 +158,8 @@ val LocalBottomInset = staticCompositionLocalOf { 0.dp }
 class AppActions(
     /** tracks, start index, and whether the list is ad-hoc (a shelf, results) rather than a collection. */
     val play: (List<Track>, Int, Boolean) -> Unit,
+    /** Tracks of a playlist, album or mix, which is remembered as what they were played from. */
+    val playFrom: (Playlist, List<Track>, Int) -> Unit,
     val openPlayer: () -> Unit,
     val openPlaylist: (String) -> Unit,
     val openArtist: (Long) -> Unit,
@@ -161,6 +169,13 @@ class AppActions(
     val openHistory: () -> Unit,
     val openPlaylists: () -> Unit,
     val openDownloads: () -> Unit,
+    val openFollowing: () -> Unit,
+    val openStats: () -> Unit,
+    val openMix: (SmartMix) -> Unit,
+    /** The listener's own tracks with a tag. */
+    val openTag: (String) -> Unit,
+    /** Look something up on SoundCloud, in the Search tab. */
+    val search: (String) -> Unit,
     val openSettings: () -> Unit,
     /** Start an endless station from one of SoundCloud's "Discover with Stations" playlists. */
     val openStation: (String) -> Unit,
@@ -235,6 +250,7 @@ fun AppRoot(
     val menuRepostedIds by menuViewModel.repostedIds.collectAsStateWithLifecycle()
     val menuDownloadStatuses by menuViewModel.downloadStatuses.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var searchFor by remember { mutableStateOf<String?>(null) }
     var afterSignIn by rememberSaveable { mutableStateOf<String?>(null) }
     val session = LocalSession.current
     val signInRequired by session.signInRequired.collectAsStateWithLifecycle()
@@ -251,6 +267,7 @@ fun AppRoot(
 
         AppActions(
             play = { tracks, index, station -> playback.play(tracks, index, station) },
+            playFrom = { playlist, tracks, index -> playback.play(tracks, index, from = playlist) },
             openPlayer = { sheetState?.expandSoft() },
             openPlaylist = { key -> nav.navigate("playlist/$key") },
             openArtist = { id -> nav.navigate("profile/$id") },
@@ -259,6 +276,17 @@ fun AppRoot(
             openHistory = { nav.navigate("history") },
             openPlaylists = { openCollection("playlists") },
             openDownloads = { nav.navigate("downloads") },
+            openFollowing = { openCollection("following") },
+            openStats = { nav.navigate("stats") },
+            openMix = { mix -> nav.navigate("mix/${mix.route}") },
+            openTag = { tag -> nav.navigate("tag/${Uri.encode(tag)}") },
+            search = { query ->
+                searchFor = query
+                nav.navigate("search") {
+                    popUpTo("home") { saveState = true }
+                    launchSingleTop = true
+                }
+            },
             openSettings = { nav.navigate("settings") },
             openStation = { key -> playback.startStation(key) },
             openLogin = {
@@ -408,9 +436,13 @@ fun AppRoot(
                 }
                 composable("home") { HomeScreen() }
                 composable("feed") { FeedScreen() }
-                composable("search") { SearchScreen() }
+                composable("search") { SearchScreen(request = searchFor, onRequestTaken = { searchFor = null }) }
                 composable("library") { LibraryScreen() }
                 composable("liked") { LikedTracksScreen(onBack = { nav.popBackStack() }) }
+                composable("following") { FollowingScreen(onBack = { nav.popBackStack() }) }
+                composable("stats") { StatsScreen(onBack = { nav.popBackStack() }) }
+                composable("mix/{mix}") { OwnTracksScreen(onBack = { nav.popBackStack() }) }
+                composable("tag/{tag}") { OwnTracksScreen(onBack = { nav.popBackStack() }) }
                 composable("history") { HistoryScreen(onBack = { nav.popBackStack() }) }
                 composable("playlists") { PlaylistsScreen(onBack = { nav.popBackStack() }) }
                 composable("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }

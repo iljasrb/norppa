@@ -3,25 +3,36 @@ package app.norppa.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.filled.AllInclusive
+import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Podcasts
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -75,36 +87,45 @@ fun SettingsScreen(
     SettingsPage(title = "Settings", onBack = onBack) {
         if (onSignInAgain != null) {
             SettingsGroup("SoundCloud") {
-                TextButton(onClick = onSignInAgain) { Text("Sign in again") }
+                SettingLink("Sign in again", icon = Icons.AutoMirrored.Filled.Login, onClick = onSignInAgain)
             }
         }
         SettingsGroup("Playback") {
             SettingSwitch(
                 title = "Autoplay similar tracks",
+                icon = Icons.Filled.Radio,
                 description = "When you pick a single track from search or a feed.",
                 checked = stationMode,
                 onCheckedChange = viewModel::setStationMode,
             )
             SettingSwitch(
                 title = "Keep playing after the queue",
+                icon = Icons.Filled.AllInclusive,
                 description = "Continue with similar tracks.",
                 checked = continueAfterQueue,
                 onCheckedChange = viewModel::setContinueAfterQueue,
             )
             SettingSwitch(
                 title = "Cast to nearby devices",
+                icon = Icons.Filled.Cast,
                 description = "Chromecast, FreeCast, DLNA and Sonos on this network.",
                 checked = castEnabled,
                 onCheckedChange = viewModel::setCastEnabled,
             )
+        }
+        SettingsGroup("Library") {
             SettingSwitch(
                 title = "History from this device only",
+                icon = Icons.Filled.History,
                 description = "Leave out what you played elsewhere on SoundCloud.",
                 checked = deviceRecents,
                 onCheckedChange = viewModel::setDeviceRecents,
             )
+        }
+        SettingsGroup("Appearance") {
             SettingSwitch(
                 title = "Blurred cover behind the player",
+                icon = Icons.Filled.BlurOn,
                 checked = coverBackdrop,
                 onCheckedChange = viewModel::setCoverBackdrop,
             )
@@ -114,6 +135,7 @@ fun SettingsScreen(
             val connected = scrobbleAccounts.count { it.connected }
             SettingLink(
                 title = "Scrobbling",
+                icon = Icons.Filled.Podcasts,
                 description = when {
                     !scrobblingEnabled -> "Off"
                     connected == 0 -> "Last.fm, Libre.fm or ListenBrainz"
@@ -160,16 +182,31 @@ internal fun SettingsGroup(
                 title,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 4.dp).semantics { heading() },
+                modifier = Modifier.padding(horizontal = Dimens.screenPadding).semantics { heading() },
             )
         }
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Column(content = content)
         }
+    }
+}
+
+@Composable
+private fun SettingIcon(icon: ImageVector) {
+    Box(
+        Modifier.size(40.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -179,15 +216,17 @@ internal fun SettingLink(
     onClick: () -> Unit,
     description: String? = null,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = Dimens.screenPadding, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        icon?.let { SettingIcon(it) }
         Column(Modifier.weight(1f)) {
             Text(
                 title,
@@ -217,6 +256,7 @@ private fun LogExportSection(viewModel: SettingsViewModel) {
     SettingsGroup("Help") {
         SettingLink(
             title = "Export logs",
+            icon = Icons.Filled.BugReport,
             description = "One text file for a bug report. It lists the tracks you scrobbled.",
             enabled = !exportState.saving,
             onClick = { createFile.launch("norppa-logs.txt") },
@@ -312,9 +352,9 @@ private fun AboutSection() {
                 )
             }
         }
-        SettingLink("Source code", onClick = { open(repo) })
-        SettingLink("Contributors", onClick = { open("$repo/graphs/contributors") })
-        SettingLink("Licenses", onClick = { showLicences = true })
+        SettingLink("Source code", icon = Icons.Filled.Code, onClick = { open(repo) })
+        SettingLink("Contributors", icon = Icons.Filled.Groups, onClick = { open("$repo/graphs/contributors") })
+        SettingLink("Licenses", icon = Icons.Filled.Description, onClick = { showLicences = true })
     }
 }
 
@@ -343,6 +383,7 @@ internal fun SettingSwitch(
     onCheckedChange: (Boolean) -> Unit,
     description: String? = null,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
 ) {
     val haptics = rememberHaptics()
     Row(
@@ -353,8 +394,10 @@ internal fun SettingSwitch(
                 onCheckedChange(on)
             }
             .padding(horizontal = Dimens.screenPadding, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        icon?.let { SettingIcon(it) }
         Column(Modifier.weight(1f)) {
             Text(
                 title,
@@ -371,7 +414,6 @@ internal fun SettingSwitch(
                 )
             }
         }
-        Spacer(Modifier.width(16.dp))
         Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }

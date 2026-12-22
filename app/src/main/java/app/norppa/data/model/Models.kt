@@ -101,6 +101,8 @@ data class Track(
     val duration: Long = 0L,
     val full_duration: Long? = null,
     val genre: String? = null,
+    /** Space-separated, with the ones of several words in quotes. */
+    val tag_list: String? = null,
     val description: String? = null,
     val playback_count: Long? = null,
     val likes_count: Long? = null,
@@ -164,6 +166,12 @@ data class Playlist(
     val sharing: String? = null,
 ) {
     val isPrivate: Boolean get() = sharing == "private"
+
+    /** Made by SoundCloud ("Your Mix 1", a station) and known by urn only; its numeric id means nothing. */
+    val isSystem: Boolean get() = urn?.startsWith("soundcloud:system-playlists:") == true
+
+    /** The same playlist under one name, whichever endpoint it came from. */
+    val likeKey: String get() = if (isSystem) urn.orEmpty() else playlistUrn(id)
 
     val artworkBig: String?
         get() = ArtworkUrls.at(artwork_url, 500)
@@ -259,6 +267,7 @@ data class LikeItem(
     val kind: String? = null,
     val track: Track? = null,
     val playlist: Playlist? = null,
+    val system_playlist: Playlist? = null,
     val created_at: String? = null,
 )
 
@@ -282,6 +291,12 @@ data class StreamItem(
     val isPlaylistRepost: Boolean get() = type == "playlist-repost"
     val isRepost: Boolean get() = isTrackRepost || isPlaylistRepost
 }
+
+fun playlistUrn(id: Long): String = "soundcloud:playlists:$id"
+
+/** Like [IdCollection], for things that are only known by urn. */
+@Serializable
+data class UrnCollection(val collection: List<String> = emptyList())
 
 /** What the interaction-state endpoints answer with: bare ids or urns, in one page. */
 @Serializable

@@ -1,26 +1,27 @@
 package app.norppa.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -31,11 +32,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.norppa.data.model.Track
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
@@ -43,10 +50,15 @@ import app.norppa.ui.LocalSession
 import app.norppa.ui.components.AppMenu
 import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.EmptyState
+import app.norppa.ui.components.Haptic
+import app.norppa.ui.components.HeroBackdrop
 import app.norppa.ui.components.PageHeader
+import app.norppa.ui.components.PlayButtons
 import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.TrackListSkeleton
 import app.norppa.ui.components.TrackRow
+import app.norppa.ui.components.formatListened
+import app.norppa.ui.components.rememberHaptics
 import app.norppa.ui.components.trackCountLabel
 import app.norppa.ui.theme.Dimens
 import app.norppa.ui.theme.itemMotion
@@ -67,6 +79,8 @@ fun PlaylistScreen(
     var repostMenu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
+
+    val haptics = rememberHaptics()
 
     LaunchedEffect(state.deleted) { if (state.deleted) onBack() }
 
@@ -107,7 +121,15 @@ fun PlaylistScreen(
         )
     }
 
+    val list = rememberLazyListState()
+    // Many playlists have no cover of their own and go by their first track's.
+    val cover = playlist?.artwork_url ?: state.tracks.firstOrNull()?.artwork_url
+    fun play(tracks: List<Track>, index: Int = 0) {
+        if (playlist != null) actions.playFrom(playlist, tracks, index)
+    }
+    HeroBackdrop(cover, list)
     LazyColumn(
+        state = list,
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding(),
@@ -118,6 +140,18 @@ fun PlaylistScreen(
                 // A playlist or album is a page on the site, so it can be shared.
                 // A generated mix has no permalink and the button disappears with it.
                 ShareButton(playlist?.permalink_url, playlist?.title)
+                if (signedIn && playlist != null && !state.owned) {
+                    IconButton(onClick = {
+                        haptics(if (state.liked) Haptic.UNLIKE else Haptic.LIKE)
+                        viewModel.toggleLike()
+                    }) {
+                        Icon(
+                            if (state.liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            contentDescription = if (state.liked) "Remove like" else "Like",
+                            tint = if (state.liked) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                        )
+                    }
+                }
                 // Reposting is not editing: the menu is offered for any playlist or album this page
                 // can show, while rename/private/delete stay with the owner's own list. Guests get
                 // no repost button — the write needs an account, so it is not drawn at all.
@@ -170,37 +204,47 @@ fun PlaylistScreen(
                     }
                 }
             }
-        }
-        item {
-            Row(Modifier.padding(horizontal = Dimens.screenPadding)) {
-                Artwork(playlist?.artwork_url, Dimens.heroArtwork, radius = 12.dp)
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding).padding(bottom = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Artwork(cover, Dimens.pageCover, radius = 24.dp)
+                Text(
+                    playlist?.title ?: "Playlist",
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 16.dp).semantics { heading() },
+                )
+                playlist?.user?.takeIf { it.username.isNotBlank() }?.let { by ->
                     Text(
-                        playlist?.title ?: "Playlist",
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 3,
+                        by.username,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        buildString {
-                            // Your own playlist is read from the list you can edit, so a removal
-                            // shows up immediately instead of leaving the fetched count stale.
-                            val count = if (state.owned) state.tracks.size
-                            else playlist?.track_count?.takeIf { it > 0 } ?: state.tracks.size
-                            append(trackCountLabel(count))
-                            playlist?.user?.username?.let { append("  ·  ").append(it) }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    ExtendedFloatingActionButton(
-                        onClick = { actions.play(state.tracks, 0, false) },
-                        icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
-                        text = { Text("Play") },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = by.id > 0, onClickLabel = "Open profile") { actions.openArtist(by.id) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
+                // Your own playlist is read from the list you can edit, so a removal shows up
+                // immediately instead of leaving the fetched count stale.
+                val count = if (state.owned) state.tracks.size
+                else playlist?.track_count?.takeIf { it > 0 } ?: state.tracks.size
+                val length = state.tracks.sumOf { it.duration }
+                Text(
+                    listOfNotNull(
+                        if (playlist?.isAlbum == true) "Album" else null,
+                        trackCountLabel(count),
+                        formatListened(length).takeIf { length >= 60_000 },
+                    ).joinToString("  ·  "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                PlayButtons(state.tracks, Modifier.padding(top = 16.dp)) { play(it) }
             }
         }
         when {
@@ -212,7 +256,7 @@ fun PlaylistScreen(
                     modifier = itemMotion(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
-                    onClick = { actions.play(state.tracks, index, false) },
+                    onClick = { play(state.tracks, index) },
                     trailing = if (state.owned) {
                         { RowMenu(onRemove = { viewModel.removeTrack(track) }) }
                     } else {

@@ -4,6 +4,7 @@ import app.norppa.cast.CastDevice
 import app.norppa.cast.CastManager
 import app.norppa.cast.CastMedia
 import app.norppa.cast.CastState
+import app.norppa.data.LastPlayed
 import app.norppa.data.DiagnosticEvent
 import app.norppa.data.EventLog
 import android.content.ComponentName
@@ -23,6 +24,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import app.norppa.data.SettingsStore
+import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.repo.PlayableStream
@@ -123,6 +125,7 @@ class PlaybackConnection @Inject constructor(
     private val music: MusicRepository,
     private val settings: SettingsStore,
     private val scrobbler: Scrobbler,
+    private val playLog: PlayLog,
     private val commands: QueueCommands,
     private val cast: CastManager,
     @ApplicationScope private val scope: CoroutineScope,
@@ -144,6 +147,10 @@ class PlaybackConnection @Inject constructor(
 
     /** Queue index of the player's first media item; the player's playlist is a window of [queue]. */
     private var windowStart = 0
+
+    /** The playlist, album or mix the queue was started from, and which tracks of the queue are its own. */
+    private var source: Playlist? = null
+    private var sourceIds: Set<Long> = emptySet()
 
     private var autoExtend = false
     private var recommenderExhausted = false
@@ -219,7 +226,7 @@ class PlaybackConnection @Inject constructor(
             // Scrobbling follows the queue, not the player's window: this is the one place a play
             // starts, and the ticker below is where its minutes are counted.
             scrobbler.onTrackChanged(track)
-            if (track != null) scope.launch(Dispatchers.IO) { music.markPlayed(track) }
+            if (track != null) logPlay(track)
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -322,6 +329,7 @@ class PlaybackConnection @Inject constructor(
         if (controller?.isPlaying != true || !localInCharge()) {
             ticker?.cancel()
             ticker = null
+            playLog.save()
             return
         }
         if (ticker?.isActive == true) return
@@ -336,6 +344,7 @@ class PlaybackConnection @Inject constructor(
                     _state.update { it.copy(positionMs = position, durationMs = duration.takeIf { d -> d > 0 } ?: it.durationMs) }
                 }
                 scrobbler.sample(queue.getOrNull(index), true, position, duration)
+                playLog.sample(queue.getOrNull(index), position)
                 // An unknown duration is C.TIME_UNSET (Long.MIN_VALUE + 1), and subtracting the
                 // position from it overflows. Answering that case first keeps the arithmetic below
                 // between two real numbers, so the comparison cannot be rescued by luck.
@@ -401,6 +410,9 @@ class PlaybackConnection @Inject constructor(
             )
         }
     }
+
+    /** What the recommender or the listener added to a playlist's queue was not played from the playlist. */
+    private fun logPlay(track: Track) = playLog.started(track, source.takeIf { track.id in sourceIds })
 
     // ---- queue ----
 
@@ -582,14 +594,28 @@ class PlaybackConnection @Inject constructor(
     fun startStation(playlistKey: String) {
         mainScope.launch {
             _state.update { it.copy(preparing = true, message = null) }
-            val tracks = withContext(Dispatchers.IO) { music.playlist(playlistKey) }?.tracks.orEmpty()
+            val station = withContext(Dispatchers.IO) { music.playlist(playlistKey) }
+            val tracks = station?.tracks.orEmpty()
             if (tracks.isEmpty()) {
                 _state.update {
                     it.copy(preparing = false, message = "This station has nothing to play")
                 }
                 return@launch
             }
-            play(tracks, 0, asStation = false, endless = true)
+            play(tracks, 0, asStation = false, endless = true, from = station)
+        }
+    }
+
+    /** Goes on with the last thing played: its playlist from that track on, or the track by itself. */
+    fun resume(last: LastPlayed) {
+        val playlist = last.playlist ?: return play(listOf(last.track), 0, asStation = true)
+        mainScope.launch {
+            _state.update { it.copy(preparing = true, message = null) }
+            val whole = withContext(Dispatchers.IO) { music.playlist(playlist.routeKey) }
+            val at = whole?.tracks.orEmpty().indexOfFirst { it.id == last.track.id }
+            // A daily mix may have been remade since, and a playlist edited.
+            if (whole == null || at < 0) play(listOf(last.track), 0, asStation = true)
+            else play(whole.tracks.orEmpty(), at, from = whole)
         }
     }
 
@@ -630,6 +656,7 @@ class PlaybackConnection @Inject constructor(
         asStation: Boolean = false,
         endless: Boolean = false,
         forceStation: Boolean = false,
+        from: Playlist? = null,
     ) {
         if (tracks.isEmpty()) return
         mainScope.launch {
@@ -649,17 +676,17 @@ class PlaybackConnection @Inject constructor(
             nextAttemptAt = 0L
             val seed = tracks.getOrNull(startIndex)
             val station = seed != null && (forceStation || (asStation && settings.stationMode.value))
-            val source = if (station) {
+            val list = if (station) {
                 listOf(seed) + similarCandidates(seed.id, want = 12, exclude = setOf(seed.id))
             } else {
                 tracks
             }
             // A station is a fresh list that already starts at the tapped track, so its offset is 0;
             // a collection keeps the offset it was tapped at.
-            val from = if (station) 0 else startIndex
+            val first = if (station) 0 else startIndex
             autoExtend = station || endless || settings.continueAfterQueue.value
             val casting = cast.state.value.isConnected
-            val start = resolveStart(source, from, skipDrm = casting)
+            val start = resolveStart(list, first, skipDrm = casting)
             if (start == null) {
                 _state.update {
                     it.copy(
@@ -667,7 +694,7 @@ class PlaybackConnection @Inject constructor(
                         message = when {
                             music.rateLimitedForMs() > 0 ->
                                 "SoundCloud is rate-limiting playback — try again in a minute"
-                            source.drop(from).all { it.isGoPlusLocked } ->
+                            list.drop(first).all { it.isGoPlusLocked } ->
                                 "Go+ only — SoundCloud does not stream these without a subscription"
                             else -> "Couldn't find a playable stream"
                         },
@@ -678,15 +705,17 @@ class PlaybackConnection @Inject constructor(
             // SoundCloud's feed is full of tracks that only exist as Widevine or Go+ streams. Playing
             // nothing and showing an error made the app feel broken; say why, then play the next
             // track that does work — named, so it is never a silent substitution.
-            val notice = if (seed != null && start.at != from) {
+            val notice = if (seed != null && start.at != first) {
                 unavailableNotice(seed, start.track.title)
             } else {
                 null
             }
             // The whole list becomes the queue, not just the part after the track you pressed:
             // "previous" has to walk back up the album, and the queue you see starts at the index.
-            queue = source
+            queue = list
             index = start.at
+            source = from.takeIf { !station }
+            sourceIds = if (source == null) emptySet() else list.mapTo(HashSet()) { it.id }
             // Shuffle is a mode, not a one-shot: a queue started while it is on arrives shuffled
             // past the playing track, so the button never reads "on" over a queue playing in list
             // order. Everything up to and including the start stays put — "previous" keeps its
@@ -700,7 +729,7 @@ class PlaybackConnection @Inject constructor(
                 // The receiver loads the track; no local transition fires, so scrobble from here.
                 castLoad(start.track, start.stream, 0L, autoplay = true)
                 scrobbler.onTrackChanged(start.track)
-                scope.launch(Dispatchers.IO) { music.markPlayed(start.track) }
+                logPlay(start.track)
             } else {
                 c.setMediaItems(listOf(start.track.toMediaItem(start.stream)), 0, 0L)
                 c.prepare()
@@ -787,7 +816,7 @@ class PlaybackConnection @Inject constructor(
             castLoad(resolved.track, resolved.stream, 0L, autoplay = true)
             // No local transition fires while casting, so the scrobbler is told here.
             scrobbler.onTrackChanged(resolved.track)
-            scope.launch(Dispatchers.IO) { music.markPlayed(resolved.track) }
+            logPlay(resolved.track)
             _state.update { it.copy(index = index, queue = queue, positionMs = 0L, durationMs = 0L) }
         }
     }
@@ -868,7 +897,10 @@ class PlaybackConnection @Inject constructor(
                         durationMs = cs.durationMs.takeIf { d -> d > 0 } ?: it.durationMs,
                     )
                 }
-                if (cs.isPlaying) scrobbler.sample(track, true, cs.positionMs, cs.durationMs)
+                if (cs.isPlaying) {
+                    scrobbler.sample(track, true, cs.positionMs, cs.durationMs)
+                    playLog.sample(track, cs.positionMs)
+                }
             }
             if (cs.hasEnded) onCastTrackEnded(cs)
         } else if (wasCasting) {

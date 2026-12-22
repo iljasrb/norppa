@@ -7,6 +7,7 @@ import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
+import app.norppa.data.model.playlistUrn
 import app.norppa.data.remote.ChallengeGate
 import app.norppa.data.remote.ReactionGraph
 import app.norppa.data.remote.attempt
@@ -71,6 +72,18 @@ class LibraryRepository @Inject constructor(
      */
     private val repostedPlaylists = MutableStateFlow<Set<Long>>(emptySet())
 
+    private val _likedPlaylistKeys = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Playlists, albums and mixes this account liked, by [Playlist.likeKey]. */
+    val likedPlaylistKeys: StateFlow<Set<String>> = _likedPlaylistKeys.asStateFlow()
+
+    private val _likedPlaylists = MutableStateFlow<List<Playlist>?>(null)
+
+    /** The liked ones themselves, latest first; null until the like list has been read. */
+    val likedPlaylists: StateFlow<List<Playlist>?> = _likedPlaylists.asStateFlow()
+
+    @Volatile private var lastPlaylistLikeSync = 0L
+
     /** When the like list was last pulled from the server, so opening Library twice does not re-page it. */
     @Volatile private var lastLikeSync = 0L
 
@@ -126,6 +139,9 @@ class LibraryRepository @Inject constructor(
             page = runCatching { api.nextLikes(next) }.getOrNull() ?: break
             remote += page.collection
         }
+        val playlists = remote.mapNotNull { it.playlist ?: it.system_playlist }.distinctBy { it.likeKey }
+        _likedPlaylists.value = playlists
+        _likedPlaylistKeys.update { it + playlists.map(Playlist::likeKey) }
         val ids = remote.mapNotNull { it.track?.id }.toSet()
         music.cacheTracks(remote.mapNotNull { it.track })
         // Like order is the order you liked things, so take the timestamp the server keeps for each
@@ -147,6 +163,54 @@ class LibraryRepository @Inject constructor(
             .forEach { db.setLiked(it.id, false, 0L) }
         // The liked set is what smart scrobbling learns from, so a sync invalidates what it learned.
         normalizer.invalidate()
+    }
+
+    /** Which playlists are liked, all of them in two calls, so a heart is right before it is tapped. */
+    suspend fun syncPlaylistLikes() = withContext(Dispatchers.IO) {
+        if (session.accessToken == null) return@withContext
+        val startedAt = System.currentTimeMillis()
+        if (startedAt - lastPlaylistLikeSync < 10 * 60_000L) return@withContext
+        val ids = attempt { api.myLikedPlaylistIds() } ?: return@withContext
+        lastPlaylistLikeSync = startedAt
+        val urns = attempt { api.myLikedSystemPlaylistUrns() }?.collection.orEmpty()
+        _likedPlaylistKeys.update { it + ids.collection.map(::playlistUrn) + urns }
+    }
+
+    /** Like a playlist, an album or a mix, or take it back. Optimistic like [setLiked]. */
+    suspend fun setPlaylistLiked(playlist: Playlist, liked: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val me = session.userId.value ?: return@withContext false
+        val urn = playlist.likeKey
+        val path = "https://api-v2.soundcloud.com/users/$me/" +
+            if (playlist.isSystem) "system_playlist_likes/$urn" else "playlist_likes/${playlist.id}"
+        val method = if (liked) "PUT" else "DELETE"
+        fun accepted(code: Int): Boolean = code in 200..299 || (!liked && code == 404)
+
+        val before = _likedPlaylists.value
+        _likedPlaylistKeys.update { if (liked) it + urn else it - urn }
+        _likedPlaylists.update { list ->
+            val others = list?.filterNot { it.likeKey == urn }
+            if (liked) others?.let { listOf(playlist.copy(tracks = null)) + it } else others
+        }
+        val viaPlain = attempt {
+            when {
+                playlist.isSystem && liked -> api.likeSystemPlaylist(me, urn)
+                playlist.isSystem -> api.unlikeSystemPlaylist(me, urn)
+                liked -> api.likePlaylist(me, playlist.id)
+                else -> api.unlikePlaylist(me, playlist.id)
+            }.code()
+        } ?: 0
+        logRoute("plain", method, path, viaPlain)
+        val ok = accepted(viaPlain) || run {
+            val viaBridge = attempt { webBridge.request(method, path) }
+            val landed = viaBridge != null && accepted(viaBridge.code)
+            if (!landed) debugRefusal(method, path, viaBridge)
+            landed
+        }
+        if (!ok) {
+            _likedPlaylistKeys.update { if (liked) it - urn else it + urn }
+            _likedPlaylists.value = before
+        }
+        ok
     }
 
     /** `"2024-05-31T09:12:47Z"` → epoch millis. */
@@ -540,6 +604,9 @@ class LibraryRepository @Inject constructor(
         runCatching { webBridge.clearSession() }
         session.clear()
         _likedIds.value = emptySet()
+        _likedPlaylistKeys.value = emptySet()
+        _likedPlaylists.value = null
+        lastPlaylistLikeSync = 0L
     }
 
     private companion object {

@@ -7,6 +7,8 @@ import app.norppa.data.local.NorppaDb
 import app.norppa.data.local.SampleEntity
 import app.norppa.data.local.TrackEntity
 import app.norppa.data.SettingsStore
+import app.norppa.data.model.FeedPage
+import app.norppa.data.model.FeedPost
 import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Selection
@@ -14,8 +16,10 @@ import app.norppa.data.model.StreamItem
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
 import app.norppa.data.model.WebProfile
+import app.norppa.data.model.asPosts
 import app.norppa.data.remote.PlayHistoryEntry
 import app.norppa.data.remote.SoundCloudApi
+import app.norppa.data.remote.attempt
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.scrobble.ScrobbleRules
 import app.norppa.data.scrobble.TrackNormalizer
@@ -364,8 +368,15 @@ class MusicRepository @Inject constructor(
         followingCache?.let { (owner, at, users) ->
             if (owner == id && now - at < FOLLOWINGS_TTL_MS) return@withContext users
         }
-        val users = runCatching { api.followings(id).collection }.getOrNull()
+        var page = runCatching { api.followings(id, limit = 200) }.getOrNull()
             ?: return@withContext emptyList()
+        val users = page.collection.toMutableList()
+        var guard = 0
+        while (guard++ < FOLLOWINGS_PAGES) {
+            val next = page.next_href ?: break
+            page = runCatching { api.nextUsers(next) }.getOrNull() ?: break
+            users += page.collection
+        }
         followingCache = Triple(id, now, users)
         users
     }
@@ -379,18 +390,34 @@ class MusicRepository @Inject constructor(
     }
 
     /**
-     * Fresh tracks from the people you follow, newest first. api-v2 has no single endpoint for this
-     * that works without the web homepage's own aggregated feed, so we ask a handful of artists and
-     * merge by date.
+     * The first page of the account's own stream: uploads and reposts of the people it follows. When
+     * SoundCloud will not hand that out, a handful of artists are asked one by one instead.
      */
-    suspend fun followingFeed(force: Boolean = false): List<Track> = withContext(Dispatchers.IO) {
+    suspend fun feed(force: Boolean = false): FeedPage = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        feedCache?.let { (at, tracks) ->
-            if (!force && now - at < FEED_TTL_MS) return@withContext tracks
+        val owner = session.userId.value ?: return@withContext FeedPage(emptyList())
+        feedCache?.let { (of, at, page) ->
+            if (!force && of == owner && now - at < FEED_TTL_MS) return@withContext page
         }
+        val stream = attempt { api.stream() }
+        val page = if (stream != null && stream.collection.isNotEmpty()) {
+            FeedPage(stream.collection.asPosts(), stream.next_href)
+        } else {
+            FeedPage(uploadsOfFollowings().map { FeedPost(track = it, postedAt = it.display_date ?: it.created_at) })
+        }
+        if (page.posts.isNotEmpty()) feedCache = Triple(owner, now, page)
+        page
+    }
+
+    suspend fun nextFeed(next: String): FeedPage = withContext(Dispatchers.IO) {
+        val page = api.nextStream(next)
+        FeedPage(page.collection.asPosts(), page.next_href)
+    }
+
+    private suspend fun uploadsOfFollowings(): List<Track> {
         val artists = followings().take(10)
-        if (artists.isEmpty()) return@withContext emptyList()
-        val tracks = coroutineScope {
+        if (artists.isEmpty()) return emptyList()
+        return coroutineScope {
             val gate = Semaphore(5)
             artists.map { artist ->
                 async {
@@ -401,12 +428,10 @@ class MusicRepository @Inject constructor(
             .distinctBy { it.id }
             .sortedByDescending { it.display_date ?: it.created_at ?: "" }
             .take(60)
-        feedCache = System.currentTimeMillis() to tracks
-        tracks
     }
 
-    /** `(fetched at, tracks)`; the feed is ten artist lookups, not something to redo per tab tap. */
-    @Volatile private var feedCache: Pair<Long, List<Track>>? = null
+    /** `(user id, fetched at, first page)`, so that opening the tab again does not ask again. */
+    @Volatile private var feedCache: Triple<Long, Long, FeedPage>? = null
 
     /**
      * Two-step resolve: pick a transcoding off the track, exchange it for a signed CDN URL.
@@ -617,11 +642,18 @@ class MusicRepository @Inject constructor(
         normalizer.observe(tracks.size)
     }
 
-    suspend fun markPlayed(track: Track) = withContext(Dispatchers.IO) {
+    /** The tracks behind [ids], in that order, as far as they are on the device. */
+    suspend fun cachedTracks(ids: List<Long>): List<Track> = withContext(Dispatchers.IO) {
+        val found = ids.chunked(500).flatMap { db.tracks(it) }.mapNotNull(::decodeCached).associateBy { it.id }
+        ids.mapNotNull(found::get)
+    }
+
+    /** Files a play and returns its row, for [setListened] to say later how much of it was heard. */
+    suspend fun markPlayed(track: Track): Long = withContext(Dispatchers.IO) {
         cacheTracks(listOf(track))
         val at = System.currentTimeMillis()
         db.markPlayed(track.id, at)
-        db.insertPlay(HistoryEntity(trackId = track.id, playedAt = at))
+        val row = db.insertPlay(HistoryEntity(trackId = track.id, playedAt = at, listenedMs = 0L))
         db.pruneHistory(HISTORY_KEEP)
         // Server-history mode ("Local history" off): tell SoundCloud about the play, the way the web
         // player does. Guests have no token and the endpoint 401s for them.
@@ -645,7 +677,10 @@ class MusicRepository @Inject constructor(
                     eventLog.diagnostic(DiagnosticEvent.PLAY_REPORTED, code = 0)
                 }
         }
+        row
     }
+
+    suspend fun setListened(row: Long, listenedMs: Long) = db.setListened(row, listenedMs)
 
     fun decodeCached(entity: TrackEntity): Track? =
         runCatching { json.decodeFromString(Track.serializer(), entity.json) }.getOrNull()
@@ -661,7 +696,10 @@ class MusicRepository @Inject constructor(
         const val RECENTS_LIMIT = 50
 
         /** How many plays the listening history keeps — about a month of listening, ~10 bytes each. */
-        const val HISTORY_KEEP = 5000
+        const val HISTORY_KEEP = 20_000
+
+        /** Two hundred to a page. */
+        const val FOLLOWINGS_PAGES = 10
 
         /** Long enough for the prefetch window, short enough that no play reuses a stale signature. */
         const val STREAM_TTL_MS = 60_000L

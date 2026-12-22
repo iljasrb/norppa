@@ -1,8 +1,9 @@
 package app.norppa.ui.screens
 
-import app.norppa.data.model.Track
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.norppa.data.LastPlayed
+import app.norppa.data.LastPlayedStore
 import app.norppa.data.SettingsStore
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Shelf
@@ -26,8 +27,7 @@ import kotlinx.coroutines.withContext
 data class HomeUiState(
     val loading: Boolean = true,
     val shelves: List<Shelf> = emptyList(),
-    /** New tracks from the people this account follows, newest first. */
-    val fresh: List<Track> = emptyList(),
+    val lastPlayed: LastPlayed? = null,
     val message: String? = null,
 )
 
@@ -37,6 +37,7 @@ class HomeViewModel @Inject constructor(
     private val session: SessionStore,
     private val settings: SettingsStore,
     private val db: NorppaDb,
+    private val lastPlayed: LastPlayedStore,
     private val network: NetworkMonitor,
 ) : ViewModel() {
 
@@ -63,6 +64,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             network.online.collect { online -> if (online && failed) refresh() }
         }
+        viewModelScope.launch { lastPlayed.last.collect { rebuild() } }
         viewModelScope.launch {
             db.recentlyPlayed().collect { entities ->
                 localRecents = withContext(Dispatchers.Default) {
@@ -86,7 +88,6 @@ class HomeViewModel @Inject constructor(
     fun refresh() {
         if (refreshJob?.isActive == true) return
         _state.update { it.copy(loading = true, message = null) }
-        loadFresh()
         refreshJob = viewModelScope.launch {
             val selections = attempt { music.homeSelections() }.orEmpty()
             failed = selections.isEmpty()
@@ -129,15 +130,6 @@ class HomeViewModel @Inject constructor(
                 }
             if (!settings.deviceRecents.value) loadServerRecents()
             rebuild(loading = false)
-        }
-    }
-
-    /** The Feed tab's own list, which is kept for a while, so the two do not ask twice. */
-    private fun loadFresh() {
-        if (session.accessToken == null) return
-        viewModelScope.launch {
-            val fresh = attempt { music.followingFeed() }.orEmpty()
-            if (fresh.isNotEmpty()) _state.update { it.copy(fresh = fresh) }
         }
     }
 
@@ -192,6 +184,7 @@ class HomeViewModel @Inject constructor(
             it.copy(
                 loading = loading,
                 shelves = shelves,
+                lastPlayed = latest(recents.firstOrNull()),
                 message = if (!loading && shelves.isEmpty()) {
                     if (network.online.value) "Couldn’t load Home." else "You’re offline."
                 } else {
@@ -201,6 +194,15 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    /**
+     * What was played last here, unless something was played elsewhere since, or before the app
+     * started to remember what a track was played from.
+     */
+    private fun latest(recent: PlayedTrack?): LastPlayed? {
+        val here = lastPlayed.last.value
+        if (recent == null || here != null && (recent.playedAt <= here.at || recent.track.id == here.track.id)) return here
+        return LastPlayed(recent.track, at = recent.playedAt)
+    }
 }
 
 private const val URN_RECENTS = "soundcloud:selections:recently-played"

@@ -11,6 +11,8 @@ object Dimens {
     val listRowHeight = 64.dp
     val thumbnail = 48.dp
     val thumbnailRadius = 6.dp
+    /** For lists that are looked through rather than known by heart: search and the feed. */
+    val largeThumbnail = 60.dp
     val screenPadding = 16.dp
     val shelfCardWidth = 168.dp
     val shelfArtwork = 168.dp
@@ -20,6 +22,7 @@ object Dimens {
     val homeMix = 224.dp
     val homeWideCover = 104.dp
     val heroArtwork = 148.dp
+    val pageCover = 208.dp
     val navBarHeight = 64.dp
     val floatingMargin = 12.dp
     val floatingGap = 8.dp

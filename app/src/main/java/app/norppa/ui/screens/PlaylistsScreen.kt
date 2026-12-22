@@ -44,13 +44,16 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.norppa.data.model.Playlist
+import app.norppa.data.remote.attempt
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.AppMenu
+import app.norppa.ui.components.ChoiceChips
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.PlaylistRow
+import app.norppa.ui.components.SearchField
 import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.SoundCloudPages
 import app.norppa.ui.components.TrackListSkeleton
@@ -72,6 +75,8 @@ data class PlaylistsUiState(
     val createFailed: Boolean = false,
     /** Set once a playlist exists, so the screen can open it. */
     val created: Playlist? = null,
+    /** Playlists, albums and mixes of others that this account liked; null until they are read. */
+    val liked: List<Playlist>? = null,
 )
 
 @HiltViewModel
@@ -84,6 +89,14 @@ class PlaylistsViewModel @Inject constructor(
 
     init {
         load()
+        viewModelScope.launch {
+            library.likedPlaylists.collect { liked -> _state.update { it.copy(liked = liked) } }
+        }
+        viewModelScope.launch {
+            // Read before in this session: the sync would say it is too soon and change nothing.
+            attempt { library.syncLikes(force = library.likedPlaylists.value == null) }
+            _state.update { it.copy(liked = it.liked ?: emptyList()) }
+        }
     }
 
     fun load() {
@@ -122,9 +135,12 @@ fun PlaylistsScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var sortByTitle by rememberSaveable { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
-    val playlists = remember(state.playlists, query, sortByTitle) {
+    var showLiked by rememberSaveable { mutableStateOf(false) }
+    val all = if (showLiked) state.liked.orEmpty() else state.playlists
+    val loading = if (showLiked) state.liked == null else state.loading
+    val playlists = remember(all, query, sortByTitle) {
         val filter = query.trim()
-        val matches = if (filter.isEmpty()) state.playlists else state.playlists.filter {
+        val matches = if (filter.isEmpty()) all else all.filter {
             it.title.contains(filter, ignoreCase = true)
         }
         if (sortByTitle) matches.sortedBy { it.title.lowercase() } else matches
@@ -218,9 +234,19 @@ fun PlaylistsScreen(
             }
         }
 
-        item { LibraryFilterField(query, "Search playlists", onQueryChange = { query = it }) }
-
         item {
+            ChoiceChips(
+                options = listOf(false, true),
+                selected = showLiked,
+                label = { liked -> if (liked) "Liked" else "Yours" },
+                onSelect = { showLiked = it },
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+        }
+
+        item { SearchField(query, "Search playlists", onQueryChange = { query = it }) }
+
+        if (!showLiked) item {
             FilledTonalButton(
                 onClick = { creating = true },
                 modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
@@ -232,10 +258,10 @@ fun PlaylistsScreen(
         }
 
         when {
-            state.loading && state.playlists.isEmpty() -> item { TrackListSkeleton() }
-            state.playlists.isEmpty() -> item { EmptyState("No playlists") }
+            loading && all.isEmpty() -> item { TrackListSkeleton() }
+            all.isEmpty() -> item { EmptyState(if (showLiked) "No liked playlists or albums" else "No playlists") }
             playlists.isEmpty() -> item { EmptyState("No playlists match your search") }
-            else -> items(playlists, key = { it.id }) { playlist ->
+            else -> items(playlists, key = { it.likeKey }) { playlist ->
                 PlaylistRow(playlist, itemMotion()) { actions.openPlaylist(playlist.routeKey) }
             }
         }

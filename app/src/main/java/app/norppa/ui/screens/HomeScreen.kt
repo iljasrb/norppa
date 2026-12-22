@@ -1,7 +1,7 @@
 package app.norppa.ui.screens
 
 import androidx.compose.foundation.layout.Box
-import app.norppa.ui.components.NewTrackCard
+import app.norppa.ui.components.LastPlayedCard
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -27,6 +27,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.R
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
+import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.ArtistShelf
 import app.norppa.ui.components.LargeCovers
 import app.norppa.ui.components.EmptyState
@@ -45,6 +46,8 @@ import app.norppa.ui.theme.itemMotion
 fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val actions = LocalAppActions.current
+    val playback = LocalPlayback.current
+    val playbackState by playback.state.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
     RefreshBox(
         refreshing = state.loading && state.shelves.isNotEmpty(),
@@ -77,11 +80,16 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
                     },
                 ) { SettingsButton(actions.openSettings) }
             }
-            val fresh = state.fresh.firstOrNull()
-            if (fresh != null && state.shelves.isNotEmpty()) {
-                item(key = "new") {
+            state.lastPlayed?.let { last ->
+                item(key = "last-played") {
+                    val isCurrent = playbackState.current?.id == last.track.id
                     Box(itemMotion().padding(bottom = Dimens.shelfGap)) {
-                        NewTrackCard(fresh) { actions.play(state.fresh, 0, true) }
+                        LastPlayedCard(
+                            last = last,
+                            isPlaying = isCurrent && playbackState.isPlaying,
+                            onOpen = last.playlist?.let { { actions.openPlaylist(it.routeKey) } },
+                            onPlay = { if (isCurrent) playback.togglePlayPause() else playback.resume(last) },
+                        )
                     }
                 }
             }

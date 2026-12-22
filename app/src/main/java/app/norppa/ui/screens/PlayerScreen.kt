@@ -538,7 +538,7 @@ fun PlayerScreen(
                         NowPlayingPane(
                             tracks = state.neighbours() ?: Neighbours(null, track, null),
                             smartNames = smartNames,
-                            backdropAnchor = backdropAnchor,
+                            backdropAnchor = backdropAnchor.takeIf { coverBackdrop },
                             options = options,
                             onLike = if (signedIn) ({
                                 // Twice on the cover means "I like this", never "I no longer do".
@@ -591,6 +591,7 @@ private const val PositionTickMs = 500
 private const val SmoothingSnapMs = 3_000f
 
 private val CoverSizeMax = 480.dp
+private val CoverCorner = 24.dp
 private val PlayerSectionGap = 12.dp
 private val PlayerMargin = 16.dp
 private val SeekGap = 16.dp
@@ -599,7 +600,8 @@ private val SeekGap = 16.dp
 private fun NowPlayingPane(
     tracks: Neighbours,
     smartNames: SmartNames?,
-    backdropAnchor: BackdropAnchor,
+    /** Null when the cover has no backdrop to lie on. */
+    backdropAnchor: BackdropAnchor?,
     options: TrackOptions,
     /** Null for a guest: the write needs an account. */
     onLike: (() -> Unit)?,
@@ -627,10 +629,14 @@ private fun NowPlayingPane(
                 ),
                 contentAlignment = Alignment.Center,
             ) {
-                val side = minOf(maxWidth, maxHeight, heightCap, CoverSizeMax)
+                val room = if (backdropAnchor != null) maxWidth else maxWidth - PlayerMargin * 2
+                val side = minOf(room, maxHeight, heightCap, CoverSizeMax)
                 // The taps are taken by the parent of the strip: laid over it they would take the swipes too.
                 Box(
-                    with(backdropAnchor) { Modifier.size(side).anchorsBackdrop() }
+                    // Without a backdrop the strip is as wide as the pane, so that a swiped cover
+                    // leaves over the edge of the screen instead of being cut off at the margin.
+                    (backdropAnchor?.run { Modifier.size(side).anchorsBackdrop() }
+                        ?: Modifier.fillMaxWidth().height(side))
                         .pointerInput(Unit) {
                             detectTapGestures(
                                 onDoubleTap = {
@@ -652,7 +658,9 @@ private fun NowPlayingPane(
                         modifier = Modifier.fillMaxSize().clipToBounds(),
                         state = strip,
                     ) { shown ->
-                        PlayerCover(shown.artwork_url)
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            PlayerCover(shown.artwork_url, dissolves = backdropAnchor != null, Modifier.size(side))
+                        }
                     }
                     HeartBurst(hearts, Modifier.align(Alignment.Center))
                 }
@@ -1344,19 +1352,24 @@ private val PaneColors: ToggleButtonColors
     @Composable get() = ToggleButtonDefaults.colors(
         containerColor = QuietContainer,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-        checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        checkedContainerColor = MaterialTheme.colorScheme.primary,
+        checkedContentColor = MaterialTheme.colorScheme.onPrimary,
     )
 
-/** The cover, edge to edge, dissolving into the blurred copy of itself behind it. */
+/**
+ * The cover. Over a backdrop it [dissolves] into the blurred copy of itself behind it; without one
+ * there is nothing to dissolve into, and it is a plain rounded square.
+ */
 @Composable
-private fun PlayerCover(url: String?) {
+private fun PlayerCover(url: String?, dissolves: Boolean, modifier: Modifier = Modifier) {
     val pixels = with(LocalDensity.current) { 512.dp.roundToPx() }
     val model = ArtworkUrls.at(url, pixels)
     Box(
-        Modifier
-            .fillMaxSize()
-            .fadedEdges(top = 0.24f, bottom = 0.2f)
+        modifier
+            .then(
+                if (dissolves) Modifier.fadedEdges(top = 0.24f, bottom = 0.2f)
+                else Modifier.clip(RoundedCornerShape(CoverCorner)),
+            )
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {

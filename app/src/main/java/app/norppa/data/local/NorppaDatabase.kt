@@ -1,5 +1,6 @@
 package app.norppa.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Embedded
@@ -95,7 +96,27 @@ data class HistoryEntity(
     @PrimaryKey(autoGenerate = true) val rowId: Long = 0L,
     val trackId: Long,
     val playedAt: Long,
+    /** How much of it was heard, or [UNMEASURED] for a play from before the app counted. */
+    @ColumnInfo(defaultValue = "-1") val listenedMs: Long = UNMEASURED,
+) {
+    companion object {
+        const val UNMEASURED = -1L
+    }
+}
+
+/** One play with what the statistics need of its track. */
+data class PlayRow(
+    val trackId: Long,
+    val playedAt: Long,
+    val listenedMs: Long,
+    val title: String,
+    val artist: String,
+    val artworkUrl: String?,
+    val duration: Long,
 )
+
+/** A track of a list that fills itself: enough to count it and draw its cover. */
+data class MixRow(val id: Long, val artworkUrl: String?)
 
 /**
  * How the catalogue spells one act, so a later reading of the same act is written the same way.
@@ -204,7 +225,47 @@ interface NorppaDb {
     suspend fun markPlayed(id: Long, at: Long)
 
     @Insert
-    suspend fun insertPlay(row: HistoryEntity)
+    suspend fun insertPlay(row: HistoryEntity): Long
+
+    /** Never shorter than it was: two saves of one play may land in either order. */
+    @Query("UPDATE play_history SET listenedMs = MAX(listenedMs, :listenedMs) WHERE rowId = :rowId")
+    suspend fun setListened(rowId: Long, listenedMs: Long)
+
+    @Query(
+        "SELECT h.trackId, h.playedAt, h.listenedMs, t.title, t.artist, t.artworkUrl, t.duration " +
+            "FROM play_history h JOIN track_cache t ON t.id = h.trackId ORDER BY h.playedAt"
+    )
+    fun plays(): Flow<List<PlayRow>>
+
+    @Query("SELECT * FROM track_cache WHERE id IN (:ids)")
+    suspend fun tracks(ids: List<Long>): List<TrackEntity>
+
+    /** Everything that says something about the listener's taste: what they liked and what they played. */
+    @Query("SELECT * FROM track_cache WHERE liked = 1 OR id IN (SELECT trackId FROM play_history)")
+    suspend fun ownTracks(): List<TrackEntity>
+
+    @Query(
+        "SELECT t.id, t.artworkUrl FROM play_history h JOIN track_cache t ON t.id = h.trackId " +
+            "WHERE h.listenedMs < 0 OR h.listenedMs >= 30000 GROUP BY t.id HAVING COUNT(*) > 1 " +
+            "ORDER BY COUNT(*) DESC, MAX(h.playedAt) DESC LIMIT 100"
+    )
+    fun mostPlayed(): Flow<List<MixRow>>
+
+    @Query(
+        "SELECT t.id, t.artworkUrl FROM track_cache t JOIN play_history h ON t.id = h.trackId " +
+            "WHERE t.liked = 1 GROUP BY t.id HAVING MAX(h.playedAt) < :before " +
+            "ORDER BY MAX(h.playedAt) LIMIT 100"
+    )
+    fun likedButNotPlayedSince(before: Long): Flow<List<MixRow>>
+
+    @Query("SELECT id, artworkUrl FROM track_cache WHERE liked = 1 AND likedAt >= :since ORDER BY likedAt DESC LIMIT 100")
+    fun likedSince(since: Long): Flow<List<MixRow>>
+
+    @Query(
+        "SELECT id, artworkUrl FROM track_cache WHERE liked = 1 AND playedAt = 0 " +
+            "AND id NOT IN (SELECT trackId FROM play_history) ORDER BY likedAt DESC LIMIT 100"
+    )
+    fun likedButNeverPlayed(): Flow<List<MixRow>>
 
     @Query(
         "SELECT MAX(h.playedAt) AS playedAt, t.id AS t_id, t.title AS t_title, " +
@@ -330,7 +391,7 @@ interface NorppaDb {
         CanonicalArtistEntity::class,
         ScrobbleEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -428,6 +489,13 @@ abstract class NorppaDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `scrobble_lookup` ADD COLUMN `releaseMbid` TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE `scrobble_lookup` ADD COLUMN `releaseTitle` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /** Adds how much of each play was heard. Plays already on file say that nobody measured. */
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `play_history` ADD COLUMN `listenedMs` INTEGER NOT NULL DEFAULT -1")
             }
         }
 

@@ -2,34 +2,25 @@ package app.norppa.ui.screens
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -46,6 +37,8 @@ import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.AppMenu
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.PageHeader
+import app.norppa.ui.components.PlayButtons
+import app.norppa.ui.components.SearchField
 import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.SoundCloudPages
 import app.norppa.ui.components.TrackListSkeleton
@@ -189,19 +182,9 @@ fun LikedTracksScreen(
             }
         }
 
-        item { LibraryFilterField(query, "Search liked tracks", onQueryChange = { query = it }) }
+        item { SearchField(query, "Search liked tracks", onQueryChange = { query = it }) }
 
-        item {
-            FilledTonalButton(
-                onClick = { actions.play(tracks, 0, false) },
-                enabled = tracks.isNotEmpty(),
-                modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
-            ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (query.isBlank()) "Play all" else "Play results")
-            }
-        }
+        item { PlayButtons(tracks, Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp)) { actions.play(it, 0, false) } }
 
         when {
             state.loading && state.tracks.isEmpty() -> item { TrackListSkeleton() }
@@ -218,23 +201,4 @@ fun LikedTracksScreen(
             }
         }
     }
-}
-
-@Composable
-internal fun LibraryFilterField(query: String, label: String, onQueryChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        label = { Text(label) },
-        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-        trailingIcon = if (query.isEmpty()) null else {
-            {
-                IconButton(onClick = { onQueryChange("") }) {
-                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                }
-            }
-        },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding, vertical = 4.dp),
-    )
 }

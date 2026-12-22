@@ -142,6 +142,7 @@ object AppModule {
                 NorppaDatabase.MIGRATION_9_10,
                 NorppaDatabase.MIGRATION_10_11,
                 NorppaDatabase.MIGRATION_11_12,
+                NorppaDatabase.MIGRATION_12_13,
             )
             .build()
 
