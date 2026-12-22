@@ -130,7 +130,7 @@ class WebBridge @Inject constructor(
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     val refresh = sessionRefresh
                     if (refresh != null && trustedPage && view === webView &&
-                        request.url.scheme == "https" && request.url.host == "api-v2.soundcloud.com"
+                        carriesWebSession(request.url.scheme, request.url.host)
                     ) {
                         val header = request.requestHeaders.entries
                             .firstOrNull { it.key.equals("Authorization", ignoreCase = true) }?.value
@@ -255,10 +255,12 @@ class WebBridge @Inject constructor(
         // Signing out clears cookies asynchronously; a page that finishes loading in between must
         // not write a token back into a session the user just ended.
         val previous = session.accessToken ?: return
-        val cookie = CookieManager.getInstance().getCookie("https://soundcloud.com") ?: return
+        val jar = CookieManager.getInstance()
+        val web = webSession(lastRejectedToken) { jar.getCookie(it) }
+        val cookie = web?.cookies ?: jar.getCookie("https://soundcloud.com") ?: return
         if (cookie.isBlank()) return
-        val token = oauthTokenFromCookies(cookie)
-        if (token != null && token != previous && token != lastRejectedToken) {
+        val token = web?.token
+        if (token != null && token != previous) {
             sessionRefresh?.complete(token) ?: session.refreshToken(previous, token)
         }
         if (cookie != session.cookies) session.cookies = cookie
@@ -321,14 +323,15 @@ class WebBridge @Inject constructor(
     }.getOrNull()
 
     /**
-     * What the WebView's cookie jar holds for api-v2: how many cookies, and whether the session
-     * cookie is among them. Values are never read or written down — only the presence, because a
-     * bridge that is signed out is the one failure that looks identical to a broken login.
+     * What the WebView's cookie jar holds: how many cookies api-v2 gets, and whether the web page has
+     * a session cookie, which can be scoped to the page's own host. Values are never written down —
+     * only the presence, because a bridge that is signed out is the one failure that looks identical
+     * to a broken login.
      */
     private fun cookieSnapshot(): Pair<Int, Boolean> = runCatching {
         val raw = CookieManager.getInstance().getCookie(API_HOST).orEmpty()
         val names = raw.split(';').map { it.trim().substringBefore('=') }.filter { it.isNotEmpty() }
-        names.size to names.any { it == "oauth_token" }
+        names.size to (webSession(null) { CookieManager.getInstance().getCookie(it) } != null)
     }.getOrDefault(0 to false)
 
     /**

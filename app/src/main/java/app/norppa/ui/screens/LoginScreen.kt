@@ -59,10 +59,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.R
+import app.norppa.data.remote.carriesWebSession
 import app.norppa.data.remote.decodePageToken
-import app.norppa.data.remote.oauthTokenFromCookies
 import app.norppa.data.remote.oauthTokenFromHeader
 import app.norppa.data.remote.readSoundCloudPageToken
+import app.norppa.data.remote.webSession
 import app.norppa.ui.LocalSession
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -179,20 +180,22 @@ private fun SoundCloudLoginWeb(
     var pageError by remember { mutableStateOf<String?>(null) }
     var visitedUrl by remember { mutableStateOf(SIGNIN_URL) }
 
-    fun cookieToken(): String? = oauthTokenFromCookies(CookieManager.getInstance().getCookie("https://soundcloud.com/"))
-        ?.takeIf { it != rejectedToken }
+    fun cookieSession() = webSession(rejectedToken) { CookieManager.getInstance().getCookie(it) }
+    fun cookieToken(): String? = cookieSession()?.token
 
     fun deliver(token: String) {
         if (token == rejectedToken || !captured.compareAndSet(null, token)) return
         mainHandler.post {
             if (!closed.get() && delivered.compareAndSet(false, true)) {
-                onSession(token, CookieManager.getInstance().getCookie("https://soundcloud.com/"))
+                val cookies = cookieSession()?.takeIf { it.token == token }?.cookies
+                    ?: CookieManager.getInstance().getCookie("https://soundcloud.com/")
+                onSession(token, cookies)
             }
         }
     }
 
     // The session shows up as either the `oauth_token` cookie or the Authorization header the page's
-    // own api-v2 calls carry. Polling catches the first, interception catches the second.
+    // own API calls carry. Polling catches the first, interception catches the second.
     LaunchedEffect(Unit) {
         var done = captured.get() != null
         while (!done) {
@@ -213,7 +216,7 @@ private fun SoundCloudLoginWeb(
                 view: WebView,
                 request: WebResourceRequest,
             ): WebResourceResponse? {
-                if (request.url.scheme == "https" && request.url.host == "api-v2.soundcloud.com") {
+                if (carriesWebSession(request.url.scheme, request.url.host)) {
                     val auth = request.requestHeaders.entries
                         .firstOrNull { it.key.equals("Authorization", ignoreCase = true) }
                         ?.value
