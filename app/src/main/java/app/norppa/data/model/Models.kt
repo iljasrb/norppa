@@ -136,6 +136,8 @@ data class PublisherMetadata(
     val artist: String? = null,
     val album_title: String? = null,
     val isrc: String? = null,
+    /** The title the release was registered under, without what the uploader added to it. */
+    val release_title: String? = null,
 )
 
 @Serializable

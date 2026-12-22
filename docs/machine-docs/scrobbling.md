@@ -30,7 +30,32 @@ keeps it and delivers it. `AudioscrobblerClient.kt`, `ListenBrainzClient.kt` and
 `MusicBrainzClient.kt` are the wire. `TrackNormalizer.kt` holds the lookup cache, the spelling memory and
 the per-account model that the parser reads. `Naming.kt` is the last pass over the finished strings.
 
+## Release info
+
+`publisher_metadata.release_title` is the title the distributor registered. The parser uses it twice:
+
+- it votes on the dash (`releaseTitleSong`): the side it names is the song;
+- it replaces the typed title when one of the two holds the other. A version that only the upload names
+  is kept, and a registered title with another maker's version is not used, because uploaders hang the
+  original's release info on their own edits.
+
+A result title is always `baseTitle` followed by its version credits. The dialogue depends on that.
+
 ## Reading rules
+
+Packaging that is cut before or while the title is read:
+
+- an announcement in front (`Premiere: `, `Free DL: `). The channel then also leaves the release credit;
+- promo, `prod. by X` and a ripped file's `03 ` with no bracket around them;
+- a side or a square bracket that is only a genre (`Genres.kt`), a label or a catalogue number (`[PI06]`);
+- the channel's own name as the last side, and the tail of a title written as a list of piped facts.
+  An act with nothing left beside it keeps its genre word: `Maker - Techno` is a track called Techno.
+
+Acts whose name reads like a list (`Simon & Garfunkel`, `W&W`) are listed in `CompoundActs.kt` and never
+split. An account whose own name is a duo vouches for itself.
+
+`Song - Radio Edit`, `Song - 2012 Remaster` and `Song - Maker Remix` are a song and its version, unless the
+left side is a known act or the uploader.
 
 Separators:
 
@@ -114,6 +139,9 @@ Ownership — whose artist page the scrobble lands on:
   maker, then the account, then the maker;
 - the code cuts decorations only from names of more than two words. It cuts a mined decoration only when
   nothing corroborates the name as typed. `The Velvet Underground` and `Alternative TV` stay whole.
+
+- a cover belongs to its performer: the name after `cover by`, or else whoever put it up. Another name in
+  the bracket is as likely the act being covered (`(Avril Lavigne Metal Cover)`).
 
 ## Scoring
 

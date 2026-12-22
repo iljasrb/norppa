@@ -39,7 +39,6 @@ enum class VersionType(
     REMASTER("Remastered", true),
     DEMO("Demo", true),
     REPRISE("Reprise", true),
-    COVER("Cover", true),
     VERSION("Version", true),
     MIX("Mix", true),
     SPED_UP("Sped Up", true),
@@ -51,6 +50,9 @@ enum class VersionType(
     MASHUP("Mashup", false),
     BLEND("Blend", false),
     FLIP("Flip", false),
+
+    /** Nobody has to clear a cover, but it is the performer's recording and not the writer's. */
+    COVER("Cover", false),
     ;
 
     companion object {
@@ -226,7 +228,8 @@ internal object VersionLexicon {
         alias("Acapella", "acapella", "acappella", "cappella")
         alias("A Cappella", "a cappella", "a capella")
         alias("Demo", "demo")
-        alias("Remastered", "remaster", "remastered")
+        alias("Remastered", "remastered")
+        alias("Remaster", "remaster")
         alias("Reprise", "reprise")
         alias("Cover", "cover")
         alias("Version", "version")
@@ -280,12 +283,23 @@ internal object VersionLexicon {
     /** Promo and platform debris: never part of a title, never part of an artist. */
     val junk: Regex = Regex(
         "\\b(?:free\\s*(?:dl|d/l|download|dwnld)|out\\s*now|support(?:ed)?\\s*by|premiere|premiering|" +
-            "exclusive|promo|hq|320|128|wav|mp3|flac|master(?:ed)?|buy\\s*now|bandcamp|stream\\s*now|" +
+            "exclusive|promo|hq|320|128|wav|mp3|flac|mastered|master(?=\\s*$)|buy\\s*now|bandcamp|stream\\s*now|" +
             "available\\s*now|download|must\\s*listen|listen\\s*now|new\\s*release|released\\s*on|" +
             "played\\s*by|full\\s*song|preview|teaser|snippet|official\\s*(?:audio|video|visuali[sz]er)|" +
             "lyrics?\\s*video|music\\s*video|visuali[sz]er|clip\\s*officiel|for\\s*promotional\\s*use|" +
             "not\\s*for\\s*sale|djm?\\s*set|radio\\s*show|podcast|label\\s*release|" +
-            "\\d{2,3}\\s*kbps|follow|like|repost|share|comment)\\b",
+            "\\d{2,3}\\s*kbps|repost)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * A bracket asking the listener for something: "(follow me)", "(like & share)". The words are only
+     * a request when the bracket opens with them and holds little else, because songs use them too:
+     * "(I Like That)".
+     */
+    private val request: Regex = Regex(
+        "^\\s*(?:please\\s+)?(?:follow|like|share|comment)(?:\\W+(?:and|n|follow|like|share|comment|repost|me|us|for more|" +
+            "@\\S+|on\\s+\\S+))*\\W*$",
         RegexOption.IGNORE_CASE,
     )
 
@@ -416,7 +430,7 @@ internal object VersionLexicon {
         if (emoji.containsMatchIn(segment)) return "emoji"
         if (numberTag.matches(segment)) return "number"
         if (sourceCredit.containsMatchIn(segment)) return "source"
-        if (junk.containsMatchIn(segment)) return "promo"
+        if (junk.containsMatchIn(segment) || request.matches(segment)) return "promo"
         // Uploaders often spell promo labels in mathematical alphabets or full-width Latin.
         if (segment.any { it.isHighSurrogate() || it in '\uFF01'..'\uFF5E' } &&
             junk.containsMatchIn(Normalizer.normalize(segment, Normalizer.Form.NFKC))

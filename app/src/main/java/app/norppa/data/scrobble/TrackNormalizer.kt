@@ -7,6 +7,7 @@ import app.norppa.data.local.FixEntity
 import app.norppa.data.local.LookupEntity
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Track
+import app.norppa.data.scrobble.parse.CompoundActs
 import app.norppa.data.scrobble.parse.Hypothesis
 import app.norppa.data.scrobble.parse.ParseResult
 import app.norppa.data.scrobble.parse.ScrobbleWeights
@@ -156,7 +157,7 @@ class TrackNormalizer @Inject constructor(
     private suspend fun spelledTheRememberedWay(
         identity: ScrobbleIdentity,
         uploader: String,
-    ): ScrobbleIdentity = named(applyMemory(identity, uploader))
+    ): ScrobbleIdentity = named(applyMemory(identity, uploader), uploader)
 
     /**
      * The listener corrected this track. What they typed is kept against the track itself — not
@@ -246,6 +247,7 @@ class TrackNormalizer @Inject constructor(
         publisherArtist = track.publisher_metadata?.artist,
         album = track.publisher_metadata?.album_title,
         genre = track.genre,
+        releaseTitle = track.publisher_metadata?.release_title,
     )
 
     private fun isrcOf(track: Track): String? =
@@ -287,23 +289,8 @@ class TrackNormalizer @Inject constructor(
         "bracketNamesUploader" -> "Version names the uploader"
         "titleIsBareNumber" -> "Song would be only a number"
         "nameCasing" -> "Written like a name"
+        "releaseTitleSong" -> "Song matches the release title"
         else -> name
-    }
-
-    /** The parser alone: every title gets a reading, even if the reading is "leave it as uploaded". */
-    private fun local(parsed: ParseResult, uploadedArtist: String): ScrobbleIdentity {
-        val artist = parsed.artist?.takeIf { it.isNotBlank() } ?: uploadedArtist
-        return named(ScrobbleIdentity(
-            artist = artist.trim(),
-            artistCredits = parsed.artistCredits.ifEmpty { Text.creditNames(artist) },
-            title = parsed.title.trim(),
-            source = if (parsed.artist.isNullOrBlank()) IdentitySource.RAW else parsed.source,
-            version = parsed.version,
-            versionArtists = parsed.versionArtists,
-            finalVersionArtists = parsed.finalVersionArtists,
-            confidence = if (parsed.artist.isNullOrBlank()) 1.0 else parsed.confidence,
-            reasons = parsed.reasons,
-        ))
     }
 
     /**
@@ -355,7 +342,7 @@ class TrackNormalizer @Inject constructor(
         val swap = looksSwapped(parsed, mirror)
         // A plausible dash order can score highly from its shape alone. Verify both orders when
         // neither the account nor the release metadata confirms the selected credit.
-        val uncheckedOrder = mirror != null && !Text.sameLetters(typedArtist, input.uploader.orEmpty()) &&
+        val uncheckedOrder = mirror != null && parsed.hypotheses.first().namesReleaseTitle().not() && !Text.sameLetters(typedArtist, input.uploader.orEmpty()) &&
             !Text.sameLetters(typedArtist, publisher.orEmpty())
         val worth = ScrobbleRules.worthAskingCatalogue(
             isrc, local.confidence, sourceArtist, swap || uncheckedOrder, namedNobody, hasVersion,
@@ -514,7 +501,7 @@ class TrackNormalizer @Inject constructor(
     // recording, so v5 rows — some of which carried duration-only ids — must not be read.
     private fun keyFor(trackId: Long, input: TitleInput, isrc: String?, duration: Long, ambiguous: Boolean): String =
         listOf(input.title, input.uploader, input.publisherArtist, input.album, input.genre, isrc)
-            .joinToString(separator = "", prefix = "recording-v6:$trackId:$duration:$ambiguous:") {
+            .joinToString(separator = "", prefix = "recording-v7:$trackId:$duration:$ambiguous:") {
                 val value = it.orEmpty()
                 "${value.length}:$value"
             }
@@ -607,25 +594,6 @@ class TrackNormalizer @Inject constructor(
         spellings = (spellings ?: emptyMap()) + rows.associate { it.key to it.name }
     }
 
-    /**
-     * The identity as it goes out to a service: plain punctuation, one way of joining collaborations,
-     * and no advertising in either field.
-     *
-     * A listener's own correction is left exactly as typed — a person who fixed a title meant it, and
-     * rewriting their words would be the app arguing with the only witness that was there.
-     */
-    private fun named(identity: ScrobbleIdentity): ScrobbleIdentity {
-        if (identity.source == IdentitySource.OVERRIDE) return identity
-        val artist = Naming.credit(identity.artist).ifEmpty { identity.artist }
-        val title = Naming.title(identity.title).ifEmpty { identity.title }
-        if (artist == identity.artist && title == identity.title) return identity
-        return identity.copy(
-            artist = artist,
-            artistCredits = Text.creditNames(artist),
-            title = title,
-        )
-    }
-
     private sealed interface Cached {
         data class Hit(val identity: ScrobbleIdentity) : Cached
         data object Miss : Cached
@@ -668,9 +636,13 @@ private fun ParseResult.mirroredHypothesis(): Hypothesis? {
     }
 }
 
+/** The release info names the song side of this reading, so which side is which is not a guess. */
+private fun Hypothesis.namesReleaseTitle(): Boolean = (features["releaseTitleSong"] ?: 0.0) >= 1.0
+
 internal fun hasAmbiguousOrder(parsed: ParseResult, input: TitleInput): Boolean {
     val best = parsed.hypotheses.firstOrNull() ?: return false
     val mirror = parsed.mirroredHypothesis() ?: return false
+    if (best.namesReleaseTitle()) return false
     val knownTitleCredit = (best.features["titleIsKnownArtist"] ?: 0.0) > 0.0
     if (best.score - mirror.score >= 0.6 && !knownTitleCredit) return false
     return listOfNotNull(input.uploader, input.publisherArtist).none { supplied ->
@@ -712,4 +684,42 @@ internal fun titleAfterVerdict(
         return verdict.title + typed.removePrefix(baseTitle)
     }
     return typed
+}
+
+/** The parser alone: every title gets a reading, even if the reading is "leave it as uploaded". */
+internal fun local(parsed: ParseResult, uploadedArtist: String): ScrobbleIdentity {
+    val artist = parsed.artist?.takeIf { it.isNotBlank() } ?: uploadedArtist
+    return named(ScrobbleIdentity(
+        artist = artist.trim(),
+        artistCredits = parsed.artistCredits.ifEmpty { Text.creditNames(artist) },
+        title = parsed.title.trim(),
+        source = if (parsed.artist.isNullOrBlank()) IdentitySource.RAW else parsed.source,
+        version = parsed.version,
+        versionArtists = parsed.versionArtists,
+        finalVersionArtists = parsed.finalVersionArtists,
+        confidence = if (parsed.artist.isNullOrBlank()) 1.0 else parsed.confidence,
+        reasons = parsed.reasons,
+    ))
+}
+
+/**
+ * The identity as it goes out to a service: plain punctuation, one way of joining collaborations,
+ * and no advertising in either field.
+ *
+ * A listener's own correction is left exactly as typed — a person who fixed a title meant it, and
+ * rewriting their words would be the app arguing with the only witness that was there.
+ *
+ * @param account the uploader, whose own name may read like two acts and is one.
+ */
+internal fun named(identity: ScrobbleIdentity, account: String = ""): ScrobbleIdentity {
+    if (identity.source == IdentitySource.OVERRIDE) return identity
+    val artist = Naming.credit(identity.artist).ifEmpty { identity.artist }
+    val title = Naming.title(identity.title).ifEmpty { identity.title }
+    val credits = CompoundActs.joinAccount(Text.creditNames(artist), account)
+    if (artist == identity.artist && title == identity.title && credits == identity.artistCredits) return identity
+    return identity.copy(
+        artist = artist,
+        artistCredits = credits,
+        title = title,
+    )
 }

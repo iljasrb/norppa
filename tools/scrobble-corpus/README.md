@@ -5,8 +5,8 @@ track: the artist names it recognises, and the words an account adds to its own 
 nothing it does not read: a table that no longer decides a reading is deleted, not shipped.
 
 Nothing about the person using the app is in it. The corpus is fetched anonymously — public charts,
-public search results, public artist pages — and reduced to six fields per track
-(title, uploader, publisher artist, album, genre, id). Likes, playlists and history are never read.
+public search results, public artist pages — and reduced to a few fields per track
+(title, uploader, release info, genre, length, id). Likes, playlists and history are never read.
 
 ## Rebuilding it
 
@@ -34,6 +34,17 @@ The two-account rule is what keeps a genre word ("Slowed", "Euphoric", "Drift Ph
 vocabulary. It is not enough on its own: the list is 690 KB raw and about 270 KB inside the APK, which
 is the largest single thing in the app. Trimming it means re-running the miner with a higher bar, which
 needs the corpus — `fetch.py` rebuilds it in a few minutes.
+
+## Measuring the reading
+
+```sh
+python3 label.py corpus.json gold.jsonl             # asks Deezer what it files under each ISRC
+SCROBBLE_GOLD=gold.jsonl SCROBBLE_MISSES=misses.tsv \
+    ./gradlew :app:testDebugUnitTest --tests '*CatalogueLabelsEvalTest'
+```
+
+It prints the share of uploads whose act and title are both what the catalogue has, and writes the
+misses of the `dev` half to read. Work on that half only; the `test` half is what to believe.
 
 ## Measured on public data
 

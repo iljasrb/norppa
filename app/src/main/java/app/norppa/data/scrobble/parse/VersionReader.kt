@@ -101,7 +101,8 @@ internal object VersionReader {
     /** Null when the text is not a version credit at all. */
     fun read(text: String): List<VersionCredit> {
         val cleaned = trimEdges(Text.collapse(Text.stripInvisible(text)))
-        if (cleaned.isEmpty()) return emptyList()
+        // "(From "Cars" / Soundtrack Version)" says where the song is from.
+        if (cleaned.isEmpty() || VersionLexicon.sourceCredit.containsMatchIn(cleaned)) return emptyList()
         // "X Remix / Y Edit" is two stages of the same chain.
         val parts = if (CHAIN_SPLIT.containsMatchIn(cleaned)) CHAIN_SPLIT.split(cleaned) else listOf(cleaned)
         // "Maker Remix / Other Edit": a part with no version head of its own is the maker of the part
@@ -141,6 +142,7 @@ internal object VersionReader {
         var head: String? = null
         headIndex.forEachMatch(part) { pattern, at ->
             val phrase = VersionLexicon.headPhrases[pattern]
+            if (isSpeedGarage(part, phrase, at)) return@forEachMatch
             val end = at + phrase.length
             // `head` is compared against itself, and a tie on both end and length is the same phrase:
             // so the later one of two equal candidates is the same candidate.
@@ -187,6 +189,10 @@ internal object VersionReader {
             typeWords = versionWords,
         )
     }
+
+    /** "Speed Garage" is a genre, and its first word is not the "speed" of a sped-up upload. */
+    private fun isSpeedGarage(text: String, phrase: String, at: Int): Boolean =
+        phrase == "speed" && text.startsWith(" garage", at + phrase.length, ignoreCase = true)
 
     /** "by Maker" -> "Maker"; anything else -> null. */
     private fun stripBy(text: String): String? {
@@ -338,7 +344,9 @@ internal object VersionReader {
      */
     private fun canonicalMatches(text: String): List<Pair<String, Int>> {
         val found = mutableListOf<Pair<Int, Int>>()
-        canonicalIndex.forEachMatch(text) { pattern, at -> found += pattern to at }
+        canonicalIndex.forEachMatch(text) { pattern, at ->
+            if (!isSpeedGarage(text, VersionLexicon.canonicalPhrases[pattern], at)) found += pattern to at
+        }
         if (found.isEmpty()) return emptyList()
         if (found.size > 1) found.sortWith(compareBy({ it.first }, { it.second }))
         return found.map { (pattern, at) -> VersionLexicon.canonicalPhrases[pattern] to at }

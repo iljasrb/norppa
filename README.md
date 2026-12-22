@@ -33,11 +33,11 @@ formatting, or no formatting at all. The algorithm repairs that formatting.
 The algorithm uses parsing and weights to find the correct title and the correct artist. It sends the
 advanced data fields to services that accept them, such as ListenBrainz.
 
-The offline parser matches artist and title on 98.2% of held-out MusicBrainz titles and 21.5% of
-479 catalogue-verified SoundCloud uploads, mostly remixes and edits. The two numbers measure
-different things: the MusicBrainz set is synthesised from catalogue rows in a few title templates,
-while the 479 uploads are real SoundCloud titles verified against Deezer and MusicBrainz — the
-second number is the one that reflects production reality. norppa does not use user data
+Before it asks any catalogue, the parser gets both the artist and the title right on 86.9% of 1,424
+public SoundCloud uploads, and on 85.2% of the half that was kept aside while the rules were written.
+"Right" is what Deezer files under the same ISRC; many of the misses are the catalogue leaving out a
+"Radio Edit" that the release itself names. Uploads without an ISRC, such as most bootlegs, are not in
+that number. norppa does not use user data
 to train the model. An opt-in for training may come in the future.
 
 The feature is on by default and it uses the MusicBrainz API. You can turn it off in the scrobbling

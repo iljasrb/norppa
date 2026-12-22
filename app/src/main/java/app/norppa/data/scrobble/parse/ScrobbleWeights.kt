@@ -61,6 +61,11 @@ internal data class ScrobbleWeights(
     val titleIsBareNumber: Double = -2.5,
     /** The side keeps ordinary word casing, as names do. */
     val nameCasing: Double = 0.3,
+    /**
+     * The song side is the title the release was registered under, or the act side is. The distributor
+     * wrote it knowing which was which, so it settles the dash against every guess above.
+     */
+    val releaseTitleSong: Double = 4.0,
 ) {
     /**
      * The names the feature map uses, in one place so the trainer and the reader cannot drift.
@@ -92,6 +97,7 @@ internal data class ScrobbleWeights(
         "bracketNamesUploader" to bracketNamesUploader,
         "titleIsBareNumber" to titleIsBareNumber,
         "nameCasing" to nameCasing,
+        "releaseTitleSong" to releaseTitleSong,
     )
 
     companion object {
@@ -123,6 +129,7 @@ internal data class ScrobbleWeights(
                 bracketNamesUploader = get("bracketNamesUploader", d.bracketNamesUploader),
                 titleIsBareNumber = get("titleIsBareNumber", d.titleIsBareNumber),
                 nameCasing = get("nameCasing", d.nameCasing),
+                releaseTitleSong = get("releaseTitleSong", d.releaseTitleSong),
             )
         }
     }

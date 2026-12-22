@@ -10,6 +10,8 @@ internal data class TitleInput(
     val publisherArtist: String? = null,
     val album: String? = null,
     val genre: String? = null,
+    /** The title the release was registered under. Set by the distributor, so it carries no packaging. */
+    val releaseTitle: String? = null,
 )
 
 /** What the parser decided, with the reasoning that decided it. */

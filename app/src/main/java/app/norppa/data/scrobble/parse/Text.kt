@@ -48,6 +48,17 @@ internal object Text {
     fun stripInvisible(text: String): String = INVISIBLE.replace(text, "")
 
     /**
+     * Letters drawn as mathematical symbols or full-width forms, written plainly: "𝐬𝐥𝐨𝐰𝐞𝐝" is "slowed".
+     * Only those two blocks, because the same normalisation would rewrite marks that belong to a name.
+     */
+    fun plainLetters(text: String): String {
+        if (text.none { it.isHighSurrogate() || it in '\uFF10'..'\uFF5A' }) return text
+        return STYLED.replace(text) { Normalizer.normalize(it.value, Normalizer.Form.NFKC) }
+    }
+
+    private val STYLED = Regex("[\\x{1D400}-\\x{1D7FF}\\uFF10-\\uFF19\\uFF21-\\uFF3A\\uFF41-\\uFF5A]+")
+
+    /**
      * Letters that look like Latin ones but are not: "MAKΛR" with a Greek capital lambda, Cyrillic
      * "А" in "MАKER". Uploaders use them for style, and an unfixed fold makes the same act two acts.
      */
@@ -313,9 +324,11 @@ internal object Text {
      * the credit order the uploader typed.
      */
     fun creditNames(name: String): List<String> {
-        val parts = CREDIT_NAME_SPLIT.split(name)
-            // A trailing "." is the feat marker's, not the name's ("feat. X" splits into "X").
-            .map { it.trim(' ', ',', ';', '.') }
+        val parts = CompoundActs.protecting(name) { CREDIT_NAME_SPLIT.split(it) }
+            // A leading ". " is the feat marker's ("feat. X" splits into ". X"). One that closes a
+            // name is the name's own: "The Notorious B.I.G.".
+            .map { it.trim(' ', ',', ';').let { act -> if (act.startsWith(". ")) act.drop(2).trim() else act } }
+            .filter { it != "." }
             .filter { it.isNotEmpty() }
         // A name that is nothing but a separator ("vs", "&") splits into nothing, and an artist with
         // no credits at all is sent to the services as an artist with no name to look up. The name

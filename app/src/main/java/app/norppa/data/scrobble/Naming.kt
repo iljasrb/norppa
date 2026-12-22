@@ -1,5 +1,6 @@
 package app.norppa.data.scrobble
 
+import app.norppa.data.scrobble.parse.CompoundActs
 import app.norppa.data.scrobble.parse.Text
 
 /**
@@ -78,7 +79,7 @@ internal object Naming {
 
     /** "A, B & C" → "A & B & C": every way of joining several acts, joined one way. */
     private fun joinActs(text: String): String {
-        val acts = ACT_JOINER.split(text).map { it.trim() }.filter { it.isNotEmpty() }
+        val acts = CompoundActs.protecting(text) { ACT_JOINER.split(it) }.map { it.trim() }.filter { it.isNotEmpty() }
         return if (acts.size <= 1) text.trim() else acts.joinToString(" & ")
     }
 

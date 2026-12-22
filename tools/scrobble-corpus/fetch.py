@@ -2,8 +2,8 @@
 """Harvest a corpus of public SoundCloud tracks for the shipped scrobble model.
 
 Anonymous on purpose: no OAuth token, no cookies, no likes, no playlists, no account of any kind.
-Only public charts, public search results and public artist pages, reduced to the six fields the
-rules learn from.
+Only public charts, public search results and public artist pages, reduced to the fields the rules
+learn from and are measured on.
 
     python3 fetch.py corpus.json          # ~30k tracks, a few minutes, then:
     SCROBBLE_CORPUS=corpus.json ./gradlew :app:testDebugUnitTest \
@@ -68,9 +68,9 @@ def slim(t):
     return {
         "id": t["id"], "title": t.get("title") or "",
         "user": {"id": user.get("id"), "username": user["username"]},
-        "publisher_metadata": {"artist": pm.get("artist"), "album_title": pm.get("album_title")}
-            if pm.get("artist") or pm.get("album_title") else None,
-        "genre": t.get("genre"), "duration": t.get("duration"),
+        "publisher_metadata": {k: pm.get(k) for k in ("artist", "album_title", "release_title", "isrc")}
+            if pm.get("artist") or pm.get("album_title") or pm.get("isrc") else None,
+        "genre": t.get("genre"), "duration": t.get("full_duration") or t.get("duration"),
     }
 
 added_since_save = 0
