@@ -64,8 +64,12 @@ data class CastState(
     val hasEnded: Boolean = false,
     val error: CastError? = null,
     val mediaGeneration: Long = 0L,
-    val trackId: Long? = null,
+    /** What the receiver was last asked to play. */
+    val media: CastMedia? = null,
 ) {
+    val trackId: Long?
+        get() = media?.trackId
+
     val isConnected: Boolean
         get() = status == CastConnectionStatus.CONNECTED && device != null
 }
@@ -121,5 +125,5 @@ internal fun CastState.afterDisconnect(
         device = null,
         error = error,
         mediaGeneration = mediaGeneration,
-        trackId = null,
+        media = null,
     )

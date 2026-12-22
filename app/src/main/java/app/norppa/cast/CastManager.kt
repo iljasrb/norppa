@@ -184,7 +184,7 @@ class CastManager @Inject constructor(
                     device = device,
                     volume = volume.coerceIn(0f, 1f),
                     mediaGeneration = nextMediaGeneration,
-                    trackId = media.trackId,
+                    media = media,
                 )
             if (!isCastable(media)) {
                 _state.value = CastState(error = CastError.UNSUPPORTED_STREAM, mediaGeneration = nextMediaGeneration)
@@ -242,7 +242,7 @@ class CastManager @Inject constructor(
                         volume = nextSession.state.value.volume,
                         hasEnded = false,
                         error = null,
-                        trackId = media.trackId,
+                        media = media,
                     )
                 observeSessionState(nextSession, device, nextMediaGeneration)
                 if (autoplay) watchStreamRequest(nextProxy, nextMediaGeneration)
@@ -327,7 +327,7 @@ class CastManager @Inject constructor(
                             hasEnded = false,
                             error = null,
                             mediaGeneration = nextMediaGeneration,
-                            trackId = media.trackId,
+                            media = media,
                         )
                     observeSessionState(activeSession, device, nextMediaGeneration)
                     if (autoplay) watchStreamRequest(activeProxy, nextMediaGeneration)

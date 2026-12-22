@@ -12,7 +12,16 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import app.norppa.MainActivity
+import app.norppa.cast.CastConnectionStatus
+import app.norppa.cast.CastManager
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -20,8 +29,11 @@ class PlaybackService : MediaSessionService() {
 
     @Inject lateinit var mediaSourceFactory: MediaSource.Factory
     @Inject lateinit var commands: QueueCommands
+    @Inject lateinit var cast: CastManager
 
     private var mediaSession: MediaSession? = null
+    private var localPlayer: Player? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
         super.onCreate()
@@ -48,11 +60,27 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        mediaSession = MediaSession.Builder(this, QueuePlayer(player, commands))
+        val local = QueuePlayer(player, commands)
+        val remote = QueuePlayer(CastSessionPlayer(cast, commands, scope), commands)
+        localPlayer = local
+        val session = MediaSession.Builder(this, local)
             .setSessionActivity(sessionActivity)
             .build()
+        mediaSession = session
 
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build())
+
+        // The session fronts whichever player is making the sound. A first connection keeps the
+        // local one until the receiver is up; moving between receivers keeps the remote one.
+        scope.launch {
+            cast.state.map { it.status }.distinctUntilChanged().collect { status ->
+                when (status) {
+                    CastConnectionStatus.CONNECTED -> session.player = remote
+                    CastConnectionStatus.DISCONNECTED -> session.player = local
+                    CastConnectionStatus.CONNECTING -> Unit
+                }
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -65,11 +93,11 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        mediaSession?.run {
-            player.release()
-            release()
-        }
+        scope.cancel()
+        mediaSession?.release()
         mediaSession = null
+        localPlayer?.release()
+        localPlayer = null
         super.onDestroy()
     }
 }

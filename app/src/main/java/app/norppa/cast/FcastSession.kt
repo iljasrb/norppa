@@ -228,6 +228,10 @@ internal class FcastSession(
     override suspend fun setVolume(volume: Float) =
         withContext(Dispatchers.IO) {
             send(OPCODE_SET_VOLUME, buildJsonObject { put("volume", volume.toDouble()) }.toString())
+            // Not every receiver echoes a sender's own change back as a volume update.
+            synchronized(mediaStateLock) {
+                if (!closed) _state.value = _state.value.copy(volume = volume)
+            }
         }
 
     override suspend fun stop() =

@@ -12,6 +12,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -176,16 +178,17 @@ class PlaybackConnection @Inject constructor(
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _state.update { it.copy(isPlaying = isPlaying) }
             updateTicker()
+            if (localInCharge()) _state.update { it.copy(isPlaying = isPlaying) }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            _state.update { it.copy(playWhenReady = playWhenReady) }
+            if (localInCharge()) _state.update { it.copy(playWhenReady = playWhenReady) }
             if (!playWhenReady && !keepForActivity) mainScope.launch { releaseIfIdle() }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (!localInCharge()) return
             _state.update {
                 it.copy(
                     buffering = playbackState == Player.STATE_BUFFERING,
@@ -207,6 +210,7 @@ class PlaybackConnection @Inject constructor(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (!localInCharge()) return
             val player = controller ?: return
             val logical = windowStart + player.currentMediaItemIndex
             if (logical in queue.indices) index = logical
@@ -219,6 +223,7 @@ class PlaybackConnection @Inject constructor(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (!localInCharge()) return
             eventLog.diagnostic(DiagnosticEvent.PLAYER_ERROR, code = error.errorCode)
             val player = controller ?: return
             val item = player.currentMediaItemIndex
@@ -267,6 +272,19 @@ class PlaybackConnection @Inject constructor(
     private var lastCastPositionMs = 0L
     private var lastCastPlaying = false
 
+    /** The cast session is over, but the local player has not been given its track back yet. */
+    private var resumingLocal = false
+
+    /**
+     * Whether what [controller] reports is the local player's own playback. While casting, the
+     * session fronts the receiver instead, and [onCastStateChanged] already speaks for that.
+     */
+    private fun localInCharge(): Boolean =
+        !resumingLocal && !cast.state.value.isConnected && controller?.frontsReceiver() != true
+
+    private fun MediaController.frontsReceiver(): Boolean =
+        deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE
+
     fun connect() {
         if (controller != null || pendingController != null) return
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
@@ -301,7 +319,7 @@ class PlaybackConnection @Inject constructor(
     private var ticker: Job? = null
 
     private fun updateTicker() {
-        if (controller?.isPlaying != true) {
+        if (controller?.isPlaying != true || !localInCharge()) {
             ticker?.cancel()
             ticker = null
             return
@@ -311,7 +329,7 @@ class PlaybackConnection @Inject constructor(
             while (isActive) {
                 delay(500)
                 val c = controller ?: continue
-                if (!c.isPlaying) continue
+                if (!c.isPlaying || !localInCharge()) continue
                 val position = c.currentPosition.coerceAtLeast(0L)
                 val duration = c.duration
                 if (uiVisible) {
@@ -360,13 +378,13 @@ class PlaybackConnection @Inject constructor(
 
     private fun sync(refreshAudio: Boolean = false) {
         val c = controller ?: return
-        // While casting the receiver owns position and transport state; the paused local player's
-        // stale numbers must not overwrite what the cast collector published.
-        val casting = cast.state.value.isConnected
+        // While casting the receiver owns position and transport state, and the cast collector
+        // publishes them; the controller's copy must not overwrite that.
+        val casting = !localInCharge()
         val track = queue.getOrNull(index)
         _state.update {
             val audio = when {
-                refreshAudio && c.currentMediaItem?.mediaId == track?.id?.toString() -> readAudioStats(c)
+                refreshAudio && !casting && c.currentMediaItem?.mediaId == track?.id?.toString() -> readAudioStats(c)
                 it.current?.id == track?.id && it.index == index -> it.audio
                 else -> null
             }
@@ -881,15 +899,34 @@ class PlaybackConnection @Inject constructor(
         val track = queue.getOrNull(index) ?: return
         val position = lastCastPositionMs.coerceAtLeast(0L)
         val wasPlaying = lastCastPlaying
+        resumingLocal = true
         mainScope.launch {
-            val c = awaitController() ?: return@launch
-            val stream = withContext(Dispatchers.IO) { music.resolveStream(track) } ?: return@launch
-            generation++
-            windowStart = index
-            c.setMediaItems(listOf(track.toMediaItem(stream)), 0, position)
-            c.prepare()
-            if (wasPlaying) c.play() else c.pause()
-            sync()
+            try {
+                val c = awaitController() ?: return@launch
+                val stream = withContext(Dispatchers.IO) { music.resolveStream(track) } ?: return@launch
+                awaitLocalPlayer(c)
+                generation++
+                windowStart = index
+                resumingLocal = false
+                c.setMediaItems(listOf(track.toMediaItem(stream)), 0, position)
+                c.prepare()
+                if (wasPlaying) c.play() else c.pause()
+            } finally {
+                resumingLocal = false
+                sync()
+                updateTicker()
+                releaseIfIdle()
+            }
+        }
+    }
+
+    /**
+     * The service swaps the session back to the local player on its own schedule. Until [c] has
+     * seen that, it silently drops playlist changes, which the receiver does not accept.
+     */
+    private suspend fun awaitLocalPlayer(c: MediaController) {
+        withTimeoutOrNull(3_000) {
+            while (c.frontsReceiver() || !c.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) delay(20)
         }
     }
 
@@ -1160,7 +1197,7 @@ class PlaybackConnection @Inject constructor(
     }
 
     private fun releaseIfIdle() {
-        if (keepForActivity || resolvingAheadFor == generation) return
+        if (keepForActivity || resumingLocal || resolvingAheadFor == generation) return
         val previous = controller
         if (previous?.playWhenReady == true && previous.playbackState != Player.STATE_ENDED) return
         val pending = pendingController
