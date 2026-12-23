@@ -22,9 +22,7 @@ import javax.inject.Singleton
 /**
  * Turns playback into scrobbles.
  *
- * The accounting is deliberately dumb: [sample] is called on the playback ticker, and only the part of
- * a position step that looks like a tick is counted as listening. A pause stops the samples, a seek
- * shows up as a step that is too big (or negative) to count, and neither can inflate a play.
+ * [sample] is called on the playback ticker, and [PlayCount] turns the positions into time heard.
  *
  * A scrobble is submitted once, when [settings]'s threshold has been reached — by default half the
  * track, at most four minutes, which is Last.fm's rule. Tracks under thirty seconds never count.
@@ -43,8 +41,7 @@ class Scrobbler @Inject constructor(
 
     // Touched from the main thread only: PlaybackConnection's listener and ticker.
     private var current: Track? = null
-    private var playedMs = 0L
-    private var lastPositionMs = 0L
+    private var play = PlayCount()
     private var startedAt = 0L
     private var submitted = false
     private var nowPlayingSent = false
@@ -61,8 +58,7 @@ class Scrobbler @Inject constructor(
         if (!submitted) catalogueWarmup?.cancel()
         catalogueWarmup = null
         current = track
-        playedMs = 0L
-        lastPositionMs = 0L
+        play = PlayCount()
         startedAt = 0L
         submitted = false
         nowPlayingSent = false
@@ -102,21 +98,10 @@ class Scrobbler @Inject constructor(
             onTrackChanged(null)
             return
         }
-        if (current?.id != track.id) {
-            startNewPlay(track)
-        } else if (positionMs + TICK_MS < lastPositionMs) {
-            // Repeated on purpose, or dragged back to the start: that is a new play of the same track,
-            // not a seek inside the old one.
-            startNewPlay(track)
-        }
-        if (!isPlaying) {
-            lastPositionMs = positionMs
-            return
-        }
+        if (current?.id != track.id || play.startsAgainAt(positionMs)) startNewPlay(track)
+        play.moveTo(positionMs, isPlaying)
+        if (!isPlaying) return
         if (startedAt == 0L) startedAt = System.currentTimeMillis() / 1000
-        val delta = positionMs - lastPositionMs
-        lastPositionMs = positionMs
-        if (delta in 1..TICK_MS) playedMs += delta
         // The master switch gates the whole feature: off means nothing is sent at all.
         if (!settings.scrobblingEnabled.value) {
             catalogueWarmup?.cancel()
@@ -129,10 +114,10 @@ class Scrobbler @Inject constructor(
         }
         val duration = track.playedLengthMs().takeIf { it > 0 } ?: durationMs
         if (submitted || duration < MIN_TRACK_MS) return
-        if (playedMs >= thresholdMs(duration)) {
+        if (play.listenedMs >= thresholdMs(duration)) {
             submitted = true
             send(track, startedAt)
-        } else if (playedMs >= CATALOGUE_WARMUP_MS && catalogueWarmup == null &&
+        } else if (play.listenedMs >= CATALOGUE_WARMUP_MS && catalogueWarmup == null &&
             settings.smartScrobble.value && outbox.hasDestination()
         ) {
             catalogueWarmup = scope.launch(Dispatchers.IO) {
@@ -154,7 +139,7 @@ class Scrobbler @Inject constructor(
         if (!settings.scrobblingEnabled.value) return
         if (submitted || startedAt == 0L) return
         val duration = track.playedLengthMs()
-        if (duration >= MIN_TRACK_MS && playedMs >= thresholdMs(duration)) {
+        if (duration >= MIN_TRACK_MS && play.listenedMs >= thresholdMs(duration)) {
             submitted = true
             send(track, startedAt)
         }
@@ -290,9 +275,6 @@ class Scrobbler @Inject constructor(
 
     private companion object {
         const val TAG = "NorppaScrobble"
-
-        /** One position step this short is a tick of the player, not a jump. */
-        const val TICK_MS = 2_000L
 
         /** Last.fm's floor: a play shorter than this is never a scrobble. */
         const val MIN_TRACK_MS = 30_000L
