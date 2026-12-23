@@ -1,5 +1,7 @@
 package app.norppa.ui.screens
 
+import app.norppa.ui.components.Posters
+import app.norppa.ui.components.StationShelf
 import androidx.compose.foundation.layout.Box
 import app.norppa.ui.components.LastPlayedCard
 import androidx.compose.foundation.Image
@@ -97,7 +99,6 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
                 item(key = "header-${shelf.key}") {
                     SectionHeader(
                         shelf.title,
-                        subtitle = shelf.subtitle,
                         modifier = itemMotion().padding(top = if (index == 0) 0.dp else Dimens.shelfGap, bottom = 4.dp),
                     )
                 }
@@ -107,20 +108,18 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
                             tracks = shelf.tracks,
                             onPlay = { index -> actions.play(shelf.tracks, index, true) },
                         )
-                        shelf.key.startsWith(URN_MIXES) && shelf.playlists.size > 2 ->
+                        // Their covers have the name on them.
+                        (shelf.key.startsWith(URN_MIXES) || shelf.key.startsWith(URN_BUZZING)) && shelf.playlists.size > 2 ->
                             LargeCovers(shelf.playlists, actions.openPlaylist)
                         shelf.key.startsWith(URN_MADE_FOR_YOU) && shelf.playlists.size <= 3 && shelf.playlists.isNotEmpty() ->
                             WideCards(shelf.playlists, actions.openPlaylist)
-                        shelf.playlists.isNotEmpty() -> PlaylistShelf(
-                            playlists = shelf.playlists,
-                            // "Discover with Stations" cards are stations in the official app: tapping
-                            // one starts an endless mix, it does not open a fixed track list.
-                            onOpen = if (shelf.key.startsWith(URN_ARTIST_STATIONS)) {
-                                { key -> actions.openStation(key) }
-                            } else {
-                                actions.openPlaylist
-                            },
-                        )
+                        // "Discover with Stations" cards are stations in the official app: tapping
+                        // one starts an endless mix, it does not open a fixed track list.
+                        shelf.key.startsWith(URN_ARTIST_STATIONS) && shelf.playlists.isNotEmpty() ->
+                            StationShelf(shelf.playlists, actions.openStation)
+                        (shelf.key.startsWith(URN_MORE) || shelf.key.startsWith(URN_CURATED)) && shelf.playlists.isNotEmpty() ->
+                            Posters(shelf.playlists, actions.openPlaylist)
+                        shelf.playlists.isNotEmpty() -> PlaylistShelf(shelf.playlists, actions.openPlaylist)
                         else -> ArtistShelf(
                             artists = shelf.artists,
                             onOpen = actions.openArtist,
@@ -130,7 +129,7 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
             }
 
             if (state.loading && state.shelves.isEmpty()) {
-                item { ShelvesSkeleton() }
+                item(key = "skeleton") { ShelvesSkeleton(itemMotion()) }
             }
             if (!state.loading && state.shelves.isEmpty()) {
                 item {
@@ -145,5 +144,8 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
 }
 
 private const val URN_ARTIST_STATIONS = "soundcloud:selections:artist-stations"
+private const val URN_BUZZING = "soundcloud:selections:buzzing"
+private const val URN_CURATED = "soundcloud:selections:curated"
+private const val URN_MORE = "soundcloud:selections:personalized-tracks"
 private const val URN_MIXES = "soundcloud:selections:your-moods"
 private const val URN_MADE_FOR_YOU = "soundcloud:selections:made-for-you"

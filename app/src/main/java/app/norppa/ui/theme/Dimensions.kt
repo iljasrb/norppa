@@ -14,19 +14,26 @@ object Dimens {
     /** For lists that are looked through rather than known by heart: search and the feed. */
     val largeThumbnail = 60.dp
     val screenPadding = 16.dp
-    val shelfCardWidth = 168.dp
-    val shelfArtwork = 168.dp
+    val shelfArtwork = 148.dp
+    val shelfStation = 128.dp
+    val shelfAvatar = 96.dp
+    val shelfPoster = 136.dp
+    val shelfPosterHeight = 190.dp
     val shelfCorner = 22.dp
     val homeHero = 232.dp
+    val homeHeroWide = 168.dp
     val homeTile = 60.dp
     val homeMix = 224.dp
     val homeWideCover = 104.dp
     val heroArtwork = 148.dp
     val pageCover = 208.dp
+    val pageCoverWide = 148.dp
     val navBarHeight = 64.dp
     val floatingMargin = 12.dp
     val floatingGap = 8.dp
     val headerHeight = 64.dp
+    /** The tabs, when they stand at the side. */
+    val railWidth = 72.dp
     val shelfGap = 24.dp
     /** Between cards that belong to one group. */
     val cardGap = 12.dp

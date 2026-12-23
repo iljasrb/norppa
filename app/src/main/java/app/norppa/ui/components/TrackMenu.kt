@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -78,6 +79,8 @@ fun TrackMenuSheet(
     onDownload: (() -> Unit)? = null,
     downloaded: Boolean = false,
     onShare: (() -> Unit)? = null,
+    onBlock: (() -> Unit)? = null,
+    blocked: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -138,6 +141,9 @@ fun TrackMenuSheet(
                 MenuAction(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to playlist", it)
             }
             onOpenArtist?.let { MenuAction(Icons.Filled.Person, "Go to artist", it) }
+            onBlock?.let {
+                MenuAction(Icons.Filled.Block, if (blocked) "Allow this artist again" else "Don’t play this artist", it)
+            }
         }
     }
 }

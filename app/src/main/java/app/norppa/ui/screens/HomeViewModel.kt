@@ -62,7 +62,7 @@ class HomeViewModel @Inject constructor(
         refresh()
         // Opened without a connection: the shelves come in as soon as there is one.
         viewModelScope.launch {
-            network.online.collect { online -> if (online && failed) refresh() }
+            network.soundCloud.collect { ready -> if (ready && failed) refresh() }
         }
         viewModelScope.launch { lastPlayed.last.collect { rebuild() } }
         viewModelScope.launch {
@@ -186,7 +186,11 @@ class HomeViewModel @Inject constructor(
                 shelves = shelves,
                 lastPlayed = latest(recents.firstOrNull()),
                 message = if (!loading && shelves.isEmpty()) {
-                    if (network.online.value) "Couldn’t load Home." else "You’re offline."
+                    when {
+                        !network.online.value -> "You’re offline."
+                        network.heldBack -> "SoundCloud is limiting requests. Home will load by itself."
+                        else -> "Couldn’t load Home."
+                    }
                 } else {
                     null
                 },

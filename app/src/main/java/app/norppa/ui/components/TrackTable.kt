@@ -60,7 +60,7 @@ fun TrackTableRow(
         )
         Spacer(Modifier.width(12.dp))
         Box {
-            Artwork(track.artwork_url, 40.dp, radius = 10.dp)
+            Artwork(track.artwork_url, 40.dp, radius = Dimens.thumbnailRadius)
             if (isCurrent) {
                 Box(
                     Modifier

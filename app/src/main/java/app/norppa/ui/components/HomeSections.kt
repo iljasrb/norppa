@@ -49,18 +49,19 @@ import app.norppa.data.model.Track
 import app.norppa.ui.theme.Dimens
 import coil.compose.AsyncImage
 
-private const val COLUMNS = 2
-private const val ROWS = 3
 private val TileGap = 8.dp
 private val TileShape = RoundedCornerShape(16.dp)
 
-/** Tracks as small tiles, two across and three down; more of them are a swipe to the side. */
+/** Tracks as small tiles, two across and three down (three and two in a wide window); more of them are a swipe to the side. */
 @Composable
 fun TrackTiles(tracks: List<Track>, onPlay: (Int) -> Unit) {
-    val perPage = COLUMNS * ROWS
+    val wide = isWide()
+    val columns = if (wide) 3 else 2
+    val most = if (wide) 2 else 3
+    val perPage = columns * most
     // Only full pages after the first: a last page of one tile is a page of nothing.
     val pages = (tracks.size / perPage).coerceAtLeast(1)
-    val rows = if (tracks.size >= perPage) ROWS else (tracks.size + COLUMNS - 1) / COLUMNS
+    val rows = if (tracks.size >= perPage) most else (tracks.size + columns - 1) / columns
     HorizontalPager(
         state = rememberPagerState { pages },
         contentPadding = PaddingValues(horizontal = Dimens.screenPadding),
@@ -70,8 +71,8 @@ fun TrackTiles(tracks: List<Track>, onPlay: (Int) -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(TileGap)) {
             repeat(rows) { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(TileGap)) {
-                    repeat(COLUMNS) { column ->
-                        val index = page * perPage + row * COLUMNS + column
+                    repeat(columns) { column ->
+                        val index = page * perPage + row * columns + column
                         val track = tracks.getOrNull(index)
                         if (track == null) {
                             Spacer(Modifier.weight(1f))
@@ -96,21 +97,13 @@ private fun TrackTile(track: Track, modifier: Modifier, onPlay: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Artwork(track.artwork_url, Dimens.homeTile, radius = 0.dp)
-        Column(Modifier.padding(horizontal = 10.dp)) {
-            Text(
-                track.title,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                track.artist,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            track.title,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp),
+        )
     }
 }
 
@@ -125,10 +118,12 @@ fun LargeCovers(playlists: List<Playlist>, onOpen: (String) -> Unit) {
         flingBehavior = rememberSnapFlingBehavior(scroll, SnapPosition.Start),
     ) {
         items(playlists, key = { it.routeKey }) { playlist ->
+            val link = rememberCoverLink(playlistCover(playlist.routeKey), playlist.artwork_url, Dimens.homeMix, Dimens.shelfCorner)
             Artwork(
                 playlist.artwork_url,
                 Dimens.homeMix,
-                Modifier
+                link.cover
+                    .then(link.touch)
                     .springyClickable { onOpen(playlist.routeKey) }
                     .semantics {
                         contentDescription = playlist.title
@@ -148,42 +143,67 @@ fun WideCards(playlists: List<Playlist>, onOpen: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(TileGap),
     ) {
         playlists.forEach { playlist ->
+            val link = rememberCoverLink(playlistCover(playlist.routeKey), playlist.artwork_url, Dimens.homeWideCover, 0.dp)
             Row(
-                Modifier
+                link.touch
                     .fillMaxWidth()
                     .springyClickable { onOpen(playlist.routeKey) }
                     .clip(RoundedCornerShape(Dimens.shelfCorner))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Artwork(playlist.artwork_url, Dimens.homeWideCover, radius = 0.dp)
-                Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-                    Text(
-                        playlist.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (playlist.track_count > 0) {
-                        Text(
-                            if (playlist.track_count == 1) "1 track" else "${playlist.track_count} tracks",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                Artwork(playlist.artwork_url, Dimens.homeWideCover, link.cover, radius = 0.dp)
+                Text(
+                    playlist.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
+                )
             }
         }
     }
 }
 
-/** What the last played thing is, in a word. */
-private fun kindOf(playlist: Playlist?): String = when {
-    playlist == null -> "Song"
-    playlist.isSystem -> if ("stations" in playlist.urn.orEmpty()) "Station" else "Mix"
-    playlist.isAlbum -> "Album"
-    else -> "Playlist"
+/** Tall covers with the name on them, for what SoundCloud thinks will be liked. */
+@Composable
+fun Posters(playlists: List<Playlist>, onOpen: (String) -> Unit) {
+    val pixels = with(LocalDensity.current) { Dimens.shelfPosterHeight.roundToPx() }
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = Dimens.screenPadding),
+        horizontalArrangement = Arrangement.spacedBy(TileGap),
+    ) {
+        items(playlists.size) { index ->
+            val playlist = playlists[index]
+            Box(
+                Modifier
+                    .size(Dimens.shelfPoster, Dimens.shelfPosterHeight)
+                    .springyClickable { onOpen(playlist.routeKey) }
+                    .clip(RoundedCornerShape(Dimens.shelfCorner))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            ) {
+                AsyncImage(
+                    model = ArtworkUrls.at(playlist.artwork_url, pixels),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Text(
+                    playlist.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))))
+                        .padding(start = 12.dp, end = 12.dp, top = 40.dp, bottom = 12.dp),
+                )
+            }
+        }
+    }
 }
 
 /**
@@ -202,7 +222,7 @@ fun LastPlayedCard(last: LastPlayed, isPlaying: Boolean, onOpen: (() -> Unit)?, 
         Modifier
             .padding(horizontal = Dimens.screenPadding)
             .fillMaxWidth()
-            .height(Dimens.homeHero)
+            .height(if (isWide()) Dimens.homeHeroWide else Dimens.homeHero)
             .springyClickable(onLongClick = { openMenu(track) }, onClick = onOpen ?: onPlay)
             .clip(MaterialTheme.shapes.extraLarge)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -224,12 +244,6 @@ fun LastPlayedCard(last: LastPlayed, isPlaying: Boolean, onOpen: (() -> Unit)?, 
         ) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(
-                    "Last played  ·  ${kindOf(playlist)}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Color.White.copy(alpha = 0.8f),
-                    maxLines = 1,
-                )
-                Text(
                     playlist?.title ?: track.title,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Medium,
@@ -238,7 +252,7 @@ fun LastPlayedCard(last: LastPlayed, isPlaying: Boolean, onOpen: (() -> Unit)?, 
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    if (playlist == null) track.artist else "${track.title}  ·  ${track.artist}",
+                    if (playlist == null) track.artist else track.title,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.8f),
                     maxLines = 1,

@@ -69,7 +69,7 @@ fun FollowingScreen(onBack: () -> Unit, viewModel: FollowingViewModel = hiltView
         item { PageHeader("Following", onBack, subtitle = artists?.let { countLabel(shown.size, "artist") }) }
         item { SearchField(query, "Search artists", { query = it }, Modifier.padding(bottom = 8.dp)) }
         when {
-            artists == null -> item { TrackListSkeleton(round = true) }
+            artists == null -> item(key = "skeleton") { TrackListSkeleton(itemMotion(), round = true) }
             shown.isEmpty() -> item { EmptyState(if (query.isBlank()) "No artists" else "No artists match your search") }
             else -> items(shown, key = { it.id }) { artist ->
                 ArtistRow(artist, itemMotion(), cover = Dimens.largeThumbnail) { actions.openArtist(artist.id) }

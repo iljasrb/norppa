@@ -170,7 +170,7 @@ class LibraryViewModel @Inject constructor(
             _state.update { it.copy(username = profile.username, avatarUrl = profile.avatar_url ?: it.avatarUrl) }
         }
         launch {
-            val playlists = attempt { library.myPlaylists() }
+            val playlists = attempt { library.myPlaylists(force) }
             _state.update {
                 // A list that could not be read says nothing about the one already shown.
                 if (playlists == null) return@update it.copy(playlistCount = it.playlistCount ?: 0)

@@ -1,5 +1,10 @@
 package app.norppa.ui.components
 
+import app.norppa.data.model.ArtworkUrls
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.toShape
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -33,6 +38,8 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +58,7 @@ import app.norppa.data.model.User
 import app.norppa.ui.theme.Dimens
 import app.norppa.ui.theme.Motion
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import java.util.Locale
 
 @Composable
@@ -60,9 +68,11 @@ fun Artwork(
     modifier: Modifier = Modifier,
     radius: Dp = Dimens.thumbnailRadius,
     icon: ImageVector = Icons.Filled.Album,
+    /** The same cover at a size that is in memory already, shown until this one is loaded. */
+    small: Pair<String?, Dp>? = null,
 ) {
     val pixels = with(LocalDensity.current) { size.toPx().toInt() }
-    val model = app.norppa.data.model.ArtworkUrls.at(url, pixels)
+    val model = ArtworkUrls.at(url, pixels)
     Box(
         modifier
             .size(size)
@@ -78,6 +88,7 @@ fun Artwork(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
+            if (small != null) CoverInMemory(small.first, small.second)
             AsyncImage(
                 model = model,
                 contentDescription = null,
@@ -86,6 +97,24 @@ fun Artwork(
             )
         }
     }
+}
+
+/**
+ * The cover at [url] as it was already shown somewhere at [size], stretched over the whole place. It is
+ * there in the first frame, which a larger one never is.
+ */
+@Composable
+fun CoverInMemory(url: String?, size: Dp) {
+    val context = LocalContext.current
+    val pixels = with(LocalDensity.current) { size.toPx().toInt() }
+    AsyncImage(
+        model = remember(url, pixels) {
+            ImageRequest.Builder(context).data(ArtworkUrls.at(url, pixels)).size(pixels).crossfade(false).build()
+        },
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize(),
+    )
 }
 
 @Composable
@@ -167,6 +196,11 @@ fun TrackRow(
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
     cover: Dp = Dimens.thumbnail,
+    /** On an album, where every cover would be the same one and every name the album's. */
+    place: Int? = null,
+    byline: Boolean = true,
+    /** How often it was played, which helps to choose; a list somebody made is already a choice. */
+    plays: Boolean = true,
     trailing: @Composable (() -> Unit)? = null,
 ) {
     // A list knows a track, not what the app can do with it: the menu is asked for from the host.
@@ -179,8 +213,18 @@ fun TrackRow(
             .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box {
-            Artwork(track.artwork_url, cover, radius = coverRadius(cover))
+        Box(contentAlignment = Alignment.Center) {
+            if (place == null) {
+                Artwork(track.artwork_url, cover, radius = coverRadius(cover))
+            } else {
+                Text(
+                    place.toString(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.width(cover),
+                )
+            }
             this@Row.AnimatedVisibility(visible = isCurrent, enter = Motion.appear, exit = Motion.vanish) {
                 Box(
                     Modifier
@@ -202,112 +246,109 @@ fun TrackRow(
                 overflow = TextOverflow.Ellipsis,
                 color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                buildString {
-                    append(track.artist)
-                    if (track.playback_count != null) {
-                        append("  ·  ")
-                        append(formatCount(track.playback_count))
-                    }
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (byline) {
+                Text(
+                    if (!plays || track.playback_count == null) track.artist
+                    else "${track.artist}  ·  ${formatCount(track.playback_count)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         trailing?.invoke()
     }
 }
 
-/** Horizontal shelf of playlist/album covers, as SoundCloud's home draws them. */
+/** Albums and playlists: a cover and what it is, and for an album whose. */
 @Composable
-fun PlaylistShelf(
-    playlists: List<Playlist>,
-    onOpen: (String) -> Unit,
-) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = Dimens.screenPadding),
-        horizontalArrangement = Arrangement.spacedBy(Dimens.cardGap),
-    ) {
+fun PlaylistShelf(playlists: List<Playlist>, onOpen: (String) -> Unit) {
+    Shelf {
         // No item keys: SoundCloud repeats a playlist across the same shelf (a mix can be both in
         // Recently Played and in "Mixed for you"), and duplicate keys crash a lazy list.
         items(playlists.size) { index ->
             val playlist = playlists[index]
-            ShelfCard(
-                artwork = playlist.artwork_url,
-                title = playlist.title,
-                subtitle = playlist.user?.username,
-                icon = Icons.Filled.Album,
-                onClick = { onOpen(playlist.routeKey) },
-            )
+            val link = rememberCoverLink(playlistCover(playlist.routeKey), playlist.artwork_url, Dimens.shelfArtwork, Dimens.shelfCorner)
+            Column(
+                Modifier.width(Dimens.shelfArtwork).then(link.touch).springyClickable { onOpen(playlist.routeKey) },
+            ) {
+                Artwork(playlist.artwork_url, Dimens.shelfArtwork, link.cover, radius = Dimens.shelfCorner)
+                CardName(playlist.title, Modifier.padding(top = 8.dp))
+                // Whose album it is matters; who put a playlist together rarely does.
+                playlist.user?.username?.takeIf { playlist.isAlbum }?.let { CardByline(it) }
+            }
         }
     }
 }
 
-/** Same shelf for people: round avatars, used by "New crew" and the artists in Recently Played. */
+/** Stations: a cover in a shape of its own, because a tap plays it instead of opening a page. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ArtistShelf(
-    artists: List<User>,
-    onOpen: (Long) -> Unit,
-) {
+fun StationShelf(stations: List<Playlist>, onStart: (String) -> Unit) {
+    val shape: Shape = MaterialShapes.Cookie9Sided.toShape()
+    Shelf {
+        items(stations.size) { index ->
+            val station = stations[index]
+            Column(
+                Modifier.width(Dimens.shelfStation).springyClickable { onStart(station.routeKey) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Artwork(station.artwork_url, Dimens.shelfStation, Modifier.clip(shape), radius = 0.dp)
+                CardName(station.title, Modifier.padding(top = 8.dp), center = true)
+            }
+        }
+    }
+}
+
+/** People: round, close together, and nothing but their names. */
+@Composable
+fun ArtistShelf(artists: List<User>, onOpen: (Long) -> Unit) {
+    Shelf {
+        items(artists.size) { index ->
+            val user = artists[index]
+            val link = rememberCoverLink(profileCover(user.id), user.avatar_url, Dimens.shelfAvatar, Dimens.shelfAvatar / 2)
+            Column(
+                Modifier.width(Dimens.shelfAvatar).then(link.touch).springyClickable { onOpen(user.id) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Artwork(user.avatar_url, Dimens.shelfAvatar, link.cover, radius = Dimens.shelfAvatar / 2, icon = Icons.Filled.Person)
+                CardName(user.displayName, Modifier.padding(top = 8.dp), center = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Shelf(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     LazyRow(
         contentPadding = PaddingValues(horizontal = Dimens.screenPadding),
         horizontalArrangement = Arrangement.spacedBy(Dimens.cardGap),
-    ) {
-        items(artists.size) { index ->
-            val user = artists[index]
-            ShelfCard(
-                artwork = user.avatar_url,
-                title = user.displayName,
-                subtitle = if (user.followers_count > 0) "${formatCount(user.followers_count)} followers" else null,
-                icon = Icons.Filled.Person,
-                round = true,
-                onClick = { onOpen(user.id) },
-            )
-        }
-    }
+        content = content,
+    )
 }
 
 @Composable
-private fun ShelfCard(
-    artwork: String?,
-    title: String,
-    subtitle: String?,
-    icon: ImageVector,
-    round: Boolean = false,
-    onClick: () -> Unit,
-) {
-    Column(
-        Modifier
-            .width(Dimens.shelfCardWidth)
-            .springyClickable(onClick = onClick),
-    ) {
-        // The clip belongs to the artwork only: clipping the whole column rounded the text's
-        // bottom corners and cut the second title line.
-        Artwork(
-            artwork,
-            Dimens.shelfArtwork,
-            radius = if (round) Dimens.shelfArtwork / 2 else Dimens.shelfCorner,
-            icon = icon,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            title,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (subtitle != null) {
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+internal fun CardName(text: String, modifier: Modifier = Modifier, center: Boolean = false) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        textAlign = if (center) TextAlign.Center else TextAlign.Start,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun CardByline(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 /** "1 track", "12 tracks", "1 playlist", "12 playlists". */
@@ -317,15 +358,17 @@ fun trackCountLabel(count: Int): String = countLabel(count, "track")
 
 @Composable
 fun PlaylistRow(playlist: Playlist, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val link = rememberCoverLink(playlistCover(playlist.routeKey), playlist.artwork_url, Dimens.thumbnail, Dimens.thumbnailRadius)
     Row(
         modifier
+            .then(link.touch)
             .fillMaxWidth()
             .height(Dimens.listRowHeight)
             .clickable(onClick = onClick)
             .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(playlist.artwork_url, Dimens.thumbnail, radius = 8.dp, icon = Icons.Filled.Album)
+        Artwork(playlist.artwork_url, Dimens.thumbnail, link.cover)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(playlist.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -344,15 +387,17 @@ fun PlaylistRow(playlist: Playlist, modifier: Modifier = Modifier, onClick: () -
 
 @Composable
 fun ArtistRow(user: User, modifier: Modifier = Modifier, cover: Dp = Dimens.thumbnail, onClick: () -> Unit) {
+    val link = rememberCoverLink(profileCover(user.id), user.avatar_url, cover, cover / 2)
     Row(
         modifier
+            .then(link.touch)
             .fillMaxWidth()
             .height(rowHeight(cover))
             .clickable(onClick = onClick)
             .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(user.avatar_url, cover, radius = 50.dp, icon = Icons.Filled.Person)
+        Artwork(user.avatar_url, cover, link.cover, radius = cover / 2, icon = Icons.Filled.Person)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -390,6 +435,13 @@ fun EmptyState(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun LoadingBox(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
+}
+
+/** Something small is under way, in a button or at the end of a row. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun BusyIndicator(size: Dp) {
+    LoadingIndicator(Modifier.size(size), color = androidx.compose.material3.LocalContentColor.current)
 }
 
 /**

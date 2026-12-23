@@ -108,7 +108,7 @@ fun OwnTracksScreen(onBack: () -> Unit, viewModel: OwnTracksViewModel = hiltView
             }
         }
         when {
-            loaded == null -> item { TrackListSkeleton() }
+            loaded == null -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
             tracks.isEmpty() -> item { EmptyState("No tracks") }
             else -> {
                 item {

@@ -1,5 +1,13 @@
 package app.norppa.ui.screens
 
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.ui.semantics.contentDescription
+import app.norppa.ui.components.CollapsingHead
+import app.norppa.ui.components.isWide
+import app.norppa.ui.components.playlistCover
+import app.norppa.ui.components.rememberHeadState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,11 +56,9 @@ import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.LocalSession
 import app.norppa.ui.components.AppMenu
-import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.Haptic
 import app.norppa.ui.components.HeroBackdrop
-import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.PlayButtons
 import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.TrackListSkeleton
@@ -127,6 +133,55 @@ fun PlaylistScreen(
     fun play(tracks: List<Track>, index: Int = 0) {
         if (playlist != null) actions.playFrom(playlist, tracks, index)
     }
+    val wide = isWide()
+    val coverSize = if (wide) Dimens.pageCoverWide else Dimens.pageCover
+    val head = rememberHeadState(list, coverSize)
+    val album = playlist?.isAlbum == true
+    // Your own playlist is read from the list you can edit, so a removal shows up
+    // immediately instead of leaving the fetched count stale.
+    val count = if (state.owned) state.tracks.size
+    else playlist?.track_count?.takeIf { it > 0 } ?: state.tracks.size
+    val words: @Composable (Alignment.Horizontal) -> Unit = { side ->
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = side) {
+            Text(
+                playlist?.title.orEmpty(),
+                style = MaterialTheme.typography.headlineSmall,
+                textAlign = if (wide) TextAlign.Start else TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 36.dp)) {
+                val by = playlist?.user?.takeIf { it.username.isNotBlank() }
+                if (by != null) {
+                    Text(
+                        by.username,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(CircleShape)
+                            .clickable(enabled = by.id > 0, onClickLabel = "Open profile") { actions.openArtist(by.id) }
+                            .padding(horizontal = if (wide) 0.dp else 8.dp, vertical = 6.dp),
+                    )
+                }
+                val length = state.tracks.sumOf { it.duration }
+                if (playlist != null) {
+                    Text(
+                        (if (by != null && wide) "  ·  " else "") +
+                            if (length >= 60_000) formatListened(length) else trackCountLabel(count),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.semantics { contentDescription = "${trackCountLabel(count)}, ${formatListened(length)}" },
+                    )
+                }
+            }
+            PlayButtons(state.tracks, Modifier.padding(top = 12.dp)) { play(it) }
+        }
+    }
     HeroBackdrop(cover, list)
     LazyColumn(
         state = list,
@@ -135,121 +190,28 @@ fun PlaylistScreen(
             .statusBarsPadding(),
         contentPadding = PaddingValues(bottom = bottom + 24.dp),
     ) {
-        item {
-            PageHeader(title = null, onBack = onBack) {
-                // A playlist or album is a page on the site, so it can be shared.
-                // A generated mix has no permalink and the button disappears with it.
-                ShareButton(playlist?.permalink_url, playlist?.title)
-                if (signedIn && playlist != null && !state.owned) {
-                    IconButton(onClick = {
-                        haptics(if (state.liked) Haptic.UNLIKE else Haptic.LIKE)
-                        viewModel.toggleLike()
-                    }) {
-                        Icon(
-                            if (state.liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            contentDescription = if (state.liked) "Remove like" else "Like",
-                            tint = if (state.liked) MaterialTheme.colorScheme.primary else LocalContentColor.current,
-                        )
-                    }
-                }
-                // Reposting is not editing: the menu is offered for any playlist or album this page
-                // can show, while rename/private/delete stay with the owner's own list. Guests get
-                // no repost button — the write needs an account, so it is not drawn at all.
-                if (signedIn) {
-                    Box {
-                        IconButton(onClick = { repostMenu = true }) {
-                            Icon(Icons.Filled.Repeat, contentDescription = "Repost")
-                        }
-                        AppMenu(expanded = repostMenu, onDismiss = { repostMenu = false }) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (state.reposted) "Remove repost" else "Repost to your profile")
-                                },
-                                onClick = {
-                                    repostMenu = false
-                                    viewModel.toggleRepost()
-                                },
-                            )
-                        }
-                    }
-                }
-                if (state.owned) {
-                    Box {
-                        IconButton(onClick = { editMenu = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "Playlist options")
-                        }
-                        AppMenu(expanded = editMenu, onDismiss = { editMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Rename") },
-                                onClick = {
-                                    editMenu = false
-                                    renaming = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (playlist?.isPrivate == true) "Make public" else "Make private") },
-                                onClick = {
-                                    editMenu = false
-                                    viewModel.setPrivate(playlist?.isPrivate != true)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Delete playlist") },
-                                onClick = {
-                                    editMenu = false
-                                    confirmingDelete = true
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding).padding(bottom = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Artwork(cover, Dimens.pageCover, radius = 24.dp)
-                Text(
-                    playlist?.title ?: "Playlist",
-                    style = MaterialTheme.typography.headlineSmall,
-                    textAlign = TextAlign.Center,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 16.dp).semantics { heading() },
-                )
-                playlist?.user?.takeIf { it.username.isNotBlank() }?.let { by ->
-                    Text(
-                        by.username,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(enabled = by.id > 0, onClickLabel = "Open profile") { actions.openArtist(by.id) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
-                // Your own playlist is read from the list you can edit, so a removal shows up
-                // immediately instead of leaving the fetched count stale.
-                val count = if (state.owned) state.tracks.size
-                else playlist?.track_count?.takeIf { it > 0 } ?: state.tracks.size
-                val length = state.tracks.sumOf { it.duration }
-                Text(
-                    listOfNotNull(
-                        if (playlist?.isAlbum == true) "Album" else null,
-                        trackCountLabel(count),
-                        formatListened(length).takeIf { length >= 60_000 },
-                    ).joinToString("  ·  "),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                PlayButtons(state.tracks, Modifier.padding(top = 16.dp)) { play(it) }
+        item(key = "head") {
+            // The cover itself is drawn by the bar over the list, which it shrinks into.
+            if (wide) {
+                Box(
+                    Modifier
+                        .padding(top = Dimens.headerHeight, bottom = 16.dp)
+                        .fillMaxWidth()
+                        .heightIn(min = coverSize)
+                        .padding(start = coverSize + Dimens.screenPadding * 2, end = Dimens.screenPadding),
+                    contentAlignment = Alignment.CenterStart,
+                ) { words(Alignment.Start) }
+            } else {
+                Column(
+                    Modifier
+                        .padding(top = Dimens.headerHeight + coverSize + 16.dp, bottom = 12.dp)
+                        .padding(horizontal = Dimens.screenPadding),
+                ) { words(Alignment.CenterHorizontally) }
             }
         }
         when {
-            state.loading -> item { TrackListSkeleton() }
-            state.tracks.isEmpty() -> item { EmptyState("This playlist is empty") }
+            state.loading -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
+            state.tracks.isEmpty() -> item { EmptyState(if (playlist == null) "This playlist could not be loaded" else "This playlist is empty") }
             else -> itemsIndexed(state.tracks, key = { _, track -> track.id }) { index, track ->
                 TrackRow(
                     track = track,
@@ -257,6 +219,10 @@ fun PlaylistScreen(
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
                     onClick = { play(state.tracks, index) },
+                    plays = false,
+                    place = if (album) index + 1 else null,
+                    // An album's own act is named once, at the top.
+                    byline = !album || track.user?.id != playlist?.user?.id,
                     trailing = if (state.owned) {
                         { RowMenu(onRemove = { viewModel.removeTrack(track) }) }
                     } else {
@@ -265,6 +231,84 @@ fun PlaylistScreen(
                 )
             }
         }
+    }
+    CollapsingHead(
+        state = head,
+        page = playlistCover(viewModel.playlistKey),
+        cover = cover,
+        title = playlist?.title.orEmpty(),
+        size = coverSize,
+        corner = 24.dp,
+        icon = Icons.Filled.Album,
+        onBack = onBack,
+        onPlay = state.tracks.takeIf { it.isNotEmpty() }?.let { tracks -> { play(tracks) } },
+    ) {
+            // A playlist or album is a page on the site, so it can be shared.
+            // A generated mix has no permalink and the button disappears with it.
+            ShareButton(playlist?.permalink_url, playlist?.title)
+            if (signedIn && playlist != null && !state.owned) {
+                IconButton(onClick = {
+                    haptics(if (state.liked) Haptic.UNLIKE else Haptic.LIKE)
+                    viewModel.toggleLike()
+                }) {
+                    Icon(
+                        if (state.liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        contentDescription = if (state.liked) "Remove like" else "Like",
+                        tint = if (state.liked) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                    )
+                }
+            }
+            // Reposting is not editing: the menu is offered for any playlist or album this page
+            // can show, while rename/private/delete stay with the owner's own list. Guests get
+            // no repost button — the write needs an account, so it is not drawn at all.
+            if (signedIn) {
+                Box {
+                    IconButton(onClick = { repostMenu = true }) {
+                        Icon(Icons.Filled.Repeat, contentDescription = "Repost")
+                    }
+                    AppMenu(expanded = repostMenu, onDismiss = { repostMenu = false }) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(if (state.reposted) "Remove repost" else "Repost to your profile")
+                            },
+                            onClick = {
+                                repostMenu = false
+                                viewModel.toggleRepost()
+                            },
+                        )
+                    }
+                }
+            }
+            if (state.owned) {
+                Box {
+                    IconButton(onClick = { editMenu = true }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Playlist options")
+                    }
+                    AppMenu(expanded = editMenu, onDismiss = { editMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Rename") },
+                            onClick = {
+                                editMenu = false
+                                renaming = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (playlist?.isPrivate == true) "Make public" else "Make private") },
+                            onClick = {
+                                editMenu = false
+                                viewModel.setPrivate(playlist?.isPrivate != true)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete playlist") },
+                            onClick = {
+                                editMenu = false
+                                confirmingDelete = true
+                            },
+                        )
+                    }
+                }
+            }
     }
 }
 

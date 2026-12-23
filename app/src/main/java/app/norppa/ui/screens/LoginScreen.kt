@@ -1,5 +1,6 @@
 package app.norppa.ui.screens
 
+import app.norppa.ui.components.BusyIndicator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -35,7 +36,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -123,7 +123,7 @@ fun LoginScreen(
                         .padding(bottom = 16.dp),
                 )
                 if (state.busy) {
-                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    BusyIndicator(24.dp)
                 } else {
                     Button(
                         onClick = { showWeb = true },

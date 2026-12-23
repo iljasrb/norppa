@@ -154,7 +154,7 @@ fun HistoryScreen(
         }
 
         when {
-            state.loading && state.items.isEmpty() -> item { TrackListSkeleton() }
+            state.loading && state.items.isEmpty() -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
             state.items.isEmpty() -> item { EmptyState("No playback history") }
             else -> {
                 item {

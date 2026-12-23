@@ -2,6 +2,8 @@ package app.norppa.ui.screens
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.norppa.data.BlockedArtists
+import app.norppa.data.SettingsStore
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.repo.LibraryRepository
@@ -28,6 +30,8 @@ class TrackMenuViewModel @Inject constructor(
     private val library: LibraryRepository,
     private val playback: PlaybackConnection,
     private val downloads: DownloadRepository,
+    private val blocked: BlockedArtists,
+    settings: SettingsStore,
 ) : ViewModel() {
 
     private val _playlists = MutableStateFlow<List<Playlist>?>(null)
@@ -54,6 +58,25 @@ class TrackMenuViewModel @Inject constructor(
         if (!refresh && _playlists.value != null) return
         viewModelScope.launch {
             _playlists.value = runCatching { library.myPlaylists() }.getOrDefault(emptyList())
+        }
+    }
+
+    /** The bar and the player take the colours of the cover. */
+    val coverColour: StateFlow<Boolean> = settings.coverColour
+
+    val blockedIds: StateFlow<Set<Long>> = blocked.ids
+
+    /** Keeps the artist of [track] out of what the app picks by itself, or lets them back in. */
+    fun toggleBlocked(track: Track) {
+        val artist = track.user ?: return
+        viewModelScope.launch {
+            if (artist.id in blocked.ids.value) {
+                blocked.unblock(artist.id)
+                playback.showMessage("${artist.username} may play again")
+            } else {
+                blocked.block(artist)
+                playback.showMessage("${artist.username} is left out of stations, autoplay and mixes")
+            }
         }
     }
 

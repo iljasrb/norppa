@@ -1,5 +1,32 @@
 package app.norppa.ui
 
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onPlaced
+import androidx.navigation.NavGraphBuilder
+import app.norppa.ui.components.CoverOrigins
+import app.norppa.ui.components.LocalCoverOrigins
+import app.norppa.ui.components.LocalCoverSpace
+import app.norppa.ui.components.LocalPageScope
+import app.norppa.ui.components.isWide
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlinx.coroutines.launch
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -21,7 +48,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -70,6 +96,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -146,6 +173,7 @@ import app.norppa.ui.screens.SearchScreen
 import app.norppa.ui.screens.SettingsScreen
 import app.norppa.ui.screens.StatsScreen
 import app.norppa.ui.screens.TrackMenuViewModel
+import app.norppa.ui.theme.CoverTheme
 import app.norppa.ui.theme.Dimens
 import app.norppa.ui.theme.Motion
 
@@ -210,6 +238,7 @@ private fun AnimatedContentTransitionScope<NavBackStackEntry>.tabDirection(): In
     return if (from < 0 || to < 0) null else if (to >= from) 1 else -1
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun AppRoot(
     startSignedIn: Boolean,
@@ -248,6 +277,7 @@ fun AppRoot(
     val menuPlaylists by menuViewModel.playlists.collectAsStateWithLifecycle()
     val menuLikedIds by menuViewModel.likedIds.collectAsStateWithLifecycle()
     val menuRepostedIds by menuViewModel.repostedIds.collectAsStateWithLifecycle()
+    val menuBlockedIds by menuViewModel.blockedIds.collectAsStateWithLifecycle()
     val menuDownloadStatuses by menuViewModel.downloadStatuses.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var searchFor by remember { mutableStateOf<String?>(null) }
@@ -370,7 +400,10 @@ fun AppRoot(
     var tabsHeight by remember { mutableStateOf(Dimens.navBarHeight) }
     // The bar's own footprint. The gap to the tabs is part of the tabs' measured height.
     val barSpace = if (showingPlayer) Dimens.nowPlayingBarHeight else 0.dp
-    val tabsSpace = if (showTabs) tabsHeight else 0.dp
+    val wide = isWide()
+    // At the side the tabs leave the bottom to the bar, which only has to clear the system's own.
+    val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val tabsSpace = if (!showTabs) 0.dp else if (wide) systemBottom + Dimens.floatingGap else tabsHeight
     val bottomInset: Dp = tabsSpace + barSpace
 
     CompositionLocalProvider(
@@ -399,10 +432,27 @@ fun AppRoot(
             val page = rememberFrostSource()
             val playerExpanded = state?.isExpanded == true
             val behindPlayer = if (playerExpanded) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
+            val origins = remember { CoverOrigins() }
+            CompositionLocalProvider(LocalCoverOrigins provides origins) {
+            SharedTransitionLayout(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val back = 1f - 0.06f * (state?.progress ?: 0f).coerceIn(0f, 1f)
+                        scaleX = back
+                        scaleY = back
+                    }
+                    .then(behindPlayer)
+                    .frostSource(page, MaterialTheme.colorScheme.background),
+            ) {
+            CompositionLocalProvider(LocalCoverSpace provides this) {
             NavHost(
                 navController = nav,
                 startDestination = start,
-                modifier = Modifier.fillMaxSize().then(behindPlayer).frostSource(page, MaterialTheme.colorScheme.background),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (wide) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)) else Modifier)
+                    .padding(start = if (wide && showTabs) Dimens.railWidth else 0.dp),
                 // Predictive back feeds the live gesture progress into these same transitions, so a
                 // page follows your finger and then settles.
                 enterTransition = { Motion.pageEnter(tabDirection() ?: 1) },
@@ -434,19 +484,19 @@ fun AppRoot(
                         onBack = { nav.popBackStack() },
                     )
                 }
-                composable("home") { HomeScreen() }
-                composable("feed") { FeedScreen() }
-                composable("search") { SearchScreen(request = searchFor, onRequestTaken = { searchFor = null }) }
-                composable("library") { LibraryScreen() }
-                composable("liked") { LikedTracksScreen(onBack = { nav.popBackStack() }) }
-                composable("following") { FollowingScreen(onBack = { nav.popBackStack() }) }
-                composable("stats") { StatsScreen(onBack = { nav.popBackStack() }) }
-                composable("mix/{mix}") { OwnTracksScreen(onBack = { nav.popBackStack() }) }
-                composable("tag/{tag}") { OwnTracksScreen(onBack = { nav.popBackStack() }) }
-                composable("history") { HistoryScreen(onBack = { nav.popBackStack() }) }
-                composable("playlists") { PlaylistsScreen(onBack = { nav.popBackStack() }) }
-                composable("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
-                composable("settings") {
+                page("home") { HomeScreen() }
+                page("feed") { FeedScreen() }
+                page("search") { SearchScreen(request = searchFor, onRequestTaken = { searchFor = null }) }
+                page("library") { LibraryScreen() }
+                page("liked") { LikedTracksScreen(onBack = { nav.popBackStack() }) }
+                page("following") { FollowingScreen(onBack = { nav.popBackStack() }) }
+                page("stats") { StatsScreen(onBack = { nav.popBackStack() }) }
+                page("mix/{mix}") { OwnTracksScreen(onBack = { nav.popBackStack() }) }
+                page("tag/{tag}") { OwnTracksScreen(onBack = { nav.popBackStack() }) }
+                page("history") { HistoryScreen(onBack = { nav.popBackStack() }) }
+                page("playlists") { PlaylistsScreen(onBack = { nav.popBackStack() }) }
+                page("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
+                page("settings") {
                     SettingsScreen(
                         onBack = { nav.popBackStack() },
                         onScrobbling = { nav.navigate("scrobbling") },
@@ -455,22 +505,25 @@ fun AppRoot(
                         } else null,
                     )
                 }
-                composable("scrobbling") {
+                page("scrobbling") {
                     ScrobblingScreen(
                         onBack = { nav.popBackStack() },
                         onHistory = { nav.navigate("scrobbling/history") },
                     )
                 }
-                composable("scrobbling/history") { ScrobbleHistoryScreen(onBack = { nav.popBackStack() }) }
-                composable("playlist/{playlistKey}") { PlaylistScreen(onBack = { nav.popBackStack() }) }
-                composable("profile/{profileId}") { ProfileScreen(onBack = { nav.popBackStack() }) }
-                composable("profile/{profileId}/{section}") {
+                page("scrobbling/history") { ScrobbleHistoryScreen(onBack = { nav.popBackStack() }) }
+                page("playlist/{playlistKey}") { PlaylistScreen(onBack = { nav.popBackStack() }) }
+                page("profile/{profileId}") { ProfileScreen(onBack = { nav.popBackStack() }) }
+                page("profile/{profileId}/{section}") {
                     ProfileListScreen(onBack = { nav.popBackStack() })
                 }
             }
+            }
+            }
+            }
 
             // The strip under the tabs is too thin to read anything in, so the page ends softly there.
-            if (showTabs) {
+            if (showTabs && !wide) {
                 val ground = MaterialTheme.colorScheme.background
                 Box(
                     Modifier
@@ -481,39 +534,54 @@ fun AppRoot(
                 )
             }
 
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .then(behindPlayer)
-                    .onGloballyPositioned { tabsHeight = with(density) { it.size.height.toDp() } },
-            ) {
-                if (showTabs) {
-                    BottomTabs(current = route, page = page) { target ->
-                        if (tabs.none { it.route == route }) {
-                            // Return to the requested tab's existing entry when it opened this detail.
-                            if (!nav.popBackStack(target, inclusive = false)) {
-                                if (!nav.popBackStack("home", inclusive = false)) nav.openAsRoot("home")
-                                if (target != "home") {
-                                    nav.navigate(target) {
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            }
-                        } else {
-                            nav.navigate(target) {
-                                popUpTo("home") { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
+            val openTab: (String) -> Unit = { target ->
+            if (tabs.none { it.route == route }) {
+                // Return to the requested tab's existing entry when it opened this detail.
+                if (!nav.popBackStack(target, inclusive = false)) {
+                    if (!nav.popBackStack("home", inclusive = false)) nav.openAsRoot("home")
+                    if (target != "home") {
+                        nav.navigate(target) {
+                            launchSingleTop = true
+                            restoreState = true
                         }
                     }
                 }
+            } else {
+                nav.navigate(target) {
+                    popUpTo("home") { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+            }
+            if (showTabs && wide) {
+                SideTabs(
+                    current = route,
+                    onSelect = openTab,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .then(behindPlayer)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Top))
+                        .padding(bottom = bottomInset),
+                )
+            } else if (showTabs) {
+                BottomTabs(
+                    current = route,
+                    page = page,
+                    onSelect = openTab,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        // Out of the way downwards, before the player reaches them.
+                        .graphicsLayer { translationY = size.height * 2f * (state?.progress ?: 0f).coerceIn(0f, 1f) }
+                        .then(behindPlayer)
+                        .onGloballyPositioned { tabsHeight = with(density) { it.size.height.toDp() } },
+                )
             }
 
             // The surface itself: the bar when collapsed, the player when open, one tree either way.
             if (state != null) {
+                val coverColour by menuViewModel.coverColour.collectAsStateWithLifecycle()
+                CoverTheme(playbackState.current?.artwork_url, coverColour) {
                 BottomSheet(
                     state = state,
                     modifier = Modifier.fillMaxSize(),
@@ -525,6 +593,10 @@ fun AppRoot(
                     morphCollapsedContainer = true,
                     isCollapsedContentClickable = false,
                     predictiveBack = true,
+                    // The page steps back into the dark while the player comes over it.
+                    background = {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f)))
+                    },
                     collapsedContent = {
                         // A card floating over the page, the same distance from the edges as the tabs.
                         Box(
@@ -561,9 +633,11 @@ fun AppRoot(
                         PlayerScreen(
                             onBack = { state.collapseSoft() },
                             scroll = state.preUpPostDownNestedScrollConnection,
+                            open = !state.isCollapsed,
                         )
                     },
                 )
+                }
             }
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -640,6 +714,13 @@ fun AppRoot(
                             actions.openArtist(id)
                         }
                     },
+                    onBlock = target.user?.id?.takeIf { it != 0L }?.let {
+                        {
+                            menuTrack = null
+                            menuViewModel.toggleBlocked(target)
+                        }
+                    },
+                    blocked = target.user?.id in menuBlockedIds,
                     onDismiss = { menuTrack = null },
                 )
             }
@@ -674,13 +755,55 @@ private fun NavHostController.openAsRoot(route: String) {
     }
 }
 
+/**
+ * The pill of the open tab. There is one, and it glides from tab to tab; on a page that belongs to
+ * none of them it fades, and comes back where it is next needed.
+ */
+@Stable
+private class TabPill {
+    val bounds = mutableStateMapOf<Int, Rect>()
+    val at = Animatable(0f)
+    val shown = Animatable(0f)
+
+    fun Modifier.drawsPill(colour: Color): Modifier = drawBehind {
+        val from = bounds[floor(at.value).toInt().coerceIn(tabs.indices)] ?: return@drawBehind
+        val to = bounds[ceil(at.value).toInt().coerceIn(tabs.indices)] ?: return@drawBehind
+        val rect = lerp(from, to, at.value - floor(at.value))
+        drawRoundRect(
+            colour.copy(alpha = shown.value.coerceIn(0f, 1f)),
+            rect.topLeft,
+            rect.size,
+            CornerRadius(rect.minDimension / 2),
+        )
+    }
+
+    fun Modifier.standsAt(index: Int): Modifier = onPlaced { bounds[index] = it.boundsInParent() }
+}
+
+@Composable
+private fun rememberTabPill(current: String?): TabPill {
+    val pill = remember { TabPill() }
+    val index = tabs.indexOfFirst { it.route == current }
+    LaunchedEffect(index) {
+        if (index < 0) {
+            pill.shown.animateTo(0f, Motion.fastEffects())
+        } else {
+            if (pill.shown.value == 0f) pill.at.snapTo(index.toFloat())
+            launch { pill.shown.animateTo(1f, Motion.effects()) }
+            pill.at.animateTo(index.toFloat(), Motion.spatial())
+        }
+    }
+    return pill
+}
+
 /** The tabs as a floating toolbar of frosted glass: icons, and the open tab as a pill with its name in it. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun BottomTabs(current: String?, page: FrostSource, onSelect: (String) -> Unit) {
+private fun BottomTabs(current: String?, page: FrostSource, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
+    val pill = rememberTabPill(current)
     HorizontalFloatingToolbar(
         expanded = true,
-        modifier = Modifier
+        modifier = modifier
             .navigationBarsPadding()
             .padding(horizontal = Dimens.floatingMargin, vertical = Dimens.floatingGap)
             .fillMaxWidth()
@@ -691,31 +814,55 @@ private fun BottomTabs(current: String?, page: FrostSource, onSelect: (String) -
         ),
         contentPadding = PaddingValues(horizontal = 8.dp),
     ) {
-        tabs.forEach { tab -> TabItem(tab, selected = current == tab.route) { onSelect(tab.route) } }
+        with(pill) {
+            Row(
+                Modifier.weight(1f).height(48.dp).drawsPill(MaterialTheme.colorScheme.primaryContainer),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEachIndexed { index, tab ->
+                    val selected = current == tab.route
+                    val share by animateFloatAsState(if (selected) 1.7f else 1f, Motion.spatial(), label = "Tab width")
+                    TabItem(tab, selected, named = true, Modifier.weight(share).fillMaxHeight().standsAt(index)) { onSelect(tab.route) }
+                }
+            }
+        }
+    }
+}
+
+/** The same tabs down the side, where a wide window has room to spare and none at the bottom. */
+@Composable
+private fun SideTabs(current: String?, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
+    val pill = rememberTabPill(current)
+    with(pill) {
+        Column(
+            modifier
+                .width(Dimens.railWidth)
+                .fillMaxHeight()
+                .wrapContentHeight()
+                .drawsPill(MaterialTheme.colorScheme.primaryContainer),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            tabs.forEachIndexed { index, tab ->
+                if (index > 0) Spacer(Modifier.height(6.dp))
+                TabItem(tab, current == tab.route, named = false, Modifier.size(56.dp, 48.dp).standsAt(index)) { onSelect(tab.route) }
+            }
+        }
     }
 }
 
 @Composable
-private fun RowScope.TabItem(tab: Tab, selected: Boolean, onSelect: () -> Unit) {
+private fun TabItem(tab: Tab, selected: Boolean, named: Boolean, modifier: Modifier, onSelect: () -> Unit) {
     val haptics = rememberHaptics()
     val interaction = remember { MutableInteractionSource() }
     val colors = MaterialTheme.colorScheme
-    val share by animateFloatAsState(if (selected) 1.7f else 1f, Motion.spatial(), label = "Tab width")
-    val pill by animateColorAsState(
-        if (selected) colors.primaryContainer else colors.primaryContainer.copy(alpha = 0f),
-        Motion.effects(),
-        label = "Tab pill",
-    )
     val tint by animateColorAsState(
         if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
         Motion.effects(),
         label = "Tab colour",
     )
-    // The whole cell takes the tap, right up to its neighbours; the pill is only what is drawn in it.
-    Box(
-        Modifier
-            .weight(share)
-            .fillMaxHeight()
+    // The whole cell takes the tap, right up to its neighbours.
+    Row(
+        modifier
             .selectable(
                 selected = selected,
                 interactionSource = interaction,
@@ -727,36 +874,32 @@ private fun RowScope.TabItem(tab: Tab, selected: Boolean, onSelect: () -> Unit) 
                     onSelect()
                 }
             }
-            .semantics { contentDescription = tab.label },
-        contentAlignment = Alignment.Center,
+            .semantics { contentDescription = tab.label }
+            .pressScale(interaction),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier
-                .pressScale(interaction)
-                .fillMaxWidth()
-                .height(48.dp)
-                .clip(CircleShape)
-                .background(pill),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+        Icon(tab.icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp))
+        AnimatedVisibility(
+            visible = selected && named,
+            enter = fadeIn(Motion.effects()) + expandHorizontally(Motion.spatial()),
+            exit = fadeOut(Motion.fastEffects()) + shrinkHorizontally(Motion.spatial()),
         ) {
-            Icon(tab.icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp))
-            AnimatedVisibility(
-                visible = selected,
-                enter = fadeIn(Motion.effects()) + expandHorizontally(Motion.spatial()),
-                exit = fadeOut(Motion.fastEffects()) + shrinkHorizontally(Motion.spatial()),
-            ) {
-                Text(
-                    tab.label,
-                    modifier = Modifier.padding(start = 8.dp).clearAndSetSemantics {},
-                    style = MaterialTheme.typography.labelLarge,
-                    color = tint,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+            Text(
+                tab.label,
+                modifier = Modifier.padding(start = 8.dp).clearAndSetSemantics {},
+                style = MaterialTheme.typography.labelLarge,
+                color = tint,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
+}
+
+/** A destination whose covers can fly to and from the pages next to it. */
+private fun NavGraphBuilder.page(route: String, content: @Composable () -> Unit) = composable(route) {
+    CompositionLocalProvider(LocalPageScope provides this) { content() }
 }
 
 /**

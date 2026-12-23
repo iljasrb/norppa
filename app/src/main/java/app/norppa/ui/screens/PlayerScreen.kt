@@ -1,5 +1,28 @@
 package app.norppa.ui.screens
 
+import app.norppa.ui.components.BusyIndicator
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.unit.Dp
+import app.norppa.data.at
+import app.norppa.data.repo.at
+import androidx.compose.ui.util.lerp
+import app.norppa.ui.components.LocalSheetProgress
+import app.norppa.ui.components.risesWithSheet
+import app.norppa.ui.components.TrackStripState
+import app.norppa.ui.components.isWide
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -32,11 +55,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -52,8 +74,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.automirrored.filled.Reply
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
@@ -80,13 +100,11 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
@@ -141,12 +159,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -172,21 +188,16 @@ import app.norppa.ui.LocalPlayback
 import app.norppa.ui.LocalSession
 import app.norppa.ui.components.AddToPlaylistDialog
 import app.norppa.ui.components.AppMenu
-import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.BackdropAnchor
 import app.norppa.ui.components.CastDeviceDialog
 import app.norppa.ui.components.CoverBackdrop
-import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.Haptic
-import app.norppa.ui.components.LoadingBox
 import app.norppa.ui.components.Neighbours
 import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.TrackRow
 import app.norppa.ui.components.TrackStrip
 import app.norppa.ui.components.collectIsHeldAsState
 import app.norppa.ui.components.fadedEdges
-import app.norppa.ui.components.formatAge
-import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.components.neighbours
 import app.norppa.ui.components.pressScale
@@ -196,7 +207,6 @@ import app.norppa.ui.components.shareLink
 import app.norppa.ui.components.trackCountLabel
 import app.norppa.ui.theme.Dimens
 import app.norppa.ui.theme.Motion
-import app.norppa.ui.theme.itemMotion
 import coil.compose.AsyncImage
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -214,8 +224,12 @@ fun PlayerScreen(
      * is what lets a pull anywhere on the player close it once there is nothing left to scroll.
      */
     scroll: NestedScrollConnection? = null,
+    /** The sheet is open. It stays composed behind the bar, where it must not ask for anything. */
+    open: Boolean = true,
     viewModel: PlayerViewModel = hiltViewModel(),
     commentsViewModel: CommentsViewModel = hiltViewModel(),
+    extras: PlayerExtrasViewModel = hiltViewModel(),
+    menuViewModel: TrackMenuViewModel = hiltViewModel(),
 ) {
     val playback = LocalPlayback.current
     val actions = LocalAppActions.current
@@ -232,6 +246,18 @@ fun PlayerScreen(
     val castDevices by viewModel.castDevices.collectAsStateWithLifecycle()
     val castEnabled by viewModel.castEnabled.collectAsStateWithLifecycle()
     val track = state.current
+    LaunchedEffect(open) { extras.setOpen(open) }
+    val lyrics = extras.lyrics.collectAsStateWithLifecycle().value?.takeIf { it.trackId == track?.id }?.value
+    val chapters = extras.chapters.collectAsStateWithLifecycle().value?.takeIf { it.trackId == track?.id }?.value.orEmpty()
+    val bubbles = extras.bubbles.collectAsStateWithLifecycle().value?.takeIf { it.trackId == track?.id }?.value.orEmpty()
+    val timedComments by extras.timedComments.collectAsStateWithLifecycle()
+    val wordLyrics by extras.wordLyrics.collectAsStateWithLifecycle()
+    val wordsMissing by extras.wordsMissing.collectAsStateWithLifecycle()
+    val sleepPlan by extras.sleepPlan.collectAsStateWithLifecycle()
+    val sleepOptions by extras.sleepOptions.collectAsStateWithLifecycle()
+    var showSleep by remember { mutableStateOf(false) }
+    var showChapters by remember(track?.id) { mutableStateOf(false) }
+    var reviewing by remember(track?.id) { mutableStateOf(false) }
 
     var showCastDialog by remember { mutableStateOf(false) }
 
@@ -264,6 +290,7 @@ fun PlayerScreen(
     val commentsState by commentsViewModel.state.collectAsStateWithLifecycle()
     val exports by viewModel.exports.collectAsStateWithLifecycle()
     val scrobblePreview by viewModel.scrobblePreview.collectAsStateWithLifecycle()
+    val part by viewModel.scrobblePart.collectAsStateWithLifecycle()
     val smartNames by viewModel.smartNames.collectAsStateWithLifecycle()
     val askForFolder by viewModel.askForFolder.collectAsStateWithLifecycle()
     val commentCount = if (track != null && commentsState.trackId == track.id) {
@@ -280,11 +307,49 @@ fun PlayerScreen(
                 audio = state.audio,
                 audioLoading = state.preparing || state.buffering,
                 commentCount = commentCount,
-                scrobble = scrobblePreview?.takeIf { it.first == track.id }?.second,
-                onCorrect = viewModel::correctScrobble,
-                onForget = viewModel::forgetScrobbleCorrection,
+                // Of a mix that is scrobbled track by track, the one playing.
+                scrobble = part?.second ?: scrobblePreview?.takeIf { it.first == track.id }?.second,
+                onCorrect = { shown, artist, title -> viewModel.correctScrobble(part?.first ?: shown, artist, title) },
+                onForget = { id -> viewModel.forgetScrobbleCorrection(part?.first?.id ?: id) },
             )
         }
+    }
+
+    if (showSleep) {
+        SleepTimerSheet(
+            options = sleepOptions,
+            plan = sleepPlan,
+            canShake = extras.canShake,
+            onStart = extras::startSleep,
+            onCancel = extras::cancelSleep,
+            onDismiss = { showSleep = false },
+        )
+    }
+    if (showChapters && chapters.isNotEmpty()) {
+        ChaptersSheet(
+            chapters = chapters,
+            current = chapters.at(state.positionMs),
+            onPick = {
+                showChapters = false
+                seekTo(it.startMs)
+            },
+            onDismiss = { showChapters = false },
+        )
+    }
+    val reading = scrobblePreview?.takeIf { it.first == track?.id }?.second
+    if (reviewing && track != null && reading != null) {
+        val others by produceState(emptyList<Pair<String, String>>(), track.id) { value = extras.otherReadings(track) }
+        FixDialog(
+            artist = reading.artist,
+            title = reading.title,
+            alternatives = others,
+            doubtful = reading.doubtful,
+            onDismiss = { reviewing = false },
+            onSave = { artist, title ->
+                reviewing = false
+                viewModel.correctScrobble(track, artist, title)
+            },
+        )
     }
 
     captionFor?.let { target ->
@@ -349,6 +414,8 @@ fun PlayerScreen(
                 onCancelReply = commentsViewModel::cancelReply,
                 onDelete = commentsViewModel::delete,
                 onLike = commentsViewModel::toggleLike,
+                onSort = commentsViewModel::sortBy,
+                onFocusSeen = commentsViewModel::forgetFocus,
                 onSeek = seekTo,
                 onLoadMore = commentsViewModel::loadMore,
                 onRetry = { commentsViewModel.load(track.id, track.comment_count ?: 0L) },
@@ -393,13 +460,14 @@ fun PlayerScreen(
         }
     }
     val queueState = rememberLazyListState()
-    // Which pane the pill in the top bar is on.
-    var showQueue by rememberSaveable { mutableStateOf(false) }
+    // Which pane the pill in the top bar is on. Without words to show there is no pane for them.
+    var chosenPane by rememberSaveable { mutableStateOf(PlayerPane.TRACK) }
+    val pane = if (chosenPane == PlayerPane.LYRICS && lyrics == null) PlayerPane.TRACK else chosenPane
     val haptics = rememberHaptics()
-    val onShowQueue: (Boolean) -> Unit = {
+    val onPane: (PlayerPane) -> Unit = {
         haptics(Haptic.STEP)
         dragValue = null
-        showQueue = it
+        chosenPane = it
     }
 
     val playing = if (state.queue.isEmpty()) 0 else state.index.coerceIn(0, state.queue.lastIndex)
@@ -411,6 +479,9 @@ fun PlayerScreen(
             durationLabel = if (duration > 0) formatDuration(duration) else "–:––",
             enabled = canSeek,
             playing = state.isPlaying,
+            marks = if (duration > 0) chapters.map { it.startMs.toFloat() / duration }.filter { it in 0.01f..0.99f } else emptyList(),
+            chapter = chapters.getOrNull(chapters.at(shownPositionMs))?.title,
+            onChapters = { showChapters = true },
             onValueChange = { dragValue = it },
             onValueChangeCancelled = { dragValue = null },
             onValueChangeFinished = {
@@ -429,7 +500,7 @@ fun PlayerScreen(
             onLike = { viewModel.toggleLike(track) },
             onNext = playback::next,
             showLike = signedIn,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = PlayerMargin),
+            modifier = Modifier.risesWithSheet(56.dp).fillMaxWidth().padding(horizontal = PlayerMargin),
         )
     }
     val permalink = TrackLinks.permalink(track)
@@ -449,111 +520,197 @@ fun PlayerScreen(
             captionFor = track
         }) else null,
         onShare = permalink?.let { url -> { shareLink(context, url, track.title) } },
+        sleep = sleepPlan?.label(System.currentTimeMillis()),
+        onSleep = { showSleep = true },
+        blocked = track.user?.id in extras.blockedIds.collectAsStateWithLifecycle().value,
+        onBlock = track.user?.id?.takeIf { it != 0L }?.let { { menuViewModel.toggleBlocked(track) } },
     )
     val backdropAnchor = remember { BackdropAnchor() }
-    if (coverBackdrop) CoverBackdrop(track.artwork_url, backdropAnchor, dimmed = showQueue)
+    if (coverBackdrop) CoverBackdrop(track.artwork_url, backdropAnchor, dimmed = pane != PlayerPane.TRACK || isWide())
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .then(if (scroll != null) Modifier.nestedScroll(scroll) else Modifier)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
+    val openComments: (Comment?) -> Unit = { focus ->
+        showComments = true
+        commentsViewModel.load(track.id, track.comment_count ?: 0L, focus)
+    }
+    val topBar: @Composable () -> Unit = {
         PlayerTopBar(
-            showQueue = showQueue,
-            onShowQueue = onShowQueue,
+            panes = if (lyrics != null) PlayerPane.entries else PlayerPane.entries - PlayerPane.LYRICS,
+            pane = pane,
+            onPane = onPane,
             onClose = onBack,
             castEnabled = castEnabled,
             castConnected = castState.isConnected,
             onCastClick = { showCastDialog = true },
         )
-
-        val actionRow: @Composable () -> Unit = {
-            TrackActions(
-                modifier = Modifier.padding(horizontal = PlayerMargin),
-                track = track,
-                shuffle = state.shuffle,
-                onShuffle = playback::toggleShuffle,
-                repeatAll = state.repeatAll,
-                onRepeat = playback::toggleRepeat,
-                onAddToPlaylist = if (signedIn) ({ playlistTrack = track }) else null,
-                onComments = {
-                    showComments = true
-                    commentsViewModel.load(track.id, track.comment_count ?: 0L)
-                },
-                commentCount = commentCount ?: 0L,
-                download = downloadStatuses[track.id],
-                pendingDownload = track.id in pendingDownloads,
-                export = exports[track.id],
-                canExport = viewModel.hasOriginal(track),
-                onDownload = { viewModel.download(track) },
-                onRemoveDownload = { viewModel.removeDownload(track.id) },
-                onExportOriginal = { viewModel.exportOriginal(track) },
-                onDetails = { showDetails = true },
-                options = options,
+    }
+    val actionRow: @Composable () -> Unit = {
+        TrackActions(
+            modifier = Modifier.risesWithSheet(72.dp).padding(horizontal = PlayerMargin),
+            track = track,
+            shuffle = state.shuffle,
+            onShuffle = playback::toggleShuffle,
+            repeatAll = state.repeatAll,
+            onRepeat = playback::toggleRepeat,
+            onAddToPlaylist = if (signedIn) ({ playlistTrack = track }) else null,
+            onComments = { openComments(null) },
+            commentCount = commentCount ?: 0L,
+            download = downloadStatuses[track.id],
+            pendingDownload = track.id in pendingDownloads,
+            export = exports[track.id],
+            canExport = viewModel.hasOriginal(track),
+            onDownload = { viewModel.download(track) },
+            onRemoveDownload = { viewModel.removeDownload(track.id) },
+            onExportOriginal = { viewModel.exportOriginal(track) },
+            onDetails = { showDetails = true },
+            options = options,
+        )
+    }
+    val tracks = state.neighbours() ?: Neighbours(null, track, null)
+    val strip = rememberTrackStripState()
+    val cover: @Composable (Modifier, Boolean, Dp) -> Unit = { modifier, onBackdrop, height ->
+        CoverStage(
+            modifier = modifier,
+            tracks = tracks,
+            strip = strip,
+            heightCap = height,
+            backdropAnchor = backdropAnchor.takeIf { onBackdrop && coverBackdrop },
+            onLike = if (signedIn) ({
+                // Twice on the cover means "I like this", never "I no longer do".
+                if (track.id !in likedIds) viewModel.toggleLike(track)
+            }) else null,
+            canGoBack = playback::canSkipToPrevious,
+            canGoForward = playback::canSkipToNext,
+            onPrevious = playback::skipToPrevious,
+            onNext = playback::next,
+        )
+    }
+    val words: @Composable (Boolean) -> Unit = { small ->
+        // Switches while the cover is still held, at the point where letting go would change the track.
+        AnimatedContent(
+            targetState = strip.facing(tracks),
+            contentKey = { Triple(it.id, it.title, it.artist) },
+            modifier = Modifier.risesWithSheet(28.dp).fillMaxWidth().padding(horizontal = PlayerMargin),
+            transitionSpec = { Motion.words() },
+            label = "title",
+        ) { shown ->
+            TrackMetadata(
+                track = shown,
+                smartNames = smartNames?.takeIf { it.trackId == shown.id },
+                onOpenArtist = options.onOpenArtist.takeIf { shown.id == track.id },
+                small = small,
+                onReview = if (reading?.doubtful == true && reading.connected && shown.id == track.id) ({ reviewing = true }) else null,
             )
         }
+    }
+    val bubble: @Composable (Modifier) -> Unit = { modifier ->
+        CommentBubbleRow(bubbles.at(state.positionMs), openComments, modifier.padding(horizontal = PlayerMargin))
+    }
+    val queue: @Composable (Modifier) -> Unit = { modifier ->
+        QueuePane(
+            modifier = modifier,
+            queue = state.queue,
+            playing = playing,
+            isPlaying = state.isPlaying,
+            listState = queueState,
+            onPlayAt = playback::playAt,
+            onMove = { from, to -> playback.moveUpcoming(state.queue, from, to) },
+            onRemove = { at -> playback.removeUpcoming(state.queue, at) },
+        )
+    }
+    val lyricsPage: @Composable (Modifier) -> Unit = { modifier ->
+        if (lyrics != null) Column(modifier) {
+            LyricsPane(lyrics, state.positionMs, state.isPlaying, seekTo, Modifier.weight(1f))
+            LyricsSource(wordLyrics, wordsMissing, extras::setWordLyrics)
+        }
+    }
+    val paneDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val paneChange: AnimatedContentTransitionScope<PlayerPane>.() -> ContentTransform = {
+        Motion.pane(if (targetState > initialState) paneDirection else -paneDirection)
+    }
+    // Only where it can be needed: a track without comments keeps the room for its cover.
+    val roomForComments = timedComments && (track.comment_count ?: 0L) > 0L
 
-        BoxWithConstraints(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            val fontScale = LocalDensity.current.fontScale
-            val scrollControls = maxHeight < 400.dp || (fontScale > 1.65f && maxHeight < 500.dp)
-            val scrollTrack = scrollControls && !showQueue
-            val sectionGap = if (scrollControls) PlayerSectionGap else {
-                (maxHeight * 0.03f).coerceIn(PlayerSectionGap, 26.dp)
-            }
-            val paneHeight = maxHeight
-            val queueDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(bottom = sectionGap - PlayerSectionGap)
-                    .then(if (scrollTrack) Modifier.verticalScroll(rememberScrollState()) else Modifier),
-                verticalArrangement = Arrangement.spacedBy(sectionGap),
-            ) {
-                AnimatedContent(
-                    targetState = showQueue,
-                    transitionSpec = { Motion.pane(if (targetState) queueDirection else -queueDirection) },
-                    modifier = Modifier.fillMaxWidth().then(
-                        if (scrollTrack) Modifier else Modifier.weight(1f),
-                    ),
-                    label = "Player pane",
-                ) { queue ->
-                    if (queue) {
-                        QueuePane(
-                            modifier = Modifier.heightIn(max = paneHeight),
-                            queue = state.queue,
-                            playing = playing,
-                            isPlaying = state.isPlaying,
-                            listState = queueState,
-                            onPlayAt = playback::playAt,
-                            onMove = { from, to -> playback.moveUpcoming(state.queue, from, to) },
-                            onRemove = { at -> playback.removeUpcoming(state.queue, at) },
-                        )
-                    } else {
-                        NowPlayingPane(
-                            tracks = state.neighbours() ?: Neighbours(null, track, null),
-                            smartNames = smartNames,
-                            backdropAnchor = backdropAnchor.takeIf { coverBackdrop },
-                            options = options,
-                            onLike = if (signedIn) ({
-                                // Twice on the cover means "I like this", never "I no longer do".
-                                if (track.id !in likedIds) viewModel.toggleLike(track)
-                            }) else null,
-                            canGoBack = playback::canSkipToPrevious,
-                            canGoForward = playback::canSkipToNext,
-                            onPrevious = playback::skipToPrevious,
-                            onNext = playback::next,
-                        )
-                    }
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .then(if (scroll != null) Modifier.nestedScroll(scroll) else Modifier)
+            .safeDrawingPadding(),
+    ) {
+        if (maxWidth > maxHeight) {
+            // On its side: the cover on the left, and everything that is said or pressed on the right.
+            val low = maxHeight < 480.dp
+            val coverWidth = minOf(maxHeight, maxWidth * 0.44f)
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxHeight().width(coverWidth), contentAlignment = Alignment.Center) {
+                    cover(Modifier.fillMaxSize(), false, CoverSizeMax)
+                    if (roomForComments) bubble(Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp))
                 }
-                seekRow()
-                transportRow()
-                actionRow()
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().padding(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (low) 6.dp else PlayerSectionGap),
+                ) {
+                    topBar()
+                    AnimatedContent(pane, Modifier.weight(1f).fillMaxWidth(), paneChange, label = "Player pane") { shown ->
+                        when (shown) {
+                            PlayerPane.QUEUE -> queue(Modifier)
+                            PlayerPane.LYRICS -> lyricsPage(Modifier.fillMaxHeight())
+                            PlayerPane.TRACK -> Box(
+                                Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                contentAlignment = Alignment.Center,
+                            ) { words(low) }
+                        }
+                    }
+                    seekRow()
+                    transportRow()
+                    // A list needs the height more than the row of buttons does.
+                    if (!low || pane == PlayerPane.TRACK) actionRow()
+                }
+            }
+            return@BoxWithConstraints
+        }
+        Column(Modifier.fillMaxSize()) {
+            // Above the cover, which can reach under it.
+            Box(Modifier.zIndex(1f)) { topBar() }
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val fontScale = LocalDensity.current.fontScale
+                val scrollControls = maxHeight < 400.dp || (fontScale > 1.65f && maxHeight < 500.dp)
+                val scrollTrack = scrollControls && pane == PlayerPane.TRACK
+                val sectionGap = if (scrollControls) PlayerSectionGap else {
+                    (maxHeight * 0.03f).coerceIn(PlayerSectionGap, 26.dp)
+                }
+                val paneHeight = maxHeight
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(bottom = sectionGap - PlayerSectionGap)
+                        .then(if (scrollTrack) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                    verticalArrangement = Arrangement.spacedBy(sectionGap),
+                ) {
+                    AnimatedContent(
+                        targetState = pane,
+                        transitionSpec = paneChange,
+                        modifier = Modifier.fillMaxWidth().then(if (scrollTrack) Modifier else Modifier.weight(1f)),
+                        label = "Player pane",
+                    ) { shown ->
+                        when (shown) {
+                            PlayerPane.QUEUE -> queue(Modifier.heightIn(max = paneHeight))
+                            PlayerPane.LYRICS -> lyricsPage(Modifier.heightIn(max = paneHeight))
+                            PlayerPane.TRACK -> Column(
+                                Modifier.fillMaxWidth().then(if (scrollTrack) Modifier else Modifier.fillMaxHeight()),
+                                verticalArrangement = Arrangement.spacedBy(PlayerSectionGap),
+                            ) {
+                                // Only for a pane that scrolls; otherwise the cover takes all the room the rest leaves.
+                                val cap = if (scrollTrack) LocalConfiguration.current.screenHeightDp.dp * 0.42f else CoverSizeMax
+                                cover(Modifier.fillMaxWidth().then(if (scrollTrack) Modifier else Modifier.weight(1f)), true, cap)
+                                words(false)
+                                if (roomForComments) bubble(Modifier)
+                            }
+                        }
+                    }
+                    seekRow()
+                    transportRow()
+                    actionRow()
+                }
             }
         }
     }
@@ -591,18 +748,29 @@ private const val PositionTickMs = 500
 private const val SmoothingSnapMs = 3_000f
 
 private val CoverSizeMax = 480.dp
+/** The share of its height a cover from edge to edge must at least have room for. */
+private const val COVER_FITS = 0.78f
 private val CoverCorner = 24.dp
 private val PlayerSectionGap = 12.dp
 private val PlayerMargin = 16.dp
 private val SeekGap = 16.dp
 
+/** What the middle of the player shows. */
+private enum class PlayerPane(val label: String, val icon: ImageVector) {
+    TRACK("Track", Icons.Filled.Headphones),
+    QUEUE("Queue", Icons.AutoMirrored.Filled.QueueMusic),
+    LYRICS("Lyrics", Icons.Filled.Lyrics),
+}
+
+/** The cover, which is swiped to change the track and tapped twice to like it. */
 @Composable
-private fun NowPlayingPane(
+private fun CoverStage(
+    modifier: Modifier,
     tracks: Neighbours,
-    smartNames: SmartNames?,
+    strip: TrackStripState,
+    heightCap: Dp,
     /** Null when the cover has no backdrop to lie on. */
     backdropAnchor: BackdropAnchor?,
-    options: TrackOptions,
     /** Null for a guest: the write needs an account. */
     onLike: (() -> Unit)?,
     canGoBack: () -> Boolean,
@@ -613,73 +781,52 @@ private fun NowPlayingPane(
     val track = tracks.current
     val haptics = rememberHaptics()
     val like by rememberUpdatedState(onLike)
-    val strip = rememberTrackStripState()
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val boundedHeight = constraints.hasBoundedHeight
-        // Only for a pane that scrolls; otherwise the cover takes all the room the rest leaves.
-        val heightCap = if (boundedHeight) CoverSizeMax else LocalConfiguration.current.screenHeightDp.dp * 0.42f
-        var hearts by remember(track.id) { mutableIntStateOf(0) }
-        Column(
-            Modifier.fillMaxWidth().then(if (boundedHeight) Modifier.fillMaxHeight() else Modifier),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            BoxWithConstraints(
-                Modifier.fillMaxWidth().then(
-                    if (boundedHeight) Modifier.weight(1f) else Modifier,
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                val room = if (backdropAnchor != null) maxWidth else maxWidth - PlayerMargin * 2
-                val side = minOf(room, maxHeight, heightCap, CoverSizeMax)
-                // The taps are taken by the parent of the strip: laid over it they would take the swipes too.
-                Box(
-                    // Without a backdrop the strip is as wide as the pane, so that a swiped cover
-                    // leaves over the edge of the screen instead of being cut off at the margin.
-                    (backdropAnchor?.run { Modifier.size(side).anchorsBackdrop() }
-                        ?: Modifier.fillMaxWidth().height(side))
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    like?.let { like ->
-                                        hearts++
-                                        haptics(Haptic.LIKE)
-                                        like()
-                                    }
-                                },
-                            )
+    val opened = LocalSheetProgress.current
+    var hearts by remember(track.id) { mutableIntStateOf(0) }
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        // Over the backdrop the cover goes from edge to edge. Where that makes it a little higher than its
+        // place it reaches under what is above and below, which is where it has faded; much higher, and it
+        // is a plain cover with a margin instead.
+        val backdropAnchor = backdropAnchor.takeIf { minOf(maxHeight, heightCap) >= maxWidth * COVER_FITS }
+        val side = if (backdropAnchor != null) maxWidth
+        else minOf(maxWidth - PlayerMargin * 2, maxHeight, heightCap, CoverSizeMax)
+        // The taps are taken by the parent of the strip: laid over it they would take the swipes too.
+        Box(
+            // Without a backdrop the strip is as wide as the pane, so that a swiped cover
+            // leaves over the edge of the screen instead of being cut off at the margin.
+            (backdropAnchor?.run { Modifier.requiredSize(side).anchorsBackdrop() }
+                ?: Modifier.fillMaxWidth().height(side))
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            like?.let { like ->
+                                hearts++
+                                haptics(Haptic.LIKE)
+                                like()
+                            }
                         },
-                ) {
-                    TrackStrip(
-                        tracks = tracks,
-                        canGoBack = canGoBack,
-                        canGoForward = canGoForward,
-                        onPrevious = onPrevious,
-                        onNext = onNext,
-                        modifier = Modifier.fillMaxSize().clipToBounds(),
-                        state = strip,
-                    ) { shown ->
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            PlayerCover(shown.artwork_url, dissolves = backdropAnchor != null, Modifier.size(side))
-                        }
-                    }
-                    HeartBurst(hearts, Modifier.align(Alignment.Center))
+                    )
+                },
+        ) {
+            TrackStrip(
+                tracks = tracks,
+                canGoBack = canGoBack,
+                canGoForward = canGoForward,
+                onPrevious = onPrevious,
+                onNext = onNext,
+                // Settles to its size as the player opens; from above where it has to reach the edges.
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    val scale = lerp(if (backdropAnchor != null) 1.12f else 0.88f, 1f, opened().coerceIn(0f, 1f))
+                    scaleX = scale
+                    scaleY = scale
+                }.clipToBounds(),
+                state = strip,
+            ) { shown ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    PlayerCover(shown.artwork_url, dissolves = backdropAnchor != null, Modifier.size(side))
                 }
             }
-            Spacer(Modifier.height(PlayerSectionGap))
-            // Switches while the cover is still held, at the point where letting go would change the track.
-            AnimatedContent(
-                targetState = strip.facing(tracks),
-                contentKey = { Triple(it.id, it.title, it.artist) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = PlayerMargin),
-                transitionSpec = { Motion.words() },
-                label = "title",
-            ) { shown ->
-                TrackMetadata(
-                    track = shown,
-                    smartNames = smartNames?.takeIf { it.trackId == shown.id },
-                    onOpenArtist = options.onOpenArtist.takeIf { shown.id == track.id },
-                )
-            }
+            HeartBurst(hearts, Modifier.align(Alignment.Center))
         }
     }
 }
@@ -723,6 +870,11 @@ private class TrackOptions(
     val onRepost: (() -> Unit)?,
     val onRepostWithCaption: (() -> Unit)?,
     val onShare: (() -> Unit)?,
+    /** What is left on the sleep timer, or null when it is off. */
+    val sleep: String?,
+    val onSleep: () -> Unit,
+    val blocked: Boolean,
+    val onBlock: (() -> Unit)?,
 )
 
 /** What the player can do that has no button of its own. */
@@ -752,7 +904,11 @@ private fun TrackOptionsMenu(
         options.onRepostWithCaption?.let {
             Option("Repost with a caption…", Icons.Filled.EditNote, !options.repostBusy, it)
         }
+        Option(options.sleep?.let { "Sleep timer: $it" } ?: "Sleep timer", Icons.Filled.Bedtime, action = options.onSleep)
         Option("Start station", Icons.Filled.Radio, action = options.onStartStation)
+        options.onBlock?.let {
+            Option(if (options.blocked) "Allow this artist again" else "Don’t play this artist", Icons.Filled.Block, action = it)
+        }
         onDetails?.let { Option("Track info", Icons.Filled.Info, action = it) }
     }
 }
@@ -764,7 +920,15 @@ private fun TrackOptionsMenu(
  * come up where they were. Both lie in the same room, so nothing around them moves.
  */
 @Composable
-private fun TrackMetadata(track: Track, smartNames: SmartNames?, onOpenArtist: (() -> Unit)?) {
+private fun TrackMetadata(
+    track: Track,
+    smartNames: SmartNames?,
+    onOpenArtist: (() -> Unit)?,
+    /** For where there is little height: one line of title, and smaller. */
+    small: Boolean,
+    /** Set when the names are a guess worth a look. */
+    onReview: (() -> Unit)?,
+) {
     val uploaded = track.title to track.artist
     val read = smartNames?.let { it.title to it.artist }?.takeIf { it != uploaded }
     // Kept for the way back, when there is nothing to show any more but it still has to fade.
@@ -780,13 +944,14 @@ private fun TrackMetadata(track: Track, smartNames: SmartNames?, onOpenArtist: (
     // Always room for a title of two lines and the small line, so the cover stays where it is.
     val room = with(LocalDensity.current) {
         val type = MaterialTheme.typography
-        type.headlineSmall.lineHeight.toDp() * 2 + type.titleMedium.lineHeight.toDp() +
+        (if (small) type.titleLarge.lineHeight.toDp() else type.headlineSmall.lineHeight.toDp() * 2) + type.titleMedium.lineHeight.toDp() +
             type.labelMedium.lineHeight.toDp() + 6.dp
     }
     Box(Modifier.fillMaxWidth().heightIn(min = room), contentAlignment = Alignment.BottomCenter) {
         if (beforeEnd) {
             Names(
                 uploaded,
+                small,
                 onOpenArtist,
                 Modifier.graphicsLayer {
                     alpha = (1f - change.value / 0.5f).coerceIn(0f, 1f)
@@ -813,7 +978,7 @@ private fun TrackMetadata(track: Track, smartNames: SmartNames?, onOpenArtist: (
                     },
                     contentAlignment = Alignment.BottomCenter,
                     label = "Reading",
-                ) { Names(it, onOpenArtist) }
+                ) { Names(it, small, onOpenArtist) }
                 Text(
                     "${track.title} · ${track.artist}",
                     modifier = Modifier
@@ -835,12 +1000,27 @@ private fun TrackMetadata(track: Track, smartNames: SmartNames?, onOpenArtist: (
                 )
             }
         }
+        if (onReview != null) {
+            IconButton(onClick = onReview, modifier = Modifier.align(Alignment.BottomEnd)) {
+                Icon(
+                    Icons.AutoMirrored.Filled.HelpOutline,
+                    contentDescription = "Unsure about artist or title. Check them",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
     }
 }
 
 /** A title over its artist. */
 @Composable
-private fun Names(names: Pair<String, String>, onOpenArtist: (() -> Unit)?, modifier: Modifier = Modifier) {
+private fun Names(
+    names: Pair<String, String>,
+    small: Boolean,
+    onOpenArtist: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
     val (title, artist) = names
     val artistLink = if (onOpenArtist != null) {
         Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Open artist profile", onClick = onOpenArtist)
@@ -851,9 +1031,9 @@ private fun Names(names: Pair<String, String>, onOpenArtist: (() -> Unit)?, modi
         Text(
             title,
             modifier = Modifier.fillMaxWidth(),
-            style = MaterialTheme.typography.headlineSmall,
+            style = if (small) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center,
-            maxLines = 2,
+            maxLines = if (small) 1 else 2,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
@@ -1107,6 +1287,11 @@ private fun SeekBlock(
     durationLabel: String,
     enabled: Boolean,
     playing: Boolean,
+    /** Where chapters start, as shares of the track. */
+    marks: List<Float>,
+    /** The one playing. */
+    chapter: String?,
+    onChapters: () -> Unit,
     onValueChange: (Float) -> Unit,
     onValueChangeCancelled: () -> Unit,
     onValueChangeFinished: () -> Unit,
@@ -1127,6 +1312,7 @@ private fun SeekBlock(
     // panel down instead of scrubbing.
     Column(
         Modifier
+            .risesWithSheet(42.dp)
             .padding(horizontal = PlayerMargin)
             .systemGestureExclusion(),
     ) {
@@ -1160,7 +1346,7 @@ private fun SeekBlock(
                     val halfGap = SeekGap / 2 / maxWidth
                     LinearWavyProgressIndicator(
                         progress = { (slider.value - halfGap).coerceAtLeast(0f) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().then(if (marks.isEmpty()) Modifier else Modifier.cutAt(marks)),
                         trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f),
                         gapSize = SeekGap,
                         amplitude = { if (playing && !seeking) 1f else 0f },
@@ -1178,18 +1364,30 @@ private fun SeekBlock(
                 positionLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
+                modifier = if (chapter == null) Modifier.weight(1f) else Modifier,
             )
+            if (chapter != null) ChapterLabel(chapter, onChapters, Modifier.weight(1f))
             Text(
                 durationLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.End,
-                modifier = Modifier.weight(1f),
+                modifier = if (chapter == null) Modifier.weight(1f) else Modifier,
             )
         }
     }
 }
+
+/** Cuts a narrow gap out of the seek bar wherever a chapter starts. */
+private fun Modifier.cutAt(marks: List<Float>): Modifier =
+    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+        drawContent()
+        val gap = 3.dp.toPx()
+        marks.forEach { at ->
+            val x = if (layoutDirection == LayoutDirection.Ltr) at * size.width else (1 - at) * size.width
+            drawRect(Color.Black, Offset(x - gap / 2, 0f), Size(gap, size.height), blendMode = BlendMode.Clear)
+        }
+    }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -1306,7 +1504,7 @@ private fun TrackActions(
             ) {
                 when {
                     export != null -> ProgressWithPercent(export.fraction)
-                    pendingDownload -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    pendingDownload -> BusyIndicator(20.dp)
                     downloading -> ProgressWithPercent(download?.progress ?: 0f)
                     cached -> Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
                     canExport -> FreeDownloadIcon()
@@ -1327,15 +1525,20 @@ private fun TrackActions(
             }
 
             ActionButton(
-                label = "More",
+                label = if (options.sleep != null) "More, sleep timer on" else "More",
                 onClick = { moreMenu = true },
+                selected = options.sleep != null,
                 shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
                 menu = { TrackOptionsMenu(moreMenu, { moreMenu = false }, options, onDetails.takeUnless { showInfo }) },
             ) {
                 if (options.repostBusy) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    BusyIndicator(20.dp)
                 } else {
-                    Icon(Icons.Filled.MoreVert, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Icon(
+                        if (options.sleep != null) Icons.Filled.Bedtime else Icons.Filled.MoreVert,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }
@@ -1344,13 +1547,17 @@ private fun TrackActions(
 
 private val ActionHeight = 48.dp
 
+/** Behind what lies on the cover itself, which can be as dark as the glyphs or as light. */
+private val OverCover: Color
+    @Composable get() = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+
 /** For what is not selected: see-through, so it lifts off the backdrop whatever colour that is. */
 private val QuietContainer: Color
     @Composable get() = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
 
 private val PaneColors: ToggleButtonColors
     @Composable get() = ToggleButtonDefaults.colors(
-        containerColor = QuietContainer,
+        containerColor = OverCover,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         checkedContainerColor = MaterialTheme.colorScheme.primary,
         checkedContentColor = MaterialTheme.colorScheme.onPrimary,
@@ -1370,7 +1577,7 @@ private fun PlayerCover(url: String?, dissolves: Boolean, modifier: Modifier = M
                 if (dissolves) Modifier.fadedEdges(top = 0.24f, bottom = 0.2f)
                 else Modifier.clip(RoundedCornerShape(CoverCorner)),
             )
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            .background(if (dissolves && model != null) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
         if (model == null) {
@@ -1385,7 +1592,8 @@ private fun PlayerCover(url: String?, dissolves: Boolean, modifier: Modifier = M
                 model = model,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                // Scaled, a picture bleeds a pixel over its edge, where the fade no longer reaches.
+                modifier = Modifier.fillMaxSize().padding(vertical = if (dissolves) 2.dp else 0.dp),
             )
         }
     }
@@ -1395,14 +1603,12 @@ private fun PlayerCover(url: String?, dissolves: Boolean, modifier: Modifier = M
 // Top bar
 // ---------------------------------------------------------------------------------------------
 
-/**
- * Close on one side, casting on the other, and between them the switch between the track in your
- * hand and the queue behind it.
- */
+/** Close on one side, casting on the other, and between them the switch between the panes. */
 @Composable
 private fun PlayerTopBar(
-    showQueue: Boolean,
-    onShowQueue: (Boolean) -> Unit,
+    panes: List<PlayerPane>,
+    pane: PlayerPane,
+    onPane: (PlayerPane) -> Unit,
     onClose: () -> Unit,
     castEnabled: Boolean,
     castConnected: Boolean,
@@ -1427,8 +1633,9 @@ private fun PlayerTopBar(
             )
         }
         PaneSegments(
-            showQueue = showQueue,
-            onSelect = onShowQueue,
+            panes = panes,
+            pane = pane,
+            onSelect = onPane,
             modifier = Modifier.align(Alignment.Center),
         )
         if (castEnabled) {
@@ -1465,99 +1672,54 @@ private fun SoftCircle(
         shapes = IconButtonDefaults.shapes(),
         modifier = modifier,
         colors = IconButtonDefaults.filledTonalIconButtonColors(
-            containerColor = QuietContainer,
+            containerColor = OverCover,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ),
         content = content,
     )
 }
 
-/**
- * The two things the player really has — the track in your hand, and the queue behind it — as a
- * joined pair: connected leading and trailing shapes, icon and word in each half.
- */
+/** The panes as a joined row. With more than two of them only the open one has room for its name. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun PaneSegments(
-    showQueue: Boolean,
-    onSelect: (Boolean) -> Unit,
+    panes: List<PlayerPane>,
+    pane: PlayerPane,
+    onSelect: (PlayerPane) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val trackInteraction = remember { MutableInteractionSource() }
-    val queueInteraction = remember { MutableInteractionSource() }
-    ButtonGroup(
-        overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
-        modifier = modifier.height(48.dp),
-        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        customItem(
-            buttonGroupContent = {
-                ToggleButton(
-                    checked = !showQueue,
-                    onCheckedChange = { if (showQueue) onSelect(false) },
-                    modifier = Modifier.height(48.dp),
-                    shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                    colors = PaneColors,
-                    interactionSource = trackInteraction,
-                    icon = {
-                        PaneIcon(Icons.Filled.Headphones, selected = !showQueue, Modifier.pressScale(trackInteraction))
-                    },
+    Row(modifier.height(48.dp), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+        panes.forEachIndexed { index, each ->
+            val interaction = remember { MutableInteractionSource() }
+            val selected = each == pane
+            ToggleButton(
+                checked = selected,
+                onCheckedChange = { if (!selected) onSelect(each) },
+                modifier = Modifier.height(48.dp).semantics { contentDescription = each.label },
+                shapes = when (index) {
+                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    panes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                },
+                colors = PaneColors,
+                interactionSource = interaction,
+            ) {
+                PaneIcon(each.icon, selected, Modifier.pressScale(interaction))
+                AnimatedVisibility(
+                    visible = selected || panes.size <= 2,
+                    enter = fadeIn(Motion.effects()) + expandHorizontally(Motion.spatial()),
+                    exit = fadeOut(Motion.fastEffects()) + shrinkHorizontally(Motion.spatial()),
                 ) {
                     Text(
-                        "Track",
+                        each.label,
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
-                        modifier = Modifier.pressScale(trackInteraction),
+                        softWrap = false,
+                        modifier = Modifier.padding(start = 8.dp).pressScale(interaction).clearAndSetSemantics {},
                     )
                 }
-            },
-            menuContent = { menuState ->
-                DropdownMenuItem(
-                    text = { Text("Track") },
-                    leadingIcon = { Icon(Icons.Filled.Headphones, contentDescription = null) },
-                    onClick = {
-                        if (showQueue) onSelect(false)
-                        menuState.dismiss()
-                    },
-                )
-            },
-        )
-        customItem(
-            buttonGroupContent = {
-                ToggleButton(
-                    checked = showQueue,
-                    onCheckedChange = { if (!showQueue) onSelect(true) },
-                    modifier = Modifier.height(48.dp),
-                    shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                    colors = PaneColors,
-                    interactionSource = queueInteraction,
-                    icon = {
-                        PaneIcon(
-                            Icons.AutoMirrored.Filled.QueueMusic,
-                            selected = showQueue,
-                            Modifier.pressScale(queueInteraction),
-                        )
-                    },
-                ) {
-                    Text(
-                        "Queue",
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        modifier = Modifier.pressScale(queueInteraction),
-                    )
-                }
-            },
-            menuContent = { menuState ->
-                DropdownMenuItem(
-                    text = { Text("Queue") },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
-                    onClick = {
-                        if (!showQueue) onSelect(true)
-                        menuState.dismiss()
-                    },
-                )
-            },
-        )
+            }
+        }
     }
 }
 
@@ -1957,291 +2119,5 @@ private fun ProgressWithPercent(fraction: Float) {
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
             color = MaterialTheme.colorScheme.primary,
         )
-    }
-}
-/** An `OutlinedTextField`'s minimum height; the send button matches it so the row reads as one line. */
-private val FIELD_HEIGHT = 56.dp
-
-@Composable
-private fun CommentsSheetContent(
-    state: CommentsUiState,
-    onDraft: (String) -> Unit,
-    onPost: () -> Unit,
-    onReply: (String?) -> Unit,
-    onCancelReply: () -> Unit,
-    onDelete: (Comment) -> Unit,
-    onLike: (Comment) -> Unit,
-    onSeek: (Long) -> Unit,
-    onLoadMore: () -> Unit,
-    onRetry: () -> Unit,
-    onOpenProfile: (Long) -> Unit,
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(bottom = 24.dp),
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "Comments",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
-            )
-            if (state.total > 0) {
-                Text(
-                    formatCount(state.total),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        when {
-            state.loading -> LoadingBox()
-            state.failed && state.comments.isEmpty() -> {
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    EmptyState("Couldn’t load comments")
-                    TextButton(onClick = onRetry) { Text("Retry") }
-                }
-            }
-            state.comments.isEmpty() -> EmptyState("No comments yet")
-            else -> LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 420.dp)) {
-                items(state.comments, key = { it.id }) { comment ->
-                    CommentRow(
-                        comment = comment,
-                        modifier = itemMotion(),
-                        mine = state.myUserId != null && comment.user?.id == state.myUserId,
-                        canReply = state.canPost,
-                        onSeek = onSeek,
-                        onReply = { onReply(comment.user?.username) },
-                        onDelete = { onDelete(comment) },
-                        onLike = { onLike(comment) },
-                        onProfile = {
-                            comment.user?.id?.takeIf { it > 0L }?.let(onOpenProfile)
-                        },
-                    )
-                }
-                if (state.hasMore) {
-                    item {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (state.loadingMore) {
-                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            } else {
-                                // Arriving at the end is the request for the next page; no button.
-                                LaunchedEffect(state.comments.size) { onLoadMore() }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        AnimatedVisibility(state.message != null) {
-            state.message?.let { message ->
-                Text(
-                    message,
-                    modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 6.dp)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        }
-        CommentComposer(
-            state = state,
-            onDraft = onDraft,
-            onPost = onPost,
-            onCancelReply = onCancelReply,
-        )
-    }
-}
-
-@Composable
-private fun CommentRow(
-    comment: Comment,
-    mine: Boolean,
-    canReply: Boolean,
-    onSeek: (Long) -> Unit,
-    onReply: () -> Unit,
-    onDelete: () -> Unit,
-    onLike: () -> Unit,
-    onProfile: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
-    ) {
-        // The face is the way to their profile, the way it is everywhere else on the web.
-        Artwork(
-            comment.user?.avatar_url,
-            32.dp,
-            radius = 16.dp,
-            modifier = Modifier.clickable(enabled = (comment.user?.id ?: 0L) > 0L) { onProfile() },
-        )
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    comment.user?.username ?: "Unknown user",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                // When it was written, where the web player puts it: right after who wrote it.
-                formatAge(comment.created_at)?.let { age ->
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        age,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                }
-                // A comment's timestamp is a seek target. The tint alone did not say that, so it
-                // gets a chip's body: something with an edge reads as pressable.
-                comment.timestamp?.takeIf { it > 0L }?.let { at ->
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        formatDuration(at),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                            .clickable { onSeek(at) }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-            }
-            Text(
-                comment.body.orEmpty(),
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            // Actions live under the comment they belong to, labelled. An icon pinned to the header
-            // row's right edge floats free of the text and reads as decoration.
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // Only a signed-in account can react, and a comment that has not reached the server
-                // yet has no id to react to.
-                if (canReply && comment.id > 0L) {
-                    CommentAction(
-                        // The count is the label: with a heart in front of it, a zero says the same
-                        // thing as the word would, and a count is what the eye is looking for.
-                        label = formatCount(comment.likes.toLong()),
-                        icon = if (comment.liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        onClick = onLike,
-                        tint = if (comment.liked) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (canReply) {
-                    CommentAction("Reply", Icons.AutoMirrored.Filled.Reply, onReply)
-                }
-                if (mine) {
-                    CommentAction(
-                        "Delete",
-                        Icons.Filled.Delete,
-                        onDelete,
-                        tint = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CommentAction(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit,
-    tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant,
-) {
-    TextButton(
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 6.dp),
-        modifier = Modifier.height(32.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = tint)
-    }
-}
-
-@Composable
-private fun CommentComposer(
-    state: CommentsUiState,
-    onDraft: (String) -> Unit,
-    onPost: () -> Unit,
-    onCancelReply: () -> Unit,
-) {
-    if (!state.canPost) {
-        Text(
-            "Sign in to comment",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp),
-        )
-        return
-    }
-    Column(Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp)) {
-        state.replyTo?.let { name ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Replying to @$name",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = onCancelReply, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = "Cancel reply",
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
-        Row(verticalAlignment = Alignment.Bottom) {
-            OutlinedTextField(
-                value = state.draft,
-                onValueChange = onDraft,
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Write a comment") },
-                textStyle = MaterialTheme.typography.bodyMedium,
-                maxLines = 3,
-                shape = RoundedCornerShape(20.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            // Same height as the text field it sits next to, or it reads as a smaller second
-            // element rather than the field's action.
-            FilledIconButton(
-                onClick = onPost,
-                enabled = state.draft.isNotBlank() && !state.posting,
-                modifier = Modifier.size(FIELD_HEIGHT),
-            ) {
-                if (state.posting) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Post comment",
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
-        }
     }
 }

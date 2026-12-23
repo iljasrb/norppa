@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.dp
 import app.norppa.ui.theme.Dimens
 
 /** An icon button is 48dp around a 24dp glyph, so this puts the glyph itself on the screen margin. */
-private val IconEdge = Dimens.screenPadding - 12.dp
+internal val IconEdge = Dimens.screenPadding - 12.dp
 
 /** The top of every tab: the same height, the same title, the same place for its buttons. */
 @Composable

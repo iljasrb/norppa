@@ -49,9 +49,10 @@ private fun Bone(modifier: Modifier, radius: Dp = 6.dp) {
 }
 
 /** The outline of a list of tracks, row for row where the tracks will be. */
+/** [modifier] takes the item's own motion, so that the outline fades while the real rows come in. */
 @Composable
-fun TrackListSkeleton(rows: Int = 8, round: Boolean = false) {
-    Column(Modifier.loading()) {
+fun TrackListSkeleton(modifier: Modifier = Modifier, rows: Int = 8, round: Boolean = false) {
+    Column(modifier.loading()) {
         repeat(rows) { index ->
             Row(
                 Modifier.fillMaxWidth().height(Dimens.listRowHeight).padding(horizontal = Dimens.screenPadding),
@@ -71,8 +72,8 @@ fun TrackListSkeleton(rows: Int = 8, round: Boolean = false) {
 
 /** The outline of Home: the recent tracks as tiles, then shelves of covers. */
 @Composable
-fun ShelvesSkeleton(shelves: Int = 2) {
-    Column(Modifier.loading().clipToBounds(), verticalArrangement = Arrangement.spacedBy(Dimens.shelfGap)) {
+fun ShelvesSkeleton(modifier: Modifier = Modifier, shelves: Int = 2) {
+    Column(modifier.loading().clipToBounds(), verticalArrangement = Arrangement.spacedBy(Dimens.shelfGap)) {
         Column(
             Modifier.padding(horizontal = Dimens.screenPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp),

@@ -81,10 +81,10 @@ fun CoverBackdrop(url: String?, anchor: BackdropAnchor, dimmed: Boolean, modifie
             // title and the controls.
             drawRect(
                 Brush.verticalGradient(
-                    0f to veil(0.35f),
+                    0f to veil(0.5f),
                     0.14f to veil(0.05f),
                     0.48f to veil(0.05f),
-                    0.62f to veil(0.6f),
+                    0.62f to veil(0.7f),
                     0.76f to veil(0.82f),
                     1f to veil(0.94f),
                 ),

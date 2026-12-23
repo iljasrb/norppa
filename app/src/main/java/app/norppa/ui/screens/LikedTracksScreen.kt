@@ -187,7 +187,7 @@ fun LikedTracksScreen(
         item { PlayButtons(tracks, Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp)) { actions.play(it, 0, false) } }
 
         when {
-            state.loading && state.tracks.isEmpty() -> item { TrackListSkeleton() }
+            state.loading && state.tracks.isEmpty() -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
             state.tracks.isEmpty() -> item { EmptyState("No liked tracks") }
             tracks.isEmpty() -> item { EmptyState("No liked tracks match your search") }
             else -> itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->

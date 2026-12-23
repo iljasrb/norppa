@@ -155,6 +155,19 @@ class PlayerViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /** The track out of a mix that is playing now, and how it is read. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val scrobblePart: StateFlow<Pair<Track, ScrobblePreview>?> = combine(
+        combine(playback.state, settings.scrobbleChapters) { state, _ ->
+            state.current?.let { scrobbler.partAt(it, state.positionMs) }
+        }.distinctUntilChanged(),
+        accounts.accounts,
+        settings.smartScrobble,
+        scrobbler.answered,
+    ) { part, _, _, _ -> part }
+        .mapLatest { part -> part?.let { scrobbler.preview(it)?.let { preview -> part to preview } } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     /**
      * The names smart scrobbling reads out of the upload, for the player to show. A track that has just
      * started keeps its own names for a moment, so that the change can be seen.

@@ -1,5 +1,19 @@
 package app.norppa.ui.screens
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.zIndex
+import app.norppa.data.model.ArtworkUrls
+import coil.compose.AsyncImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +33,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
@@ -46,14 +59,11 @@ import app.norppa.data.stats.Activity
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.Artwork
-import app.norppa.ui.components.CollectionCard
 import app.norppa.ui.components.CollectionGrid
-import app.norppa.ui.components.CoverStack
 import app.norppa.ui.components.RefreshBox
 import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.SettingsButton
 import app.norppa.ui.components.TabHeader
-import app.norppa.ui.components.countLabel
 import app.norppa.ui.components.springyClickable
 import app.norppa.ui.theme.Dimens
 
@@ -109,9 +119,9 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (!state.signedIn || state.username != null) {
+                            if (!state.signedIn) {
                                 Text(
-                                    if (state.signedIn) "View profile" else "Connect your SoundCloud account",
+                                    "Connect your SoundCloud account",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -134,64 +144,42 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
         }
 
         if (state.historyCount > 0) {
-            item { WeekCard(state.week, state.weekArtist, actions.openStats) }
+            item { WeekCard(state.week, actions.openStats) }
+        }
+
+        item {
+            LikedCard(
+                count = if (state.signedIn) state.likedCount else null,
+                covers = state.likedCovers,
+                onClick = actions.openLiked,
+            )
         }
 
         item {
             CollectionGrid {
                 tile(
-                    title = "Liked tracks",
-                    subtitle = when {
-                        !state.signedIn -> "Sign in to see them"
-                        state.likedCount == 0 -> "No tracks"
-                        else -> countLabel(state.likedCount, "track")
-                    },
-                    covers = state.likedCovers,
-                    icon = Icons.Filled.Favorite,
-                    onClick = actions.openLiked,
-                )
-                tile(
                     title = "Playlists",
-                    subtitle = when {
-                        !state.signedIn -> "Sign in to see them"
-                        state.playlistCount == null -> "Loading…"
-                        state.playlistCount == 0 -> "No playlists"
-                        else -> countLabel(state.playlistCount ?: 0, "playlist")
-                    },
+                    count = state.playlistCount.takeIf { state.signedIn },
                     covers = state.playlistCovers,
                     icon = Icons.AutoMirrored.Filled.QueueMusic,
                     onClick = actions.openPlaylists,
                 )
                 tile(
                     title = "History",
-                    subtitle = if (state.historyCount == 0) "No plays" else countLabel(state.historyCount, "play"),
+                    count = state.historyCount,
                     covers = state.historyCovers,
                     icon = Icons.Filled.History,
                     onClick = actions.openHistory,
                 )
-                tile(
-                    title = "Downloads",
-                    subtitle = if (downloads.isEmpty()) "No tracks" else countLabel(downloads.size, "track"),
-                    covers = downloads,
-                    icon = Icons.Filled.Download,
-                    onClick = actions.openDownloads,
-                )
             }
         }
 
+        item {
+            StripCard("Downloads", downloads.size, downloads, Icons.Filled.Download, round = false, onClick = actions.openDownloads)
+        }
         if (state.signedIn) {
             item {
-                CollectionCard(
-                    title = "Following",
-                    subtitle = when (val count = state.followingCount) {
-                        null -> "Loading…"
-                        0 -> "No artists"
-                        else -> countLabel(count, "artist")
-                    },
-                    covers = state.followingCovers,
-                    icon = Icons.Filled.People,
-                    onClick = actions.openFollowing,
-                )
+                StripCard("Following", state.followingCount, state.followingCovers, Icons.Filled.People, round = true, onClick = actions.openFollowing)
             }
         }
 
@@ -203,21 +191,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                     horizontalArrangement = Arrangement.spacedBy(Dimens.cardGap),
                 ) {
                     items(mixes, key = { it.mix }) { shown ->
-                        Column(Modifier.width(Dimens.shelfCardWidth).springyClickable { actions.openMix(shown.mix) }) {
-                            CoverStack(shown.covers, Icons.Filled.AutoAwesome, size = Dimens.shelfArtwork)
-                            Text(
-                                shown.mix.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 8.dp),
-                            )
-                            Text(
-                                countLabel(shown.tracks, "track"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        MixPoster(shown.mix.title, shown.covers) { actions.openMix(shown.mix) }
                     }
                 }
             }
@@ -226,36 +200,138 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     }
 }
 
-/** This week in two lines, and the way to the rest of the statistics. */
+/** This week in a figure, and the way to the rest of the statistics. */
 @Composable
-private fun WeekCard(week: Activity?, artist: String?, onClick: () -> Unit) {
+private fun WeekCard(week: Activity?, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier
             .padding(horizontal = Dimens.screenPadding)
             .fillMaxWidth()
             .springyClickable(onClick = onClick)
-            .clip(MaterialTheme.shapes.extraLarge)
-            .background(colors.primaryContainer)
-            .padding(horizontal = 20.dp, vertical = 16.dp),
+            .clip(CircleShape)
+            .background(colors.secondaryContainer)
+            .padding(horizontal = 24.dp, vertical = 14.dp)
+            .semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("This week", style = MaterialTheme.typography.labelLarge, color = colors.onPrimaryContainer)
-            Text(
-                listenedLabel(week?.listenedMs ?: 0L, week?.estimated == true),
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onPrimaryContainer,
-            )
-            Text(
-                if (artist == null) "Nothing played yet" else "Mostly $artist",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onPrimaryContainer.copy(alpha = 0.8f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Icon(Icons.Filled.BarChart, contentDescription = "Statistics", tint = colors.onSecondaryContainer)
+        Text(
+            listenedLabel(week?.listenedMs ?: 0L, week?.estimated == true),
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.onSecondaryContainer,
+            modifier = Modifier.weight(1f).padding(horizontal = 14.dp),
+        )
+        Text("This week", style = MaterialTheme.typography.labelLarge, color = colors.onSecondaryContainer.copy(alpha = 0.8f))
+    }
+}
+
+/** The likes, which most visits are for: wide, coloured, and with the latest covers fanned out. */
+@Composable
+private fun LikedCard(count: Int?, covers: List<String?>, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .padding(horizontal = Dimens.screenPadding)
+            .fillMaxWidth()
+            .height(136.dp)
+            .springyClickable(onClick = onClick)
+            .clip(MaterialTheme.shapes.extraLarge)
+            .background(colors.primaryContainer),
+    ) {
+        Row(Modifier.align(Alignment.CenterEnd).padding(end = 20.dp), horizontalArrangement = Arrangement.spacedBy((-44).dp)) {
+            val shown = covers.filterNotNull().take(3)
+            shown.forEachIndexed { index, cover ->
+                Artwork(
+                    cover,
+                    84.dp,
+                    Modifier.zIndex((shown.size - index).toFloat()).graphicsLayer {
+                        rotationZ = (index - 1) * 8f
+                        translationY = if (index == 1) 0f else 6.dp.toPx()
+                    },
+                    radius = 16.dp,
+                )
+            }
         }
-        Icon(Icons.Filled.BarChart, contentDescription = "Statistics", tint = colors.onPrimaryContainer, modifier = Modifier.size(36.dp))
+        Column(Modifier.align(Alignment.CenterStart).padding(start = 20.dp, end = 180.dp)) {
+            Icon(Icons.Filled.Favorite, contentDescription = null, tint = colors.primary, modifier = Modifier.size(28.dp))
+            Text("Likes", style = MaterialTheme.typography.headlineSmall, color = colors.onPrimaryContainer, modifier = Modifier.padding(top = 6.dp))
+            if (count != null) {
+                Text(count.toString(), style = MaterialTheme.typography.bodyLarge, color = colors.onPrimaryContainer.copy(alpha = 0.8f))
+            }
+        }
+    }
+}
+
+/** One line: what it is, how many, and the latest few of them. */
+@Composable
+private fun StripCard(title: String, count: Int?, covers: List<String?>, icon: ImageVector, round: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .padding(horizontal = Dimens.screenPadding)
+            .fillMaxWidth()
+            .height(72.dp)
+            .springyClickable(onClick = onClick)
+            .clip(MaterialTheme.shapes.extraLarge)
+            .background(colors.surfaceContainerHigh)
+            .padding(horizontal = 20.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = colors.primary)
+        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 16.dp))
+        Text(
+            count?.toString().orEmpty(),
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.weight(1f).padding(start = 10.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy((-12).dp)) {
+            covers.filterNotNull().take(4).forEach { cover ->
+                Artwork(
+                    cover,
+                    40.dp,
+                    Modifier.border(2.dp, colors.surfaceContainerHigh, RoundedCornerShape(if (round) 20.dp else 12.dp)),
+                    radius = if (round) 20.dp else 12.dp,
+                )
+            }
+        }
+    }
+}
+
+/** A mix the app makes: its covers side by side in one tall card, with the name on them. */
+@Composable
+private fun MixPoster(title: String, covers: List<String?>, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(Dimens.shelfPoster, Dimens.shelfPosterHeight)
+            .springyClickable(onClick = onClick)
+            .clip(RoundedCornerShape(Dimens.shelfCorner))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column {
+            val shown = covers.filterNotNull().distinct().take(2)
+            shown.forEach { cover ->
+                AsyncImage(
+                    model = ArtworkUrls.at(cover, 500),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+            }
+        }
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))))
+                .padding(start = 12.dp, end = 12.dp, top = 40.dp, bottom = 12.dp),
+        )
     }
 }

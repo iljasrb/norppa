@@ -98,11 +98,28 @@ class ProfileViewModel @Inject constructor(
                 val tracksDeferred = async { music.userTracks(profileId, limit = 30) }
                 val playlistsDeferred = async { music.userPlaylistsOnly(profileId) }
                 val albumsDeferred = async { music.userAlbums(profileId) }
-                val repostsDeferred = async { music.userReposts(profileId, limit = 24) }
                 val likesDeferred = async { music.userLikesPage(profileId, limit = 24).collection }
-                val relatedDeferred = async { music.relatedArtists(profileId) }
-                val followingsDeferred = async {
-                    runCatching { music.followings() }.getOrDefault(emptyList())
+                val followingsDeferred = async { music.followings() }
+                // These stand further down and are filled in when they come: reposts alone can take
+                // seven pages, and nobody should look at an empty screen for them. The tile makes do with two.
+                launch {
+                    val reposts = music.userReposts(profileId, limit = 24, pages = 2)
+                    // The count the profile states is the number of posts, which includes reposts of
+                    // playlists; what the card can promise is what the stream actually held.
+                    _state.update { state ->
+                        state.copy(
+                            repostCount = reposts.size,
+                            repostCovers = reposts.map { it.track?.artwork_url ?: it.playlist?.artwork_url },
+                        )
+                    }
+                }
+                launch {
+                    val related = music.relatedArtists(profileId).filter { it.id != profileId }
+                    _state.update { it.copy(related = related) }
+                }
+                launch {
+                    val links = music.webProfiles(profileId)
+                    _state.update { it.copy(links = links) }
                 }
 
                 val user = userDeferred.await()
@@ -110,35 +127,25 @@ class ProfileViewModel @Inject constructor(
                 val tracks = tracksDeferred.await()
                 val playlists = playlistsDeferred.await()
                 val albums = albumsDeferred.await()
-                val reposts = repostsDeferred.await()
                 val likes = likesDeferred.await()
-                val related = relatedDeferred.await()
                 val followings = followingsDeferred.await()
 
-                val links = user?.let { music.webProfiles(it) }.orEmpty()
-
-                _state.value = ProfileUiState(
-                    loading = false,
-                    profileId = profileId,
-                    user = user,
-                    popular = popular,
-                    trackCount = user?.track_count?.toInt()?.takeIf { it > 0 } ?: tracks.size,
-                    trackCovers = tracks.map { it.artwork_url },
-                    playlistCount = user?.playlist_count?.toInt()?.takeIf { it > 0 } ?: playlists.size,
-                    playlistCovers = playlists.map { it.artwork_url },
-                    albumCount = albums.size,
-                    albumCovers = albums.map { it.artwork_url },
-                    // The count the profile states is the number of posts, which includes reposts of
-                    // playlists; what the card can promise is what the stream actually held.
-                    repostCount = reposts.size,
-                    repostCovers = reposts.map { it.track?.artwork_url ?: it.playlist?.artwork_url },
-                    likeCount = user?.likes_count?.toInt()?.takeIf { it > 0 } ?: likes.size,
-                    likeCovers = likes.mapNotNull { it.track?.artwork_url },
-                    links = links,
-                    related = related.filter { it.id != profileId },
-                    following = followings.any { it.id == profileId },
-                    isMine = profileId == session.userId.value,
-                )
+                _state.update { state ->
+                    state.copy(
+                        loading = false,
+                        user = user,
+                        popular = popular,
+                        trackCount = user?.track_count?.toInt()?.takeIf { it > 0 } ?: tracks.size,
+                        trackCovers = tracks.map { it.artwork_url },
+                        playlistCount = user?.playlist_count?.toInt()?.takeIf { it > 0 } ?: playlists.size,
+                        playlistCovers = playlists.map { it.artwork_url },
+                        albumCount = albums.size,
+                        albumCovers = albums.map { it.artwork_url },
+                        likeCount = user?.likes_count?.toInt()?.takeIf { it > 0 } ?: likes.size,
+                        likeCovers = likes.mapNotNull { it.track?.artwork_url },
+                        following = followings.any { it.id == profileId },
+                    )
+                }
             }
         }
     }
@@ -238,11 +245,12 @@ class ProfileListViewModel @Inject constructor(
         viewModelScope.launch {
             // The account is fetched for the sake of its address alone: every section has its own page
             // on the site ("/tracks", "/sets", "/reposts"), and the top bar offers to open it.
-            val user = music.user(profileId)
+            val asked = async { music.user(profileId) }
             when (section) {
                 ProfileSection.TRACKS -> {
                     val page = music.userTracks(profileId, limit = PAGE, offset = 0)
                     trackOffset = page.size
+                    val user = asked.await()
                     _state.value = ProfileListUiState(
                         section = section,
                         loading = false,
@@ -257,6 +265,7 @@ class ProfileListViewModel @Inject constructor(
                     val page = music.userLikesPage(profileId, limit = PAGE)
                     likesCursor = page.next_href
                     val tracks = page.collection.mapNotNull { it.track }
+                    val user = asked.await()
                     _state.value = ProfileListUiState(
                         section = section,
                         loading = false,
@@ -270,8 +279,10 @@ class ProfileListViewModel @Inject constructor(
                 ProfileSection.PLAYLISTS -> {
                     // Paged like every other section: one 20-row call used to cap a profile's
                     // albums and playlists silently, with loadMore a deliberate no-op.
-                    val albums = music.userAlbums(profileId, limit = PAGE, offset = 0)
+                    val albumsAsked = async { music.userAlbums(profileId, limit = PAGE, offset = 0) }
                     val playlists = music.userPlaylistsOnly(profileId, limit = PAGE, offset = 0)
+                    val albums = albumsAsked.await()
+                    val user = asked.await()
                     albumsOffset = albums.size
                     playlistsOffset = playlists.size
                     albumsExhausted = albums.size < PAGE
@@ -288,6 +299,7 @@ class ProfileListViewModel @Inject constructor(
                 }
                 ProfileSection.REPOSTS -> {
                     val reposts = music.userReposts(profileId, limit = REPOST_LIMIT)
+                    val user = asked.await()
                     _state.value = ProfileListUiState(
                         section = section,
                         loading = false,

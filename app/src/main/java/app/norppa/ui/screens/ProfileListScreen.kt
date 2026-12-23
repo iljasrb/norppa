@@ -61,7 +61,7 @@ fun ProfileListScreen(
         }
 
         if (state.loading) {
-            item { TrackListSkeleton() }
+            item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
         }
 
         // Reposts hold both kinds, in the order they were reposted; that order is the point of the

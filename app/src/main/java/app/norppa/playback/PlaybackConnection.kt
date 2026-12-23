@@ -23,9 +23,11 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import app.norppa.data.BlockedArtists
 import app.norppa.data.SettingsStore
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
+import app.norppa.data.remote.RateLimit
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.repo.PlayableStream
 import app.norppa.data.scrobble.Scrobbler
@@ -128,6 +130,9 @@ class PlaybackConnection @Inject constructor(
     private val playLog: PlayLog,
     private val commands: QueueCommands,
     private val cast: CastManager,
+    private val limit: RateLimit,
+    private val blocked: BlockedArtists,
+    private val sleep: SleepTimer,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -151,6 +156,9 @@ class PlaybackConnection @Inject constructor(
     /** The playlist, album or mix the queue was started from, and which tracks of the queue are its own. */
     private var source: Playlist? = null
     private var sourceIds: Set<Long> = emptySet()
+
+    /** Tracks of the queue that the app picked, not the listener. */
+    private val picked = mutableSetOf<Long>()
 
     private var autoExtend = false
     private var recommenderExhausted = false
@@ -221,6 +229,11 @@ class PlaybackConnection @Inject constructor(
             val player = controller ?: return
             val logical = windowStart + player.currentMediaItemIndex
             if (logical in queue.indices) index = logical
+            // The next track has been handed over but not been heard, so it does not count as played.
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && sleep.trackEnded()) {
+                sync()
+                return
+            }
             val track = mediaItem?.mediaId?.toLongOrNull()
                 ?.let { id -> queue.firstOrNull { it.id == id } }
             // Scrobbling follows the queue, not the player's window: this is the one place a play
@@ -251,6 +264,28 @@ class PlaybackConnection @Inject constructor(
         }
     }
 
+    private val sleepHost = object : SleepTimer.Host {
+        override val isPlaying get() = _state.value.playWhenReady
+
+        override fun trackLeftMs(): Long? {
+            val casting = cast.state.value
+            val duration = if (casting.isConnected) casting.durationMs else controller?.duration ?: 0L
+            val position = if (casting.isConnected) casting.positionMs else controller?.currentPosition ?: 0L
+            return (duration - position).takeIf { duration > 0 }
+        }
+
+        // The receiver's volume is the room's, and not this app's to turn down.
+        override fun setVolume(volume: Float) {
+            if (localInCharge()) controller?.volume = volume
+        }
+
+        override fun pause() {
+            if (cast.state.value.isConnected) mainScope.launch { cast.pause() } else controller?.pause()
+        }
+
+        override fun say(text: String) = showMessage(text)
+    }
+
     init {
         commands.next = { mainScope.launch { next() } }
         commands.previous = { mainScope.launch { previous() } }
@@ -258,10 +293,20 @@ class PlaybackConnection @Inject constructor(
         // included: with repeat on, "next" at the last track wraps instead of greying out.
         commands.canNext = ::canSkipToNext
         commands.canPrevious = ::canSkipToPrevious
+        sleep.attach(sleepHost)
+        // An artist blocked while their tracks are lined up does not get to play them.
+        mainScope.launch { blocked.ids.collect { dropBlocked() } }
         // While casting, the receiver is the player: its state drives the UI, the scrobbler and
         // the queue advance, and a disconnect hands playback back to the local player.
         mainScope.launch {
             cast.state.collect { onCastStateChanged(it) }
+        }
+        // A short break only makes a page slower; one worth waiting for is worth a word.
+        mainScope.launch {
+            limit.until.collect {
+                val held = limit.remainingMs()
+                if (uiVisible && held > 10_000) showMessage("SoundCloud is limiting requests. Trying again in ${waitLabel(held)}.")
+            }
         }
     }
 
@@ -443,7 +488,12 @@ class PlaybackConnection @Inject constructor(
                 if (generation != playingUnder || controller !== c) return@launch
                 if (next == null) {
                     // Nothing after this track. Do not ask again on the next tick.
-                    nextAttemptAt = System.currentTimeMillis() + EXTEND_BACKOFF_MS
+                    val held = music.rateLimitedForMs()
+                    nextAttemptAt = System.currentTimeMillis() + maxOf(EXTEND_BACKOFF_MS, held)
+                    if (held > 0) {
+                        continueAfter(held, playingUnder)
+                        return@launch
+                    }
                     if (c.playbackState == Player.STATE_ENDED && c.playWhenReady && repeatAll) playLogical(0)
                     return@launch
                 }
@@ -458,6 +508,18 @@ class PlaybackConnection @Inject constructor(
                     if (controller === c && c.playbackState == Player.STATE_ENDED && !repeatAll) releaseIfIdle()
                 }
             }
+        }
+    }
+
+    /**
+     * SoundCloud refused the next track for now. The ticker asks again while something is playing; once
+     * the queue has run dry nothing ticks, so the wait is set here.
+     */
+    private fun continueAfter(waitMs: Long, under: Int) {
+        mainScope.launch {
+            delay(waitMs + 500)
+            val c = controller ?: return@launch
+            if (generation == under && c.playbackState == Player.STATE_ENDED && c.playWhenReady) prepareNext(atEnd = true)
         }
     }
 
@@ -518,6 +580,7 @@ class PlaybackConnection @Inject constructor(
             recommenderExhausted = true
             return false
         }
+        picked += next.map { it.id }
         queue = queue + next
         _state.update { it.copy(queue = queue) }
         return true
@@ -544,7 +607,7 @@ class PlaybackConnection @Inject constructor(
             offset += batch.size
             pages++
             batch.forEach { track ->
-                if (track.id != seedId && !track.isGoPlusLocked && seen.add(track.id)) out += track
+                if (track.id != seedId && !track.isGoPlusLocked && blocked.allows(track) && seen.add(track.id)) out += track
             }
             if (batch.size < 20) break
         }
@@ -595,7 +658,7 @@ class PlaybackConnection @Inject constructor(
         mainScope.launch {
             _state.update { it.copy(preparing = true, message = null) }
             val station = withContext(Dispatchers.IO) { music.playlist(playlistKey) }
-            val tracks = station?.tracks.orEmpty()
+            val tracks = station?.tracks.orEmpty().filter(blocked::allows)
             if (tracks.isEmpty()) {
                 _state.update {
                     it.copy(preparing = false, message = "This station has nothing to play")
@@ -713,6 +776,8 @@ class PlaybackConnection @Inject constructor(
             // The whole list becomes the queue, not just the part after the track you pressed:
             // "previous" has to walk back up the album, and the queue you see starts at the index.
             queue = list
+            picked.clear()
+            if (station) list.drop(1).mapTo(picked) { it.id }
             index = start.at
             source = from.takeIf { !station }
             sourceIds = if (source == null) emptySet() else list.mapTo(HashSet()) { it.id }
@@ -823,6 +888,13 @@ class PlaybackConnection @Inject constructor(
 
     private fun onQueueEnded() {
         if (controller?.playWhenReady != true || queue.isEmpty()) return
+        // First: a next track that is still being looked up must not get past the timer.
+        if (sleep.trackEnded()) return
+        advance()
+    }
+
+    /** Goes on after the last track the player holds. */
+    private fun advance() {
         if (resolvingAheadFor == generation) return
         if (index < queue.lastIndex || autoExtend && !recommenderExhausted) {
             prepareNext(atEnd = true)
@@ -914,7 +986,7 @@ class PlaybackConnection @Inject constructor(
     private fun onCastTrackEnded(cs: CastState) {
         if (cs.mediaGeneration == castEndHandledGeneration) return
         castEndHandledGeneration = cs.mediaGeneration
-        if (queue.isEmpty()) return
+        if (queue.isEmpty() || sleep.trackEnded()) return
         mainScope.launch {
             if (index < queue.lastIndex) {
                 playLogical(index + 1)
@@ -1051,7 +1123,13 @@ class PlaybackConnection @Inject constructor(
             return
         }
         val c = controller ?: return
-        if (c.playWhenReady) c.pause() else c.play()
+        if (c.playWhenReady) {
+            c.pause()
+        } else {
+            c.play()
+            // Stopped by the sleep timer at the end of a track: there is nothing left to play in it.
+            if (c.playbackState == Player.STATE_ENDED) advance()
+        }
     }
 
     fun next() {
@@ -1124,6 +1202,14 @@ class PlaybackConnection @Inject constructor(
         if (at == index + 1) prepareNext()
         val message = "Removed “${removed.title}”"
         _state.update { it.copy(message = message, undo = Undo(message) { putBack(removed, at) }) }
+    }
+
+    private fun dropBlocked() {
+        val c = controller ?: return
+        val kept = queue.filterIndexed { at, track -> at <= index || track.id !in picked || blocked.allows(track) }
+        if (kept.size == queue.size) return
+        replaceUpcoming(c, kept)
+        prepareNext()
     }
 
     private fun putBack(track: Track, at: Int) {
@@ -1240,6 +1326,11 @@ class PlaybackConnection @Inject constructor(
         previous?.release()
         updateTicker()
     }
+}
+
+internal fun waitLabel(ms: Long): String {
+    val seconds = (ms + 999) / 1_000
+    return if (seconds < 60) "$seconds s" else "${(seconds + 59) / 60} min"
 }
 
 fun Track.toMediaItem(stream: PlayableStream): MediaItem = MediaItem.Builder()

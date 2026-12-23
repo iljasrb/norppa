@@ -5,8 +5,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.TargetBasedAnimation
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -109,6 +112,16 @@ import kotlin.math.pow
 
 internal val LocalPlayerSheetContainer = staticCompositionLocalOf<PlayerSheetContainerState?> { null }
 
+/** How far the sheet is open, for what settles into place inside it. Read it while drawing. */
+internal val LocalSheetProgress = staticCompositionLocalOf<() -> Float> { { 1f } }
+
+/** Arrives [distance] late: the further down the player something is, the longer its way up. */
+@Composable
+internal fun Modifier.risesWithSheet(distance: Dp): Modifier {
+    val progress = LocalSheetProgress.current
+    return graphicsLayer { translationY = distance.toPx() * (1f - progress().coerceIn(0f, 1f)) }
+}
+
 internal class PlayerSheetContainerState {
     var style by mutableStateOf<PlayerSheetContainerStyle?>(null)
 }
@@ -124,8 +137,10 @@ internal data class PlayerSheetContainerStyle(
 ) {
     fun shape(progress: Float): Shape {
         val clamped = progress.coerceIn(0f, 1f)
-        val radius = cornerRadius * (1f - clamped)
-        val bottom = bottomCornerRadius * (1f - clamped)
+        // Stays a card nearly all the way, and only squares off where it meets the edges of the screen.
+        val round = 1f - clamped * clamped * clamped
+        val radius = cornerRadius * round
+        val bottom = bottomCornerRadius * round
         return if (expressive && clamped < EXPRESSIVE_SHAPE_MAX_PROGRESS) {
             val smoothing =
                 EXPRESSIVE_SHAPE_SMOOTHNESS_PERCENT * (1f - clamped / EXPRESSIVE_SHAPE_MAX_PROGRESS)
@@ -249,9 +264,10 @@ internal class PlayerSheetMotion(
     private fun alpha(phase: Float): Float =
         effects.getValueFromNanos((phase.coerceIn(0f, 1f) * effects.durationNanos).toLong()).coerceIn(0f, 1f)
 
-    fun expandedAlpha(progress: Float): Float = alpha((progress - 0.5f) * 2f)
+    // The two overlap, so that there is no moment at which the panel is empty.
+    fun expandedAlpha(progress: Float): Float = alpha((progress - 0.05f) / 0.25f)
 
-    fun collapsedAlpha(progress: Float): Float = alpha(1f - progress * 2f)
+    fun collapsedAlpha(progress: Float): Float = alpha(1f - progress / 0.1f)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -385,6 +401,7 @@ fun BottomSheet(
         if (morphCollapsedContainer) PlayerSheetContainerState() else null
     }
     val outlineCache = remember { PlayerSheetOutlineCache() }
+    val progress = remember(state) { { state.progress } }
     val motionScheme = MaterialTheme.motionScheme
     val motion = remember(motionScheme) { PlayerSheetMotion(motionScheme) }
     val expandedColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
@@ -403,7 +420,7 @@ fun BottomSheet(
     val backProgress =
         if (predictiveBack) {
             rememberSheetBackProgress(enabled = backHandlerEnabled && handlesBack) {
-                state.collapse(motionScheme.defaultSpatialSpec()).join()
+                state.collapseSoft().join()
             }
         } else {
             null
@@ -553,7 +570,8 @@ fun BottomSheet(
                         .layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints)
                             layout(placeable.width, placeable.height) {
-                                if (!state.isCollapsed && !state.isDismissed && expandedAlpha(state.progress) > 0f) {
+                                // Placed before it can be seen, so that the first frame of it is not also its first layout.
+                                if (!state.isCollapsed && !state.isDismissed) {
                                     placeable.placeRelative(0, 0)
                                 }
                             }
@@ -566,9 +584,9 @@ fun BottomSheet(
                             if (!state.isExpanded) hideFromAccessibility()
                         }
                         .graphicsLayer {
-                            compositingStrategy =
-                                if (state.progress > 0f && state.progress < 1f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
                             alpha = expandedAlpha(state.progress).coerceIn(0f, 1f)
+                            compositingStrategy =
+                                if (alpha > 0f && alpha < 1f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
                             if (backProgress != null) {
                                 applySheetBackTransform(
                                     backProgress.value,
@@ -577,7 +595,7 @@ fun BottomSheet(
                             }
                         },
             ) {
-                CompositionLocalProvider(LocalSheetBackProgress provides backProgress) {
+                CompositionLocalProvider(LocalSheetBackProgress provides backProgress, LocalSheetProgress provides progress) {
                     content()
                 }
             }
@@ -632,6 +650,17 @@ fun BottomSheet(
 // State.
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * A surface the size of the screen lands without a bounce: past either end there is nothing to show
+ * but a gap. Critically damped, at this natural frequency per second.
+ */
+private const val SHEET_FREQUENCY = 20f
+private val spatialSpec: AnimationSpec<Dp> = spring(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = SHEET_FREQUENCY * SHEET_FREQUENCY,
+    visibilityThreshold = Dp.VisibilityThreshold,
+)
+
 @Stable
 class BottomSheetState(
     draggableState: DraggableState,
@@ -640,7 +669,7 @@ class BottomSheetState(
     private val onAnchorChanged: (Int) -> Unit,
     initialCollapsedBound: Dp,
     initialAnchor: Int = DISMISSED_ANCHOR,
-    private val spatialSpec: AnimationSpec<Dp>,
+    private val density: () -> Density,
     private val isDismissible: Boolean = true,
 ) : DraggableState by draggableState {
     var collapsedBound by mutableStateOf(initialCollapsedBound)
@@ -734,33 +763,29 @@ class BottomSheetState(
         if (expandedBound > collapsedBound) (value - collapsedBound) / (expandedBound - collapsedBound) else 0f
     }
 
-    fun collapse(animationSpec: AnimationSpec<Dp>): Job {
+    /** Goes on at the [velocity] it already has, but never so fast that it would shoot past [target]. */
+    private suspend fun settle(target: Dp, velocity: Dp) {
+        val way = (target - animatable.value).value
+        val most = abs(way) * SHEET_FREQUENCY
+        val towards = velocity.value.coerceIn(-most, most).takeIf { it * way > 0f } ?: 0f
+        animatable.animateTo(target, spatialSpec, initialVelocity = towards.dp)
+    }
+
+    private fun collapse(velocity: Dp = animatable.velocity): Job {
         onDismissComplete = null
         changeAnchor(COLLAPSED_ANCHOR)
-        return coroutineScope.launch {
-            animatable.animateTo(collapsedBound, animationSpec)
-        }
+        return coroutineScope.launch { settle(collapsedBound, velocity) }
     }
 
-    fun expand(animationSpec: AnimationSpec<Dp>) {
+    private fun expand(velocity: Dp = animatable.velocity) {
         onDismissComplete = null
         changeAnchor(EXPANDED_ANCHOR)
-        coroutineScope.launch {
-            animatable.upperBound?.let { animatable.animateTo(it, animationSpec) }
-        }
+        coroutineScope.launch { settle(expandedBound, velocity) }
     }
 
-    private fun collapse() = collapse(spatialSpec)
+    fun collapseSoft(): Job = collapse()
 
-    private fun expand() = expand(spatialSpec)
-
-    fun collapseSoft() {
-        collapse(spatialSpec)
-    }
-
-    fun expandSoft() {
-        expand(spatialSpec)
-    }
+    fun expandSoft() = expand()
 
     fun dismiss(onComplete: (() -> Unit)? = null) {
         if (!isDismissible) {
@@ -797,13 +822,14 @@ class BottomSheetState(
 
     /** A finger left the sheet: the distance decides unless it was thrown. */
     fun performFling(velocity: Float) {
+        val thrown = with(density()) { velocity.toDp() }
         if (velocity > 250) {
-            expand()
+            expand(thrown)
         } else if (velocity < -250) {
-            collapse()
+            collapse(thrown)
         } else {
             val expandThreshold = collapsedBound + (expandedBound - collapsedBound) / 2
-            if (value < expandThreshold) collapse() else expand()
+            if (value < expandThreshold) collapse(thrown) else expand(thrown)
         }
     }
 
@@ -896,9 +922,8 @@ fun rememberBottomSheetState(
             }
         }
     val currentDensity by rememberUpdatedState(density)
-    val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Dp>()
     val state =
-        remember(coroutineScope, spatialSpec, isDismissible) {
+        remember(coroutineScope, isDismissible) {
             BottomSheetState(
                 draggableState =
                     DraggableState { delta ->
@@ -911,7 +936,7 @@ fun rememberBottomSheetState(
                 animatable = animatable,
                 initialCollapsedBound = collapsedBound,
                 initialAnchor = previousAnchor,
-                spatialSpec = spatialSpec,
+                density = { currentDensity },
                 isDismissible = isDismissible,
             )
         }

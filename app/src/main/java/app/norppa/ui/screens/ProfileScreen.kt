@@ -1,5 +1,11 @@
 package app.norppa.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
+import app.norppa.ui.components.CollapsingHead
+import app.norppa.ui.components.TrackListSkeleton
+import app.norppa.ui.components.isWide
+import app.norppa.ui.components.profileCover
+import app.norppa.ui.components.rememberHeadState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -59,12 +65,9 @@ import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.components.ArtistShelf
-import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.CollectionGrid
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.HeroBackdrop
-import app.norppa.ui.components.LoadingBox
-import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.SectionHeader
 import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.TrackTableRow
@@ -109,11 +112,7 @@ fun ProfileScreen(
         contentPadding = PaddingValues(bottom = bottom + 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item {
-            PageHeader(title = null, onBack = onBack) {
-                // The profile's own page, handed to whatever app the listener shares it to.
-                ShareButton(state.user?.pageUrl, state.user?.displayName)
-            }
+        item(key = "head") {
             ProfileHeader(
                 state = state,
                 onFollow = viewModel::toggleFollow,
@@ -144,7 +143,7 @@ fun ProfileScreen(
         }
 
         if (state.loading) {
-            item { LoadingBox() }
+            item(key = "skeleton") { TrackListSkeleton(itemMotion(), rows = POPULAR_ROWS) }
         }
 
         // The counts come from what was actually fetched, so a tile never promises a page that turns
@@ -178,7 +177,8 @@ fun ProfileScreen(
                 )
                 tile(
                     title = "Reposts",
-                    subtitle = if (state.repostCount == 0) "Nothing reposted" else countLabel(state.repostCount, "repost"),
+                    // None in the latest pages does not mean none at all.
+                    subtitle = if (state.repostCount in 1..<24) countLabel(state.repostCount, "repost") else "",
                     covers = state.repostCovers,
                     icon = Icons.Filled.Repeat,
                     enabled = loaded,
@@ -228,6 +228,20 @@ fun ProfileScreen(
             item { EmptyState("This profile could not be loaded") }
         }
     }
+    CollapsingHead(
+        state = rememberHeadState(list, Dimens.heroArtwork),
+        page = profileCover(state.profileId),
+        cover = state.user?.avatar_url,
+        title = state.user?.displayName.orEmpty(),
+        size = Dimens.heroArtwork,
+        corner = Dimens.heroArtwork / 2,
+        icon = Icons.Filled.Person,
+        onBack = onBack,
+        onPlay = state.popular.takeIf { it.isNotEmpty() }?.let { popular -> { actions.play(popular, 0, false) } },
+    ) {
+        // The profile's own page, handed to whatever app the listener shares it to.
+        ShareButton(state.user?.pageUrl, state.user?.displayName)
+    }
 }
 
 /** How many lines the chart is allowed: enough to be a chart, few enough to stay a table. */
@@ -245,15 +259,27 @@ private fun ProfileHeader(
 ) {
     val user = state.user
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val wide = isWide()
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        // The picture itself is drawn by the bar over the list, which it shrinks into.
+        if (wide) {
+            Modifier
+                .fillMaxWidth()
+                .padding(top = Dimens.headerHeight)
+                .heightIn(min = Dimens.heroArtwork)
+                .padding(start = Dimens.heroArtwork + Dimens.screenPadding * 2, end = Dimens.screenPadding)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .padding(top = Dimens.headerHeight + Dimens.heroArtwork + 16.dp)
+                .padding(horizontal = Dimens.screenPadding)
+        },
+        horizontalAlignment = if (wide) Alignment.Start else Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Artwork(user?.avatar_url, Dimens.heroArtwork, radius = Dimens.heroArtwork / 2, icon = Icons.Filled.Person)
-        Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                user?.displayName ?: "Profile",
+                user?.displayName.orEmpty(),
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,

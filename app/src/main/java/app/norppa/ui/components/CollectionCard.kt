@@ -39,68 +39,6 @@ import app.norppa.data.model.ArtworkUrls
 import app.norppa.ui.theme.Dimens
 import coil.compose.AsyncImage
 
-/**
- * One row of a hub: a cover stack, what is inside, and where it goes.
- *
- * Big type, a 28dp corner and a whole finger's worth of card — the expressive side of Material 3,
- * built from what this Compose version actually ships (a tonal surface, a large shape, a press that
- * gives slightly). The subtitle is the loudest thing on the card because the count is what you come
- * here to check before opening a list.
- *
- * Shared by the Library hub and the profile hub: the two are the same gesture — "this collection has
- * its own page" — so they are the same card.
- */
-@Composable
-fun CollectionCard(
-    title: String,
-    subtitle: String,
-    covers: List<String?>,
-    icon: ImageVector,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    Card(
-        onClick = onClick,
-        enabled = enabled,
-        interactionSource = interaction,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = Dimens.screenPadding)
-            .pressScale(interaction, pressed = 0.96f),
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CoverStack(covers, icon)
-            Spacer(Modifier.width(18.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            Icon(
-                Icons.Filled.ChevronRight,
-                contentDescription = null,
-                modifier = Modifier.size(26.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
 private val CoverCorner = 18.dp
 
 /**
@@ -169,7 +107,11 @@ private class Tile(
 
 class CollectionGridScope internal constructor() {
     private val entries = mutableListOf<Tile>()
-    internal fun rows(): List<List<Any>> = entries.chunked(2)
+    internal fun rows(columns: Int): List<List<Any>> = entries.chunked(columns)
+
+    /** With nothing but its name and a number, or without the number while it is not known. */
+    fun tile(title: String, count: Int?, covers: List<String?>, icon: ImageVector, onClick: () -> Unit) =
+        tile(title, count?.toString().orEmpty(), covers, icon, enabled = true, onClick = onClick)
 
     fun tile(
         title: String,
@@ -183,12 +125,13 @@ class CollectionGridScope internal constructor() {
     }
 }
 
-/** Collections two to a row, every tile the same size. */
+/** Collections two to a row, or as many as fit, every tile the same size. */
 @Composable
 fun CollectionGrid(content: CollectionGridScope.() -> Unit) {
-    val rows = CollectionGridScope().apply(content).rows()
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding)) {
-        val tileWidth = (maxWidth - Dimens.cardGap) / 2
+        val columns = if (maxWidth > 560.dp) 4 else 2
+        val rows = CollectionGridScope().apply(content).rows(columns)
+        val tileWidth = (maxWidth - Dimens.cardGap * (columns - 1)) / columns
         Column(verticalArrangement = Arrangement.spacedBy(Dimens.cardGap)) {
             rows.forEach { row ->
                 Row(

@@ -75,7 +75,7 @@ fun FeedScreen(viewModel: FeedViewModel = hiltViewModel()) {
         ) {
             item { TabHeader("Feed") }
             when {
-                state.loading -> item { TrackListSkeleton() }
+                state.loading -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
                 state.posts.isEmpty() -> item {
                     EmptyState(if (state.failed) "Couldn’t load your feed. Pull down to try again." else "Nothing from artists you follow")
                 }
@@ -163,7 +163,7 @@ private fun FeedRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Artwork(post.artist?.avatar_url, 16.dp, radius = 8.dp, icon = Icons.Filled.Person)
+                Artwork(post.artist?.avatar_url, 16.dp, radius = Dimens.thumbnailRadius, icon = Icons.Filled.Person)
                 Text(
                     listOfNotNull(
                         post.artist?.username,

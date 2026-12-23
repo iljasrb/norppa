@@ -258,7 +258,7 @@ fun PlaylistsScreen(
         }
 
         when {
-            loading && all.isEmpty() -> item { TrackListSkeleton() }
+            loading && all.isEmpty() -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
             all.isEmpty() -> item { EmptyState(if (showLiked) "No liked playlists or albums" else "No playlists") }
             playlists.isEmpty() -> item { EmptyState("No playlists match your search") }
             else -> items(playlists, key = { it.likeKey }) { playlist ->
