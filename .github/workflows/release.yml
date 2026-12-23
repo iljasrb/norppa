@@ -30,7 +30,8 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          # The tests need 19 or later, where \b in a regex means the same as it does to the parser.
+          java-version: "21"
 
       - uses: gradle/actions/setup-gradle@v4
 
