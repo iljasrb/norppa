@@ -76,3 +76,12 @@ animation are used as they come: `QueuePane` owns the queue, the library owns th
 
 No other third-party code, data or model ships in smart scrobbling. The labeller in
 `tools/scrobble-labeller/` is not in the APK and is not required to build it.
+
+## Lyrics
+
+Looked up while playing and kept on the device; none are shipped.
+
+- LRCLIB, <https://lrclib.net>: lines with times. Sent the artist and title.
+- Better Lyrics, <https://betterlyrics.org>: words with times, asked first unless switched off. Sent the artist,
+  title, album and length. Only songs it already holds are open without a key, so a 401 is a miss.
+  Its rules for other apps are at <https://docs.betterlyrics.org>.
