@@ -79,6 +79,10 @@ data class ScrobbleIdentity(
     val confidence: Double = 1.0,
     /** The human-readable evidence, in the order that decided it. */
     val reasons: List<String> = emptyList(),
+    /** The catalogue should have been asked about this and could not be: a later try may settle it. */
+    val unsettled: Boolean = false,
+    /** A guess that nothing confirmed, worth a look by somebody who can hear the track. */
+    val doubtful: Boolean = false,
 )
 
 /** Apply the version artist preference at submission time, after lookup and manual corrections. */

@@ -34,9 +34,11 @@ data class MbVerdict(
     val sourceOnly: Boolean = false,
     /** The catalogue confirmed the uploaded version, possibly with its credit in a comment. */
     val versionConfirmed: Boolean = false,
+    /** Where the identified recording was released, until [MusicBrainzDialogue.resolve] picks the album. */
+    val releases: List<MbReleaseInfo> = emptyList(),
     /**
-     * The release the identified recording first appeared on. Only ever set together with [mbid]:
-     * release data rides the same identification, so a wrong recording can never donate its album.
+     * The album of the identified recording, when there is no doubt about it. Only ever set together with
+     * [mbid]: release data rides the same identification, so a wrong recording can never donate its album.
      */
     val releaseMbid: String? = null,
     val releaseTitle: String? = null,
@@ -59,9 +61,11 @@ class MusicBrainzDialogue(
      * Long enough for the four questions a dash split needs — one per orientation, plus the version
      * check either can ask for. Measured against the live catalogue on "Samba De Janeiro - Bellini
      * (NØRA HARD EDIT)": four questions took 17 s, at one gated request per second and 1–7 s per
-     * answer, and a 12 s budget cancelled the conversation after the answer had arrived.
+     * answer, and a 12 s budget cancelled the conversation after the answer had arrived. The service
+     * also refuses every other request for seconds at a time while it is busy, which is what the rest
+     * of the allowance is for.
      */
-    private val deadlineMs: Long = 20_000L,
+    private val deadlineMs: Long = 30_000L,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
 
@@ -197,8 +201,9 @@ class MusicBrainzDialogue(
         namedNobody: Boolean = false,
         typedArtist: String = "",
         selfVersionArtist: String? = null,
+        wantsAlbum: Boolean = false,
     ): MbVerdict? {
-        return withTimeoutOrNull(deadlineMs) {
+        val settled = withTimeoutOrNull(deadlineMs) {
             val verdict = if (spellingOnly) {
                 spell(artist, title)
             } else {
@@ -210,6 +215,26 @@ class MusicBrainzDialogue(
             concluded = !inconclusive
             verdict
         }
+        return if (settled != null && wantsAlbum) withAlbum(settled) else settled
+    }
+
+    /**
+     * The verdict with the album its recording is on. It is asked for after everything else and may fail
+     * without taking the verdict along: a scrobble without an album is still right.
+     */
+    private suspend fun withAlbum(verdict: MbVerdict): MbVerdict {
+        val recording = verdict.mbid ?: return verdict
+        val releases = verdict.releases.ifEmpty {
+            try {
+                withTimeoutOrNull(ALBUM_QUESTION_MS) { catalogue.releasesOf(recording) }.orEmpty()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failed: Exception) {
+                emptyList()
+            }
+        }
+        val album = albumFor(verdict.artist, releases) ?: return verdict
+        return verdict.copy(releaseMbid = album.mbid, releaseTitle = album.title)
     }
 
     /** The catalogue's spelling of the credit, and nothing else. */
@@ -300,8 +325,7 @@ class MusicBrainzDialogue(
                     mbid = identified,
                     artistMbids = hit.artistMbids,
                     versionConfirmed = version != null,
-                    releaseMbid = identified?.let { hit.releaseMbid.takeIf { it.isNotBlank() } },
-                    releaseTitle = identified?.let { hit.releaseTitle.takeIf { it.isNotBlank() } },
+                    releases = hit.releases,
                 )
             }
         }
@@ -460,8 +484,7 @@ class MusicBrainzDialogue(
             mbid = identified,
             artistMbids = hit.artistMbids,
             versionConfirmed = true,
-            releaseMbid = identified?.let { hit.releaseMbid.takeIf { it.isNotBlank() } },
-            releaseTitle = identified?.let { hit.releaseTitle.takeIf { it.isNotBlank() } },
+            releases = hit.releases,
         )
     }
 
@@ -602,8 +625,7 @@ class MusicBrainzDialogue(
             exact = exact,
             sourceOnly = sourceOnly,
             versionConfirmed = sameVersion,
-            releaseMbid = mbid?.let { candidate.releaseMbid.takeIf { it.isNotBlank() } },
-            releaseTitle = mbid?.let { candidate.releaseTitle.takeIf { it.isNotBlank() } },
+            releases = candidate.releases,
         )
     }
 
@@ -873,6 +895,7 @@ class MusicBrainzDialogue(
          */
         const val VERSION_QUESTION_MS = 4_500L
         const val VERSION_QUESTION_MARGIN_MS = 500L
+        const val ALBUM_QUESTION_MS = 10_000L
 
         /** Enough local agreement to accept a catalogue hit. */
         const val ACCEPT = 2.6

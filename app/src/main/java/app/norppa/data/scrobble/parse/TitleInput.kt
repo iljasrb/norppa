@@ -12,7 +12,12 @@ internal data class TitleInput(
     val genre: String? = null,
     /** The title the release was registered under. Set by the distributor, so it carries no packaging. */
     val releaseTitle: String? = null,
+    /** How this account writes its titles, when the listener's corrections have shown it. */
+    val habit: DashHabit? = null,
 )
+
+/** Which side of the dash an account puts the act on. */
+internal enum class DashHabit { ACT_FIRST, ACT_LAST, NO_ACT }
 
 /** What the parser decided, with the reasoning that decided it. */
 internal data class ParseResult(
@@ -50,4 +55,16 @@ internal data class Hypothesis(
     val titleSides: Set<Int> = emptySet(),
     /** Which side this reading credits as the act, or null when no side names one. */
     val artistSide: Int? = null,
-)
+    /** Every side the act takes up, when several acts were written with dashes between them. */
+    val artistSides: Set<Int> = setOfNotNull(artistSide),
+    /** The act was in a bracket behind the song, so no side of its own is it. */
+    val inBracket: Boolean = false,
+) {
+    val habit: DashHabit?
+        get() = when {
+            artistRaw.isBlank() -> DashHabit.NO_ACT
+            source == IdentitySource.DASH_FLIP -> DashHabit.ACT_LAST
+            artistSide == 0 -> DashHabit.ACT_FIRST
+            else -> null
+        }
+}

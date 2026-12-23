@@ -1,5 +1,6 @@
 package app.norppa.ui.screens
 
+import app.norppa.ui.components.BusyIndicator
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -240,7 +240,7 @@ private fun CredentialsDialog(
                         Modifier.padding(top = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        BusyIndicator(16.dp)
                         Text(
                             "Contacting ${service.label}…",
                             style = MaterialTheme.typography.bodySmall,

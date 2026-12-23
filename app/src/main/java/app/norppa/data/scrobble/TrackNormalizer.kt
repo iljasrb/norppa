@@ -7,6 +7,7 @@ import app.norppa.data.local.FixEntity
 import app.norppa.data.local.LookupEntity
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Track
+import app.norppa.data.scrobble.parse.DashHabit
 import app.norppa.data.scrobble.parse.CompoundActs
 import app.norppa.data.scrobble.parse.Hypothesis
 import app.norppa.data.scrobble.parse.ParseResult
@@ -19,6 +20,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -36,6 +39,7 @@ class TrackNormalizer @Inject constructor(
     @ApplicationContext private val context: Context,
     private val db: NorppaDb,
     private val musicBrainz: MusicBrainzClient,
+    private val json: Json,
 ) {
 
     @Volatile private var bundled: ScrobbleModel? = null
@@ -44,6 +48,12 @@ class TrackNormalizer @Inject constructor(
     private val lookupLocks = Array(32) { Mutex() }
     private val cacheWrites = Mutex()
     @Volatile private var cacheGeneration = 0L
+
+    /** What the corrections teach; null until read, and again after a correction changes. */
+    @Volatile private var lessons: AccountLessons? = null
+
+    /** Conversations MusicBrainz cut short, so that a second service does not start the same one at once. */
+    private val cutShort = ConcurrentHashMap<String, Long>()
 
     /** The parser and the model it reads with, built once and rebuilt when the corpus moves. */
     private val parsers = ParserCache(
@@ -94,8 +104,9 @@ class TrackNormalizer @Inject constructor(
         val uploadedArtist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
         val input = inputOf(track)
         val parsed = parser().parse(input)
-        val local = spelledTheRememberedWay(local(parsed, uploadedArtist), track.artist)
+        val local = spelledTheRememberedWay(local(parsed, uploadedArtist).asCorrected(track.artist), track.artist)
         val ambiguous = hasAmbiguousOrder(parsed, input)
+        val doubtful = ambiguous || local.confidence < DOUBTFUL
         val fallback = if (ambiguous) ScrobbleIdentity(
             artist = uploadedArtist,
             artistCredits = Text.creditNames(uploadedArtist),
@@ -103,9 +114,10 @@ class TrackNormalizer @Inject constructor(
             source = IdentitySource.RAW,
             version = local.version,
             reasons = listOf("Kept the upload details because the artist and title are ambiguous"),
-        ) else local
+            doubtful = true,
+        ) else local.copy(doubtful = doubtful)
         val isrc = isrcOf(track)
-        val duration = (track.full_duration ?: track.duration).coerceAtLeast(0L)
+        val duration = if (track.isChapter) 0L else (track.full_duration ?: track.duration).coerceAtLeast(0L)
         val key = keyFor(track.id, input, isrc, duration, ambiguous)
         when (val cached = cached(key, local)) {
             // A verdict on file is a verdict, and the memory outranks it: an act learned to be spelled
@@ -117,8 +129,11 @@ class TrackNormalizer @Inject constructor(
         }
         // Now-playing has no time to wait for a lookup, and a reading with nothing to gain from one
         // keeps its own answer.
-        if (!allowNetwork) return fallback
         val lookup = lookupPlan(input, parsed, local, isrc) ?: return fallback
+        // Worth holding a play back for: a clear title gains an identifier from the catalogue, at most.
+        val waits = doubtful || lookup.swap || lookup.namedNobody || local.confidence < UNSURE
+        val unsettled = fallback.copy(unsettled = waits)
+        if (!allowNetwork) return unsettled
         return lookupLocks[key.hashCode().mod(lookupLocks.size)].withLock {
             fixedIdentity(track.id)?.let { return@withLock it }
             when (val cached = cached(key, local)) {
@@ -126,6 +141,7 @@ class TrackNormalizer @Inject constructor(
                 Cached.Miss -> return@withLock fallback
                 Cached.Absent -> Unit
             }
+            if (System.currentTimeMillis() - (cutShort[key] ?: 0L) < CUT_SHORT_MS) return@withLock unsettled
             val generation = cacheGeneration
             val spoken = dialogue(input, parsed, local, isrc, duration, lookup, ambiguous)
             fixedIdentity(track.id)?.let { return@withLock it }
@@ -142,8 +158,12 @@ class TrackNormalizer @Inject constructor(
             if (!stillCurrent) return@withLock fallback
             spoken.identity?.let {
                 log(track, it)
-                spelledTheRememberedWay(it, track.artist)
-            } ?: fallback
+                return@withLock spelledTheRememberedWay(it, track.artist)
+            }
+            if (spoken.concluded) return@withLock fallback
+            if (cutShort.size > 200) cutShort.clear()
+            cutShort[key] = System.currentTimeMillis()
+            unsettled
         }
     }
 
@@ -176,11 +196,56 @@ class TrackNormalizer @Inject constructor(
                 savedAt = System.currentTimeMillis(),
             )
         )
+        lessons = null
     }
 
     /** The listener takes the correction back; the parser gets the track again. */
     suspend fun forgetFix(trackId: Long) = withContext(Dispatchers.IO) {
         db.deleteFix(trackId)
+        lessons = null
+    }
+
+    /**
+     * Other ways to read the upload, best first, for somebody who says this one is wrong. The last one is
+     * the upload exactly as it is.
+     */
+    suspend fun alternatives(track: Track): List<Pair<String, String>> {
+        val current = normalize(track, allowNetwork = false)
+        val uploaded = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
+        val readings = parser().analyseWithResults(inputOf(track))
+            .map { (_, result) -> named(local(result, uploaded), track.artist) }
+            .map { it.artist to it.title }
+        return (readings + (track.artist to track.title))
+            .filter { (artist, title) -> artist.isNotBlank() && title.isNotBlank() }
+            .distinctBy { (artist, title) -> Text.fold(artist) to Text.fold(title) }
+            .filterNot { (artist, title) ->
+                Text.fold(artist) == Text.fold(current.artist) && Text.fold(title) == Text.fold(current.title)
+            }
+            .take(3)
+    }
+
+    /** An upload that names nobody is by the act the listener said this account is. */
+    private suspend fun ScrobbleIdentity.asCorrected(uploader: String): ScrobbleIdentity {
+        if (!Text.sameLetters(artist, uploader)) return this
+        val name = lessons().nameOf(uploader)?.takeIf { it != artist } ?: return this
+        return copy(
+            artist = name,
+            artistCredits = Text.creditNames(name),
+            reasons = reasons + "you corrected this account's name before",
+        )
+    }
+
+    private suspend fun lessons(): AccountLessons {
+        lessons?.let { return it }
+        val parser = parser()
+        return withContext(Dispatchers.IO) {
+            val corrections = db.correctedTracks().mapNotNull { row ->
+                val track = runCatching { json.decodeFromString(Track.serializer(), row.json) }.getOrNull()
+                track?.let { Correction(uploadOf(it), row.artist, row.title) }
+            }
+            if (corrections.isEmpty()) AccountLessons.NONE
+            else AccountLessons.from(corrections, parser::analyseWithResults)
+        }.also { lessons = it }
     }
 
     /**
@@ -194,10 +259,10 @@ class TrackNormalizer @Inject constructor(
         val parsed = parser().parse(input)
         val isrc = isrcOf(track)
         val local = spelledTheRememberedWay(
-            local(parsed, input.publisherArtist?.takeIf { it.isNotBlank() } ?: track.artist),
+            local(parsed, input.publisherArtist?.takeIf { it.isNotBlank() } ?: track.artist).asCorrected(track.artist),
             track.artist,
         )
-        val duration = (track.full_duration ?: track.duration).coerceAtLeast(0L)
+        val duration = if (track.isChapter) 0L else (track.full_duration ?: track.duration).coerceAtLeast(0L)
         val ambiguous = hasAmbiguousOrder(parsed, input)
         val onFile = cached(keyFor(track.id, input, isrc, duration, ambiguous), local)
         val cachedHit = onFile as? Cached.Hit
@@ -217,7 +282,7 @@ class TrackNormalizer @Inject constructor(
                 else -> if (Text.sameLetters(local.artist, track.artist)) ArtistOrigin.UPLOADER
                 else ArtistOrigin.RELEASE_INFO
             },
-            clues = if (best != null && rival != null) cluesBetween(best, rival) else emptyList(),
+            clues = if (best != null && rival != null) cluesBetween(best, rival, track.isChapter) else emptyList(),
             rival = rival?.let { it.artistRaw.trim() to it.titleRaw.trim() },
             undecided = ambiguous && cachedHit == null,
             verdict = cachedHit?.identity?.let { CatalogueVerdict(it.artist, it.title, it.mbid != null) },
@@ -229,19 +294,25 @@ class TrackNormalizer @Inject constructor(
     }
 
     /** What told [best] apart from [rival], heaviest first. A clue both readings share decided nothing. */
-    private suspend fun cluesBetween(best: Hypothesis, rival: Hypothesis): List<TraceRow> {
+    private suspend fun cluesBetween(best: Hypothesis, rival: Hypothesis, chapter: Boolean): List<TraceRow> {
         val table = ScrobbleWeights.of(model().weights).asMap()
         return (best.features.keys + rival.features.keys)
             .map { name ->
                 val difference = (best.features[name] ?: 0.0) - (rival.features[name] ?: 0.0)
-                TraceRow(label = evidenceLabel(name), weight = (table[name] ?: 0.0) * difference)
+                TraceRow(label = if (chapter && name == "accountHabit") "Tracklists name the artist first" else evidenceLabel(name), weight = (table[name] ?: 0.0) * difference)
             }
             .filter { kotlin.math.abs(it.weight) > 0.005 }
             .sortedByDescending { kotlin.math.abs(it.weight) }
     }
 
     /** The upload, as the parser reads it: the same shape a SoundCloud track has, without Android. */
-    private fun inputOf(track: Track) = TitleInput(
+    private suspend fun inputOf(track: Track): TitleInput =
+        uploadOf(track).let { upload ->
+            // How an account titles its uploads is not how it writes a tracklist: there the act comes first.
+            upload.copy(habit = if (track.isChapter) DashHabit.ACT_FIRST else lessons().habitOf(track.artist))
+        }
+
+    private fun uploadOf(track: Track) = TitleInput(
         title = track.title,
         uploader = track.artist,
         publisherArtist = track.publisher_metadata?.artist,
@@ -290,6 +361,10 @@ class TrackNormalizer @Inject constructor(
         "titleIsBareNumber" -> "Song would be only a number"
         "nameCasing" -> "Written like a name"
         "releaseTitleSong" -> "Song matches the release title"
+        "accountHabit" -> "How you corrected this uploader before"
+        "actsAcrossSides" -> "Several artists in a row"
+        "labelPrefix" -> "Label written in front"
+        "actInBracket" -> "Artists in the bracket"
         else -> name
     }
 
@@ -382,6 +457,7 @@ class TrackNormalizer @Inject constructor(
             namedNobody = lookup.namedNobody,
             typedArtist = parsed.hypotheses.firstOrNull()?.artistRaw.orEmpty(),
             selfVersionArtist = selfVersionArtist(input, parsed),
+            wantsAlbum = input.album.isNullOrBlank(),
         ) ?: return Spoken(null, talk.concluded)
         if (ambiguous && verdict.mbid == null && !verdict.sourceOnly) return Spoken(null, talk.concluded)
         val keepMakerCredit = (local.source == IdentitySource.BOOTLEG || local.source == IdentitySource.VERSION_MAKER) &&
@@ -498,10 +574,11 @@ class TrackNormalizer @Inject constructor(
 
     // Verdicts depend on the upload and its evidence. The prefix also expires results from older
     // resolvers: v6 withholds the recording MBID unless the names themselves identified the
-    // recording, so v5 rows — some of which carried duration-only ids — must not be read.
+    // recording, so v5 rows — some of which carried duration-only ids — must not be read; v8 only names
+    // an album that is certain, where v7 took whichever release came first, compilations included.
     private fun keyFor(trackId: Long, input: TitleInput, isrc: String?, duration: Long, ambiguous: Boolean): String =
-        listOf(input.title, input.uploader, input.publisherArtist, input.album, input.genre, isrc)
-            .joinToString(separator = "", prefix = "recording-v7:$trackId:$duration:$ambiguous:") {
+        listOf(input.title, input.uploader, input.publisherArtist, input.album, input.genre, isrc, input.habit?.name)
+            .joinToString(separator = "", prefix = "recording-v8:$trackId:$duration:$ambiguous:") {
                 val value = it.orEmpty()
                 "${value.length}:$value"
             }
@@ -601,6 +678,13 @@ class TrackNormalizer @Inject constructor(
     }
 
     companion object {
+        /** Below this a reading is a guess, and a play waits for the catalogue below [UNSURE]. */
+        private const val DOUBTFUL = 0.6
+        private const val UNSURE = 0.75
+
+        /** How long a conversation that was cut short is not started again. */
+        private const val CUT_SHORT_MS = 20_000L
+
         private const val HIT_TTL_MS = 90L * 24 * 60 * 60 * 1000
         private const val MISS_TTL_MS = 7L * 24 * 60 * 60 * 1000
 
@@ -642,7 +726,7 @@ private fun Hypothesis.namesReleaseTitle(): Boolean = (features["releaseTitleSon
 internal fun hasAmbiguousOrder(parsed: ParseResult, input: TitleInput): Boolean {
     val best = parsed.hypotheses.firstOrNull() ?: return false
     val mirror = parsed.mirroredHypothesis() ?: return false
-    if (best.namesReleaseTitle()) return false
+    if (best.namesReleaseTitle() || (best.features["accountHabit"] ?: 0.0) > 0.0) return false
     val knownTitleCredit = (best.features["titleIsKnownArtist"] ?: 0.0) > 0.0
     if (best.score - mirror.score >= 0.6 && !knownTitleCredit) return false
     return listOfNotNull(input.uploader, input.publisherArtist).none { supplied ->

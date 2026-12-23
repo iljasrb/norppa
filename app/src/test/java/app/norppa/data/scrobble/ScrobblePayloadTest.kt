@@ -360,25 +360,28 @@ class ScrobblePayloadTest {
         assertEquals("https://musicbrainz.org/ws/2/recording", request.url.toString().substringBefore('?'))
         assertEquals("""recording:"NUMBA 1" AND artist:"Dr Donk"""", request.url.queryParameter("query"))
         assertEquals("json", request.url.queryParameter("fmt"))
-        assertEquals("artist-credits+releases", request.url.queryParameter("inc"))
+        // A search already carries credits and releases, and does not take `inc`.
+        assertNull(request.url.queryParameter("inc"))
         // MusicBrainz asks for a client string with somewhere to send a complaint.
         assertTrue(request.header("User-Agent")!!.contains("https://"))
     }
 
     @Test
-    fun `a recording answer carries its earliest release`() {
+    fun `a recording answer carries its releases with what kind they are`() {
         val (client, _) = transport(
             """{"recordings":[{"id":"b1a9c0e0-0000-4000-8000-00000000abcd","title":"NUMBA 1","length":245000,""" +
                 """"artist-credit":[{"name":"Dr Donk","joinphrase":"","artist":{"id":"13e018c6-ec4d-44a2-95fe-911e123f9484","name":"Dr Donk"}}],""" +
                 """"releases":[""" +
-                """{"id":"c1a9c0e0-0000-4000-8000-00000000aaa2","title":"Later Edition","date":"1999"},""" +
-                """{"id":"c1a9c0e0-0000-4000-8000-00000000aaa1","title":"NUMBA","date":"1998-05-12"}""" +
+                """{"id":"c1a9c0e0-0000-4000-8000-00000000aaa2","title":"Chartmix","status":"Official","date":"1997",""" +
+                """"release-group":{"id":"g2","primary-type":"Album","secondary-types":["DJ-mix"]}},""" +
+                """{"id":"c1a9c0e0-0000-4000-8000-00000000aaa1","title":"NUMBA","status":"Official","date":"1998-05-12",""" +
+                """"release-group":{"id":"g1","primary-type":"Album"}}""" +
                 "]}]}",
         )
         val hit = runBlocking { MusicBrainzClient(client, json).searchRecordings("""recording:"NUMBA 1"""") }.single()
-        // The earliest-dated release is the recording's first appearance, not the first listed.
-        assertEquals("c1a9c0e0-0000-4000-8000-00000000aaa1", hit.releaseMbid)
-        assertEquals("NUMBA", hit.releaseTitle)
+        assertEquals(2, hit.releases.size)
+        // The mix came out first, but it is not what the recording belongs to.
+        assertEquals("NUMBA", albumFor("Dr Donk", hit.releases)?.title)
     }
 
     @Test

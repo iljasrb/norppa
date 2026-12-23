@@ -15,10 +15,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -106,9 +109,10 @@ internal fun ScrobbleInfo(
 }
 
 private fun noteOf(preview: ScrobblePreview): String? = when {
+    !preview.connected -> "Nothing is sent: no scrobbling service is switched on. This is what it would get."
     preview.trace?.corrected == true -> "You corrected this track, so this is what gets scrobbled."
     !preview.smart -> "Smart scrobbling is off, so this is the upload’s own artist and title."
-    !preview.connected -> "No scrobbling service is connected. This is what would be sent."
+    preview.chapters > 0 -> "Scrobbled track by track, from the tracklist in its description. This part has no name there."
     else -> null
 }
 
@@ -367,6 +371,10 @@ internal fun FixDialog(
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit,
     note: String = "Used every time this track is scrobbled.",
+    /** Other ways to read the upload, one tap away. */
+    alternatives: List<Pair<String, String>> = emptyList(),
+    /** The names are a guess, so leaving them as they are is an answer too. */
+    doubtful: Boolean = false,
 ) {
     var typedArtist by remember { mutableStateOf(artist) }
     var typedTitle by remember { mutableStateOf(title) }
@@ -374,17 +382,36 @@ internal fun FixDialog(
         onDismissRequest = onDismiss,
         title = { Text("Correct scrobble") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(note, style = MaterialTheme.typography.bodyMedium)
                 OutlinedTextField(typedArtist, { typedArtist = it }, label = { Text("Artist") }, singleLine = true)
                 OutlinedTextField(typedTitle, { typedTitle = it }, label = { Text("Title") }, singleLine = true)
+                if (alternatives.isNotEmpty()) {
+                    Text("Or is it one of these?", style = MaterialTheme.typography.titleSmall)
+                    alternatives.forEach { (otherArtist, otherTitle) ->
+                        Surface(
+                            onClick = {
+                                typedArtist = otherArtist
+                                typedTitle = otherTitle
+                            },
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                Text(otherTitle, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Quiet(otherArtist)
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
                 enabled = typedArtist.isNotBlank() && typedTitle.isNotBlank(),
                 onClick = { onSave(typedArtist.trim(), typedTitle.trim()) },
-            ) { Text("Save") }
+            ) { Text(if (doubtful && typedArtist == artist && typedTitle == title) "Looks right" else "Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

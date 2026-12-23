@@ -2,11 +2,10 @@ package app.norppa.data.scrobble
 
 import app.norppa.BuildConfig
 import app.norppa.data.remote.await
+import app.norppa.data.remote.retryAfterMs
 import app.norppa.di.PlainClient
 import app.norppa.data.scrobble.parse.Text
 import java.io.IOException
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -35,6 +34,55 @@ interface MbCatalogue {
     suspend fun byIsrc(isrc: String): List<MbTrack>
     suspend fun searchRecordings(query: String, limit: Int = 10): List<MbTrack>
     suspend fun artistNamed(name: String): MbArtistName?
+
+    /** Where a recording was released. Empty when the catalogue does not say. */
+    suspend fun releasesOf(recording: String): List<MbReleaseInfo> = emptyList()
+}
+
+/** MusicBrainz is not taking questions right now: nobody's answer, and worth asking again later. */
+class CatalogueBusy(val retryAfterMs: Long) : IOException("MusicBrainz is busy")
+
+/** One release a recording is on, with what it takes to tell the album from a compilation. */
+data class MbReleaseInfo(
+    val mbid: String,
+    val title: String,
+    /** Its release group: every edition of one album shares it. */
+    val group: String = "",
+    /** "Album", "EP", "Single" … */
+    val type: String = "",
+    /** "Compilation", "DJ-mix", "Live" … */
+    val secondaryTypes: List<String> = emptyList(),
+    /** "Official", "Promotion", "Bootleg" … */
+    val status: String = "",
+    /** Who the release is credited to; empty when that was not said. */
+    val artist: String = "",
+    val date: String = "",
+)
+
+/**
+ * The album a scrobble of [artist] should carry, or null when that is not certain.
+ *
+ * A popular recording sits on dozens of releases, most of them compilations and DJ mixes, and an album
+ * filed wrongly stays in the listener's history. So only an official release by the act itself counts,
+ * and only when it leaves one candidate: one album, or, for a song that is on no album, one EP or single.
+ */
+internal fun albumFor(artist: String, releases: List<MbReleaseInfo>): MbReleaseInfo? {
+    val credits = Text.credits(artist).filter { it.isNotEmpty() }.toSet()
+    val own = releases.filter { release ->
+        release.title.isNotBlank() && release.mbid.isNotBlank() && release.group.isNotBlank() &&
+            release.status.equals("Official", ignoreCase = true) &&
+            release.secondaryTypes.all { it.equals("Soundtrack", ignoreCase = true) } &&
+            // A search leaves the credit out when the release is by the recording's own artist.
+            (release.artist.isBlank() || Text.credits(release.artist).any { it in credits })
+    }
+    listOf(setOf("album"), setOf("ep", "single")).forEach { types ->
+        val groups = own.filter { it.type.lowercase() in types }.groupBy { it.group }
+        if (groups.size > 1) return null
+        groups.values.singleOrNull()?.let { editions ->
+            return editions.minWithOrNull(compareBy({ it.date.isBlank() }, { it.date }))
+        }
+    }
+    return null
 }
 
 /**
@@ -77,10 +125,8 @@ data class MbTrack(
     val artistMbids: List<String> = emptyList(),
     /** The first release the recording appeared on, as "1980", "1980-01" or "1980-01-22". */
     val firstReleaseDate: String = "",
-    /** The earliest release's MBID, when the recording was identified: what ListenBrainz files under `release_mbid`. */
-    val releaseMbid: String = "",
-    /** The earliest release's title: fills the album a scrobble would otherwise send without one. */
-    val releaseTitle: String = "",
+    /** Where it was released, as far as this answer said; [albumFor] picks the album out of it. */
+    val releases: List<MbReleaseInfo> = emptyList(),
 )
 
 /**
@@ -94,8 +140,10 @@ data class MbTrack(
  *    answered with 503 for *every* request until the rate drops, not with a few dropped ones.
  *  - **identify** — a real User-Agent with a contact URL. A missing one is answered with 403, which no
  *    amount of retrying fixes.
- *  - **wait** — a [THROTTLED] answer carries `Retry-After`; the client honours it instead of guessing,
- *    and retries at most [RETRIES] times with a growing delay.
+ *  - **wait** — a 503 carries `Retry-After` and mostly means that the service itself is busy, whoever is
+ *    asking. It is honoured, with a growing delay on top, and retried at most [RETRIES] times.
+ *  - **step back** — after [BUSY_AFTER] refusals in a row nothing is asked for a while: questions fail at
+ *    once with [CatalogueBusy], and the plays that need an answer wait for it in the outbox.
  *  - **give up** — a malformed query (400, 500), a bad User-Agent (403) and a missing entity (404) are
  *    final. Retrying an identical query that the search server could not parse fails identically.
  *  - **say so** — a question that went unanswered throws, so the caller can tell "the catalogue did not
@@ -104,8 +152,9 @@ data class MbTrack(
  *  - **stop when cancelled** — the call is enqueued, not executed, so a dialogue that runs out of time
  *    or is thrown away cancels the socket instead of leaving it to finish.
  *
- * Every answer is cached by the caller so a track is looked up once in its life rather than once per
- * play.
+ * Every verdict is cached by the caller so a track is looked up once in its life rather than once per
+ * play. The answers behind it are kept here for the session, because the tracks of one act ask the same
+ * questions about it.
  */
 @Singleton
 class MusicBrainzClient @Inject constructor(
@@ -129,12 +178,19 @@ class MusicBrainzClient @Inject constructor(
     private var nextAllowedAt = 0L
     private var consecutiveThrottles = 0
 
+    /** Nothing is asked before this; set when the service keeps refusing. */
+    @Volatile private var busyUntil = 0L
+
+    private val answers = object : LinkedHashMap<String, MbResponse>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, MbResponse>) = size > ANSWERS
+    }
+
     /** Return all recordings filed under the ISRC so the caller can check the version. */
     override suspend fun byIsrc(isrc: String): List<MbTrack> {
         val url = HOST.toHttpUrl().newBuilder()
             .addPathSegments("ws/2/isrc/${isrc.trim()}")
             .addQueryParameter("fmt", "json")
-            .addQueryParameter("inc", "artist-credits+releases")
+            .addQueryParameter("inc", "artist-credits")
             .build()
         return fetch(url.toString(), emptyOnNotFound = true).recordings.mapNotNull { it.toMbTrack() }
     }
@@ -152,9 +208,26 @@ class MusicBrainzClient @Inject constructor(
             .addQueryParameter("query", query)
             .addQueryParameter("fmt", "json")
             .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
-            .addQueryParameter("inc", "artist-credits+releases")
             .build()
         return fetch(url.toString()).recordings.mapNotNull { it.toMbTrack() }
+    }
+
+    /**
+     * An ISRC names a recording without its releases, so they are browsed for, official ones only.
+     */
+    override suspend fun releasesOf(recording: String): List<MbReleaseInfo> {
+        val url = HOST.toHttpUrl().newBuilder()
+            .addPathSegments("ws/2/release")
+            .addQueryParameter("recording", recording)
+            .addQueryParameter("status", "official")
+            .addQueryParameter("inc", "release-groups artist-credits")
+            .addQueryParameter("limit", "100")
+            .addQueryParameter("fmt", "json")
+            .build()
+        val answer = fetch(url.toString(), emptyOnNotFound = true)
+        // One page does not show every album of a song that is on hundreds of releases.
+        if (answer.releaseCount > answer.releases.size) return emptyList()
+        return answer.releases.map { it.toInfo() }
     }
 
     /**
@@ -219,12 +292,19 @@ class MusicBrainzClient @Inject constructor(
      * network, and the dialogue caches the first for a week and must not cache the second at all.
      */
     private suspend fun fetch(url: String, emptyOnNotFound: Boolean = false): MbResponse {
+        synchronized(answers) { answers[url] }?.let { return it }
         var attempt = 0
         while (true) {
             val answer = call(url)
-            answer.body?.let { return it }
-            if (emptyOnNotFound && answer.status == 404) return MbResponse()
-            if (!answer.retryable || attempt >= RETRIES) throw IOException("MusicBrainz did not answer")
+            val body = answer.body ?: MbResponse().takeIf { emptyOnNotFound && answer.status == 404 }
+            if (body != null) {
+                synchronized(answers) { answers[url] = body }
+                return body
+            }
+            if (!answer.retryable || attempt >= RETRIES) {
+                if (answer.throttled) throw CatalogueBusy(maxOf(answer.retryAfterMs, MIN_GAP_MS))
+                throw IOException("MusicBrainz did not answer")
+            }
             attempt++
             if (!answer.throttled) delay(BACKOFF_MS shl (attempt - 1))
         }
@@ -232,14 +312,24 @@ class MusicBrainzClient @Inject constructor(
 
     /** One HTTP attempt, spaced from the one before it. */
     private suspend fun call(url: String): Attempt = gate.withLock {
+        val busy = busyUntil - System.currentTimeMillis()
+        if (busy > 0) throw CatalogueBusy(busy)
         val wait = nextAllowedAt - System.currentTimeMillis()
         if (wait > 0) delay(wait)
         nextAllowedAt = System.currentTimeMillis() + MIN_GAP_MS
         val answer = attempt(url)
-        consecutiveThrottles = if (answer.throttled) (consecutiveThrottles + 1).coerceAtMost(3) else 0
-        val throttleDelay = if (answer.throttled) THROTTLE_BACKOFF_MS shl (consecutiveThrottles - 1) else 0L
-        val cooldown = maxOf(throttleDelay, answer.retryAfterMs)
-        if (cooldown > 0) nextAllowedAt = maxOf(nextAllowedAt, System.currentTimeMillis() + cooldown)
+        if (answer.throttled) {
+            consecutiveThrottles++
+            val step = THROTTLE_BACKOFF_MS shl (consecutiveThrottles - 1).coerceAtMost(2)
+            nextAllowedAt = System.currentTimeMillis() + maxOf(step, answer.retryAfterMs)
+            if (consecutiveThrottles >= BUSY_AFTER) {
+                busyUntil = System.currentTimeMillis() + maxOf(BUSY_MS, answer.retryAfterMs)
+                // The next question after the break finds out for itself.
+                consecutiveThrottles = 0
+            }
+        } else {
+            consecutiveThrottles = 0
+        }
         answer
     }
 
@@ -268,22 +358,13 @@ class MusicBrainzClient @Inject constructor(
                     status = code,
                     retryable = code in RETRYABLE,
                     throttled = code == 429 || code == 503,
-                    retryAfterMs = answer.header("Retry-After")?.retryAfterMs() ?: 0L,
+                    retryAfterMs = answer.header("Retry-After")?.let(::retryAfterMs) ?: 0L,
                 )
             }
             val text = answer.body?.string().orEmpty()
             // A body the client cannot read will not read better on a second attempt.
             Attempt(body = runCatching { json.decodeFromString(MbResponse.serializer(), text) }.getOrNull())
         }
-    }
-
-    private fun String.retryAfterMs(): Long {
-        val value = trim()
-        value.toLongOrNull()?.let { return it.coerceIn(0L, Long.MAX_VALUE / 2_000L) * 1_000L }
-        return runCatching {
-            (ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() -
-                System.currentTimeMillis()).coerceAtLeast(0L)
-        }.getOrDefault(0L)
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -293,10 +374,6 @@ class MusicBrainzClient @Inject constructor(
     private fun MbRecording.toMbTrack(): MbTrack? {
         val artist = artistCredit.joinToString(separator = "") { it.name + it.joinphrase }.trim()
         if (artist.isEmpty() || title.isBlank()) return null
-        // The earliest-dated release is the recording's first appearance: its id and title are what
-        // a scrobble can file under, and "first" is the one date every edition agrees on.
-        val firstRelease = releases.filter { it.date.isNotBlank() }.minByOrNull { it.date }
-            ?: releases.firstOrNull()
         return MbTrack(
             artist = artist,
             title = title.trim(),
@@ -306,10 +383,20 @@ class MusicBrainzClient @Inject constructor(
             mbid = mbidOf(id),
             artistMbids = artistCredit.map { mbidOf(it.artist.id) }.filter { it.isNotEmpty() }.distinct(),
             firstReleaseDate = firstReleaseDate.orEmpty(),
-            releaseMbid = firstRelease?.let { mbidOf(it.id) }.orEmpty(),
-            releaseTitle = firstRelease?.title?.trim().orEmpty(),
+            releases = releases.map { it.toInfo() },
         )
     }
+
+    private fun MbRelease.toInfo() = MbReleaseInfo(
+        mbid = mbidOf(id),
+        title = title.trim(),
+        group = group?.id.orEmpty(),
+        type = group?.type.orEmpty(),
+        secondaryTypes = group?.secondaryTypes.orEmpty(),
+        status = status.orEmpty(),
+        artist = artistCredit.joinToString("") { it.name + it.joinphrase }.trim(),
+        date = date.orEmpty(),
+    )
 
     private fun MbArtist.toMbArtistName(written: String): MbArtistName? {
         if (name.isBlank()) return null
@@ -338,6 +425,8 @@ class MusicBrainzClient @Inject constructor(
     private data class MbResponse(
         val recordings: List<MbRecording> = emptyList(),
         val artists: List<MbArtist> = emptyList(),
+        val releases: List<MbRelease> = emptyList(),
+        @SerialName("release-count") val releaseCount: Int = 0,
     )
 
     @Serializable
@@ -365,7 +454,17 @@ class MusicBrainzClient @Inject constructor(
     private data class MbRelease(
         val id: String = "",
         val title: String = "",
-        val date: String = "",
+        val date: String? = null,
+        val status: String? = null,
+        @SerialName("release-group") val group: MbReleaseGroup? = null,
+        @SerialName("artist-credit") val artistCredit: List<MbCredit> = emptyList(),
+    )
+
+    @Serializable
+    private data class MbReleaseGroup(
+        val id: String = "",
+        @SerialName("primary-type") val type: String? = null,
+        @SerialName("secondary-types") val secondaryTypes: List<String> = emptyList(),
     )
 
     @Serializable
@@ -392,10 +491,17 @@ class MusicBrainzClient @Inject constructor(
         const val CALL_TIMEOUT_MS = 8_000L
 
         /** Attempts after the first, for answers that say "not now" rather than "not ever". */
-        const val RETRIES = 2
+        const val RETRIES = 3
 
         const val BACKOFF_MS = 1_000L
-        const val THROTTLE_BACKOFF_MS = 2_000L
+        const val THROTTLE_BACKOFF_MS = 1_500L
+
+        /** Refusals in a row that mean "not now" for everybody, and how long to leave it alone then. */
+        const val BUSY_AFTER = 6
+        const val BUSY_MS = 45_000L
+
+        /** How many answers are kept for the session. */
+        const val ANSWERS = 256
 
         /**
          * 503 is the documented throttle; 429 is its HTTP-standard spelling; 502/504 mean the proxy in

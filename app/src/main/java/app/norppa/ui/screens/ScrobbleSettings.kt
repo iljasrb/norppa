@@ -32,6 +32,7 @@ internal fun ScrobbleSettings(viewModel: ScrobblingViewModel, enabled: Boolean) 
     val smartScrobble by viewModel.smartScrobble.collectAsStateWithLifecycle()
     val leadArtistOnly by viewModel.leadArtistOnly.collectAsStateWithLifecycle()
     val useVersionArtist by viewModel.useVersionArtist.collectAsStateWithLifecycle()
+    val chapters by viewModel.scrobbleChapters.collectAsStateWithLifecycle()
     val percent by viewModel.scrobblePercent.collectAsStateWithLifecycle()
     val cap by viewModel.scrobbleCapMinutes.collectAsStateWithLifecycle()
 
@@ -55,6 +56,13 @@ internal fun ScrobbleSettings(viewModel: ScrobblingViewModel, enabled: Boolean) 
             description = "For Last.fm and Libre.fm, which take one artist.",
             checked = leadArtistOnly,
             onCheckedChange = viewModel::setLeadArtistOnly,
+            enabled = enabled,
+        )
+        SettingSwitch(
+            title = "Scrobble the tracks in a mix",
+            description = "Instead of the mix itself, when its description has a tracklist with times.",
+            checked = chapters,
+            onCheckedChange = viewModel::setScrobbleChapters,
             enabled = enabled,
         )
         MusicLookupReset(viewModel, enabled = enabled && smartScrobble)

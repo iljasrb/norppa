@@ -47,7 +47,7 @@ class ScrobbleComposer @Inject constructor(
             // only when the recording itself was identified — it never overwrites upload data.
             album = track.publisher_metadata?.album_title?.takeIf { it.isNotBlank() }
                 ?: identity?.releaseTitle?.takeIf { it.isNotBlank() && identity.mbid != null },
-            durationSeconds = track.playedLengthMs().coerceAtLeast(0L) / 1000,
+            durationSeconds = if (track.isChapter) 0L else track.playedLengthMs().coerceAtLeast(0L) / 1000,
             // Versioned uploads can carry the source song's ISRC. A confirmed version has its own MBID.
             isrc = if (identity?.version == null && identity?.source != IdentitySource.OVERRIDE) {
                 track.isrc?.takeIf { it.isNotBlank() } ?: track.publisher_metadata?.isrc
@@ -61,6 +61,8 @@ class ScrobbleComposer @Inject constructor(
             tags = track.genre?.trim()?.takeIf { it.isNotEmpty() }?.let { listOf(it) }.orEmpty(),
             startedAt = startedAt.takeIf { it > 0 } ?: (System.currentTimeMillis() / 1000),
             leadArtistOnly = settings.leadArtistOnly.value,
+            unsettled = identity?.unsettled == true,
+            doubtful = identity?.doubtful == true,
         ).also { audio ->
             if (logDecision) eventLog.decision(track.id, audio, identity, nowPlaying = startedAt <= 0L)
         }

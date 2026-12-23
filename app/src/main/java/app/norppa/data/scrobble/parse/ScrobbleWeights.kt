@@ -66,6 +66,14 @@ internal data class ScrobbleWeights(
      * wrote it knowing which was which, so it settles the dash against every guess above.
      */
     val releaseTitleSong: Double = 4.0,
+    /** The listener corrected this account before, and it wrote its titles this way round. */
+    val accountHabit: Double = 3.0,
+    /** Several sides are acts that something vouches for: "Maker - Other - Song". */
+    val actsAcrossSides: Double = 1.6,
+    /** The side in front is the label's own account, and the release info names the act after it. */
+    val labelPrefix: Double = 2.0,
+    /** The acts are in a bracket behind the song, and the release info or the account names them. */
+    val actInBracket: Double = 1.6,
 ) {
     /**
      * The names the feature map uses, in one place so the trainer and the reader cannot drift.
@@ -98,6 +106,10 @@ internal data class ScrobbleWeights(
         "titleIsBareNumber" to titleIsBareNumber,
         "nameCasing" to nameCasing,
         "releaseTitleSong" to releaseTitleSong,
+        "accountHabit" to accountHabit,
+        "actsAcrossSides" to actsAcrossSides,
+        "labelPrefix" to labelPrefix,
+        "actInBracket" to actInBracket,
     )
 
     companion object {
@@ -130,6 +142,10 @@ internal data class ScrobbleWeights(
                 titleIsBareNumber = get("titleIsBareNumber", d.titleIsBareNumber),
                 nameCasing = get("nameCasing", d.nameCasing),
                 releaseTitleSong = get("releaseTitleSong", d.releaseTitleSong),
+                accountHabit = get("accountHabit", d.accountHabit),
+                actsAcrossSides = get("actsAcrossSides", d.actsAcrossSides),
+                labelPrefix = get("labelPrefix", d.labelPrefix),
+                actInBracket = get("actInBracket", d.actInBracket),
             )
         }
     }

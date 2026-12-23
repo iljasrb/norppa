@@ -56,6 +56,9 @@ class ScrobblingViewModel @Inject constructor(
     fun setSmartScrobble(enabled: Boolean) = settings.setSmartScrobble(enabled)
     fun setLeadArtistOnly(enabled: Boolean) = settings.setLeadArtistOnly(enabled)
     fun setUseVersionArtist(enabled: Boolean) = settings.setUseVersionArtist(enabled)
+    val scrobbleChapters: StateFlow<Boolean> = settings.scrobbleChapters
+    fun setScrobbleChapters(enabled: Boolean) = settings.setScrobbleChapters(enabled)
+
     fun setScrobblePercent(percent: Int) = settings.setScrobblePercent(percent)
     fun setScrobbleCapMinutes(minutes: Int) = settings.setScrobbleCapMinutes(minutes)
 

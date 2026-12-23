@@ -104,6 +104,9 @@ data class HistoryEntity(
     }
 }
 
+/** A correction and the cached track it belongs to. */
+data class CorrectedRow(val artist: String, val title: String, val json: String)
+
 /** One play with what the statistics need of its track. */
 data class PlayRow(
     val trackId: Long,
@@ -181,6 +184,25 @@ data class ScrobbleEntity(
 data class ScrobbleLogRow(
     @Embedded val entry: ScrobbleEntity,
     val artworkUrl: String?,
+)
+
+/** An artist whose tracks the app must not pick by itself; see [app.norppa.data.BlockedArtists]. */
+@Entity(tableName = "blocked_artist")
+data class BlockedArtistEntity(
+    @PrimaryKey val id: Long,
+    val name: String,
+    val avatarUrl: String?,
+    val blockedAt: Long,
+)
+
+/** The timed lyrics found for a track, or a remembered miss ([lrc] empty). */
+@Entity(tableName = "lyrics_cache")
+data class LyricsEntity(
+    @PrimaryKey val trackId: Long,
+    /** The artist and title they were looked up with: another reading of the track asks again. */
+    val key: String,
+    val lrc: String,
+    val fetchedAt: Long,
 )
 
 /** The most recent play of a cached track. */
@@ -299,6 +321,13 @@ interface NorppaDb {
     @Query("SELECT * FROM scrobble_fix WHERE trackId = :trackId")
     suspend fun fix(trackId: Long): FixEntity?
 
+    /** Every correction with the upload it was made on. */
+    @Query("SELECT f.artist, f.title, t.json FROM scrobble_fix f JOIN track_cache t ON t.id = f.trackId")
+    suspend fun correctedTracks(): List<CorrectedRow>
+
+    @Query("SELECT trackId FROM scrobble_fix")
+    fun correctedIds(): Flow<List<Long>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putFix(row: FixEntity)
 
@@ -379,6 +408,27 @@ interface NorppaDb {
     )
     suspend fun pruneScrobbles(keep: Int)
 
+    @Query("SELECT * FROM blocked_artist ORDER BY blockedAt DESC")
+    fun blockedArtists(): Flow<List<BlockedArtistEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun blockArtist(row: BlockedArtistEntity)
+
+    @Query("DELETE FROM blocked_artist WHERE id = :id")
+    suspend fun unblockArtist(id: Long)
+
+    /** A cached track keeps its uploader only inside its JSON, always written as `"user":{"id":…,`. */
+    @Query(
+        "SELECT t.id FROM track_cache t JOIN blocked_artist b " +
+            "ON t.json LIKE '%\"user\":{\"id\":' || b.id || ',%'"
+    )
+    fun blockedTrackIds(): Flow<List<Long>>
+
+    @Query("SELECT * FROM lyrics_cache WHERE trackId = :trackId")
+    suspend fun lyrics(trackId: Long): LyricsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putLyrics(row: LyricsEntity)
 }
 
 @Database(
@@ -390,8 +440,10 @@ interface NorppaDb {
         FixEntity::class,
         CanonicalArtistEntity::class,
         ScrobbleEntity::class,
+        BlockedArtistEntity::class,
+        LyricsEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -496,6 +548,20 @@ abstract class NorppaDatabase : RoomDatabase() {
         val MIGRATION_12_13 = object : Migration(12, 13) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `play_history` ADD COLUMN `listenedMs` INTEGER NOT NULL DEFAULT -1")
+            }
+        }
+
+        /** Adds the blocked artists and the lyrics cache. New tables: no existing row is touched. */
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `blocked_artist` (`id` INTEGER NOT NULL, `name` TEXT NOT NULL, " +
+                        "`avatarUrl` TEXT, `blockedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `lyrics_cache` (`trackId` INTEGER NOT NULL, `key` TEXT NOT NULL, " +
+                        "`lrc` TEXT NOT NULL, `fetchedAt` INTEGER NOT NULL, PRIMARY KEY(`trackId`))"
+                )
             }
         }
 

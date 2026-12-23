@@ -12,13 +12,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,10 +53,12 @@ import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 /** One play, however many services it went to. */
@@ -64,6 +69,8 @@ data class ScrobbledPlay(
     val title: String,
     val artworkUrl: String?,
     val deliveries: List<Delivery>,
+    /** A guess that nothing confirmed. */
+    val doubtful: Boolean = false,
 ) {
     data class Delivery(val service: String, val status: ScrobbleStatus, val note: String)
 
@@ -111,6 +118,7 @@ class ScrobbleHistoryViewModel @Inject constructor(
             artist = sent?.artist ?: first.entry.artist,
             title = first.entry.title,
             artworkUrl = first.artworkUrl,
+            doubtful = sent?.doubtful == true,
             deliveries = rows.map { row ->
                 ScrobbledPlay.Delivery(
                     service = ScrobbleService.valueOf(row.entry.service).label,
@@ -121,7 +129,20 @@ class ScrobbleHistoryViewModel @Inject constructor(
         )
     }
 
+    /** The guesses among the latest plays: each track once, only a few, and none that was answered. */
+    val unsure: StateFlow<List<ScrobbledPlay>> = combine(plays, db.correctedIds()) { plays, corrected ->
+        val since = System.currentTimeMillis() / 1000 - REVIEW_DAYS * 24 * 60 * 60
+        plays.orEmpty()
+            .filter { it.doubtful && it.startedAt >= since && it.trackId !in corrected }
+            .distinctBy { it.trackId }
+            .take(REVIEW_AT_ONCE)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     fun sendNow() = outbox.retryNow()
+
+    suspend fun alternatives(play: ScrobbledPlay): List<Pair<String, String>> = withContext(Dispatchers.Default) {
+        db.track(play.trackId)?.let(music::decodeCached)?.let { scrobbler.alternatives(it) }.orEmpty()
+    }
 
     fun correct(play: ScrobbledPlay, artist: String, title: String) {
         viewModelScope.launch {
@@ -132,6 +153,8 @@ class ScrobbleHistoryViewModel @Inject constructor(
 
     private companion object {
         const val LIMIT = 300
+        const val REVIEW_DAYS = 14L
+        const val REVIEW_AT_ONCE = 10
     }
 }
 
@@ -146,8 +169,15 @@ fun ScrobbleHistoryScreen(
     val waiting = plays.orEmpty().count { it.waiting }
     var fixing by remember { mutableStateOf<ScrobbledPlay?>(null) }
 
+    val unsure by viewModel.unsure.collectAsStateWithLifecycle()
+    var reviewing by rememberSaveable { mutableStateOf(false) }
+    val review = reviewing && unsure.isNotEmpty()
+
     fixing?.let { play ->
+        val alternatives by produceState(emptyList<Pair<String, String>>(), play) { value = viewModel.alternatives(play) }
         FixDialog(
+            alternatives = alternatives,
+            doubtful = play.doubtful,
             artist = play.artist,
             title = play.title,
             note = if (play.waiting) "Used for this scrobble and every later one of this track."
@@ -173,8 +203,22 @@ fun ScrobbleHistoryScreen(
                 if (waiting > 0) TextButton(onClick = viewModel::sendNow) { Text("Send now") }
             }
         }
+        // Only while there is something to look at, and never more than a glance's worth.
+        if (unsure.isNotEmpty()) {
+            item(key = "review") {
+                FilterChip(
+                    selected = review,
+                    onClick = { reviewing = !review },
+                    label = { Text("Needs a look (${unsure.size})") },
+                    modifier = itemMotion().padding(horizontal = Dimens.screenPadding),
+                )
+            }
+        }
         when {
-            plays == null -> item { TrackListSkeleton() }
+            review -> items(unsure, key = { "${it.trackId}:${it.startedAt}" }) { play ->
+                PlayRow(play, itemMotion()) { fixing = play }
+            }
+            plays == null -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
             plays.isEmpty() -> item { EmptyState("Nothing scrobbled yet") }
             else -> items(plays, key = { "${it.trackId}:${it.startedAt}" }) { play ->
                 PlayRow(play, itemMotion()) { fixing = play }

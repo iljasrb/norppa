@@ -102,7 +102,7 @@ class ListenBrainzClient @Inject constructor(
         put(
             "additional_info",
             buildJsonObject {
-                put("duration_ms", track.durationSeconds * 1000)
+                if (track.durationSeconds > 0) put("duration_ms", track.durationSeconds * 1000)
                 track.isrc?.let { put("isrc", it) }
                 track.mbid?.takeIf { it.isNotBlank() }?.let { put("recording_mbid", it) }
                 // The release rides the recording id: sent only when the recording itself was

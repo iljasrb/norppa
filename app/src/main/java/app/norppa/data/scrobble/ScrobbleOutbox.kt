@@ -68,6 +68,12 @@ class ScrobbleOutbox @Inject constructor(
     private class Pause(val failures: Int, val until: Long)
     private val pauses = ConcurrentHashMap<ScrobbleService, Pause>()
 
+    /** When a play that is waiting for MusicBrainz is looked at again, by row. */
+    private val holds = ConcurrentHashMap<Long, Long>()
+
+    /** Plays from before this were told to go out as they are. */
+    @Volatile private var releasedAt = 0L
+
     private val wake = MutableStateFlow(0)
 
     init {
@@ -91,6 +97,8 @@ class ScrobbleOutbox @Inject constructor(
 
     /** Send everything that is waiting without sitting out the delays. */
     fun retryNow() {
+        releasedAt = System.currentTimeMillis()
+        holds.clear()
         pauses.clear()
         wake.update { it + 1 }
     }
@@ -100,11 +108,16 @@ class ScrobbleOutbox @Inject constructor(
         destinations().forEach { dispatch(it.service, audio, nowPlaying = true, retrying = false) }
     }
 
-    /** Files the play as the phone reads it now, then settles the reading and sends it. */
+    /**
+     * Files the play as the phone reads it now, then settles the reading and sends it. A doubtful reading
+     * that MusicBrainz could not be asked about stays for up to [HOLD_MS], and the drain asks again.
+     */
     suspend fun submit(track: Track, startedAt: Long) {
         val ready = destinations()
         if (ready.isEmpty()) return
-        val local = composer.compose(track, startedAt, allowNetwork = false) ?: return
+        val patience = System.currentTimeMillis() + HOLD_MS
+        fun ScrobbleTrack.held() = if (unsettled) copy(holdUntil = patience) else this
+        val local = composer.compose(track, startedAt, allowNetwork = false)?.held() ?: return
         val rows = claimLock.withLock {
             ready.mapNotNull { destination ->
                 val row = ScrobbleEntity(
@@ -125,8 +138,8 @@ class ScrobbleOutbox @Inject constructor(
         }
         try {
             if (!network.online.value) return
-            val settled = composer.compose(track, startedAt, allowNetwork = true, logDecision = true) ?: local
-            rows.forEach { deliver(it, settled, retrying = false) }
+            val settled = composer.compose(track, startedAt, allowNetwork = true, logDecision = true)?.held() ?: local
+            rows.forEach { if (settled.unsettled) hold(it, settled) else deliver(it, settled, retrying = false) }
         } finally {
             rows.forEach { claimed -= it.id }
             // Whatever is still waiting now belongs to the drain, which knows how long to wait.
@@ -139,8 +152,15 @@ class ScrobbleOutbox @Inject constructor(
     suspend fun rewriteWaiting(trackId: Long) = claimLock.withLock {
         db.waitingScrobbles().filter { it.trackId == trackId && it.id !in claimed }.forEach { row ->
             val audio = composer.recompose(trackId, row.startedAt, allowNetwork = false) ?: return@forEach
-            db.updateScrobble(row.carrying(audio, ScrobbleService.valueOf(row.service)))
+            holds.remove(row.id)
+            db.updateScrobble(row.carrying(audio, ScrobbleService.valueOf(row.service)).copy(note = ""))
         }
+        wake.update { it + 1 }
+    }
+
+    private suspend fun hold(row: ScrobbleEntity, audio: ScrobbleTrack) {
+        holds[row.id] = System.currentTimeMillis() + HOLD_RETRY_MS
+        db.updateScrobble(row.carrying(audio, ScrobbleService.valueOf(row.service)).copy(note = "Checking the title"))
     }
 
     private suspend fun drain(ready: List<Destination>) {
@@ -155,9 +175,15 @@ class ScrobbleOutbox @Inject constructor(
                 } ?: break
                 tried += row.id
                 try {
+                    val filed = json.decodeFromString(ScrobbleTrack.serializer(), row.payload)
                     val audio = composer.recompose(row.trackId, row.startedAt, allowNetwork = true)
-                        ?: json.decodeFromString(ScrobbleTrack.serializer(), row.payload)
-                    deliver(row, audio, retrying = true)
+                        ?.copy(holdUntil = filed.holdUntil) ?: filed
+                    if (audio.unsettled && System.currentTimeMillis() < audio.holdUntil && row.startedAt * 1_000 > releasedAt) {
+                        hold(row, audio)
+                    } else {
+                        holds.remove(row.id)
+                        deliver(row, audio, retrying = true)
+                    }
                 } finally {
                     claimed -= row.id
                 }
@@ -173,7 +199,7 @@ class ScrobbleOutbox @Inject constructor(
         }
 
     private fun pausedUntil(row: ScrobbleEntity): Long =
-        pauses[ScrobbleService.valueOf(row.service)]?.until ?: 0L
+        maxOf(pauses[ScrobbleService.valueOf(row.service)]?.until ?: 0L, holds[row.id] ?: 0L)
 
     /** Not cancellable: an answer that arrived has to be written down, or the play is sent again. */
     private suspend fun deliver(row: ScrobbleEntity, audio: ScrobbleTrack, retrying: Boolean) =
@@ -275,6 +301,10 @@ class ScrobbleOutbox @Inject constructor(
 
         /** How many finished scrobbles the history keeps. */
         const val KEEP = 500
+
+        /** How long a doubtful play waits for MusicBrainz, and how often it is asked meanwhile. */
+        const val HOLD_MS = 10 * 60_000L
+        const val HOLD_RETRY_MS = 60_000L
     }
 }
 

@@ -56,6 +56,7 @@ internal class TitleParser(
         input.uploader.orEmpty(),
         input.publisherArtist,
         releaseSong(input),
+        input.habit,
     )
 
     /** Every reading of [reading], best first, with the weights each one scored. */
@@ -64,10 +65,11 @@ internal class TitleParser(
         uploader: String,
         publisher: String?,
         release: String?,
+        habit: DashHabit?,
     ): List<Hypothesis> =
-        hypothesise(reading)
+        hypothesise(reading, uploader, publisher)
             .map { hypothesis ->
-                val (score, features) = score(hypothesis, reading, uploader, publisher, release)
+                val (score, features) = score(hypothesis, reading, uploader, publisher, release, habit)
                 hypothesis.copy(score = score, features = features)
             }
             .sortedByDescending { it.score }
@@ -103,7 +105,7 @@ internal class TitleParser(
             return raw(input, "nothing to read")
         }
 
-        val hypotheses = ranked(reading, uploaderName, publisher, releaseSong(input))
+        val hypotheses = ranked(reading, uploaderName, publisher, releaseSong(input), input.habit)
         val best = hypotheses.firstOrNull()
             ?: return raw(input, "no hypothesis")
         return render(input, reading, hypotheses, best)
@@ -121,7 +123,7 @@ internal class TitleParser(
         val publisher = input.publisherArtist?.trim()?.takeIf { it.isNotEmpty() }
         val reading = read(input)
         if (reading.sides.isEmpty() && reading.versions.isEmpty()) return emptyList()
-        val hypotheses = ranked(reading, uploaderName, publisher, releaseSong(input))
+        val hypotheses = ranked(reading, uploaderName, publisher, releaseSong(input), input.habit)
         if (hypotheses.isEmpty()) return emptyList()
         return hypotheses.map { it to render(input, reading, hypotheses, it) }
     }
@@ -206,7 +208,7 @@ internal class TitleParser(
         val role = when (piece.kind) {
             Piece.Kind.VERSION -> ChunkRole.VERSION
             Piece.Kind.JUNK -> ChunkRole.JUNK
-            Piece.Kind.TEXT -> if (piece.side != null && piece.side == best.artistSide) ChunkRole.ACT else ChunkRole.SONG
+            Piece.Kind.TEXT -> if (piece.side in best.artistSides) ChunkRole.ACT else ChunkRole.SONG
         }
         TitleChunk(piece.text, role)
     }.filter { it.text.isNotBlank() }
@@ -566,7 +568,7 @@ internal class TitleParser(
      * a channel account is not the act of the track it reposts, so "the uploader is the artist" only
      * applies when no side names anybody at all, which [ownership] handles as its fallback.
      */
-    private fun hypothesise(reading: Reading): List<Hypothesis> {
+    private fun hypothesise(reading: Reading, uploader: String, publisher: String?): List<Hypothesis> {
         val sides = reading.sides
         if (sides.isEmpty()) return listOf(Hypothesis("", "", IdentitySource.RAW))
         val out = mutableListOf<Hypothesis>()
@@ -596,6 +598,28 @@ internal class TitleParser(
                 artistSide = sides.lastIndex,
             )
         }
+        actsAcrossSides(reading, uploader, publisher)?.let { count ->
+            val acts = sides.take(count)
+            out += Hypothesis(
+                artistRaw = acts.joinToString(" & "),
+                titleRaw = joinSides(reading, count until sides.size),
+                source = IdentitySource.PREFIX_WITH_PUBLISHER,
+                notes = listOf("dash: the first $count sides are acts, the rest is the song"),
+                titleSides = (count until sides.size).toSet(),
+                artistSide = 0,
+                artistSides = (0 until count).toSet(),
+            )
+        }
+        actInBracket(reading, uploader, publisher)?.let { (song, acts) ->
+            out += Hypothesis(
+                artistRaw = acts,
+                titleRaw = song,
+                source = IdentitySource.PREFIX_WITH_PUBLISHER,
+                notes = listOf("the bracket behind the song names who made it"),
+                titleSides = setOf(0),
+                inBracket = true,
+            )
+        }
         // Nothing but a song: no side is an act, and the fallback decides who it belongs to.
         out += Hypothesis(
             artistRaw = "",
@@ -606,6 +630,49 @@ internal class TitleParser(
         )
         return out
     }
+
+    /**
+     * How many of the leading sides are acts when each act got a dash of its own ("Maker - Other -
+     * Song"), or null when that is not what the title says.
+     *
+     * "Maker - Song - Part Two" has the same shape and is far more common, so every one of the sides has
+     * to be vouched for: by the release info where there is any, and otherwise by the vocabulary, for a
+     * name long enough not to be an ordinary word.
+     */
+    private fun actsAcrossSides(reading: Reading, uploader: String, publisher: String?): Int? {
+        val sides = reading.sides
+        if (sides.size < 3) return null
+        val credits = publisher?.takeIf { Text.fold(it) != Text.fold(uploader) }
+        fun vouched(side: String): Boolean {
+            val folded = Text.fold(side)
+            if (credits != null) return Text.credits(side).all { it in Text.credits(credits) }
+            return folded == Text.fold(uploader) || folded in model.knownArtists && folded.length >= 5
+        }
+        val count = sides.takeWhile(::vouched).size
+        return count.takeIf { it >= 2 && it < sides.size && sides[it].any(Char::isLetter) }
+    }
+
+    /**
+     * "Song (Maker & Other)": the song and the acts, for a title without a dash. Only when the release
+     * info or the account names every act in the bracket, because a bracket is usually part of the song.
+     */
+    private fun actInBracket(reading: Reading, uploader: String, publisher: String?): Pair<String, String>? {
+        val side = reading.sides.singleOrNull() ?: return null
+        val group = SpanScanner.scan(side).lastOrNull()?.takeIf { it.isGroup && side.trimEnd().endsWith(it.raw) } ?: return null
+        val inner = group.inner.trim()
+        if (GUEST_GROUP.containsMatchIn(group.raw) || inner.none(Char::isLetter)) return null
+        val song = side.trimEnd().removeSuffix(group.raw).trim()
+        if (song.none(Char::isLetter)) return null
+        val named = Text.credits(publisher.orEmpty()) + Text.fold(uploader)
+        val acts = Text.credits(inner).filter { it.isNotEmpty() }
+        return (song to inner).takeIf { acts.isNotEmpty() && acts.all { it in named } }
+    }
+
+    /** Whether the first side is the label showing the act on the second: "Label - Maker - Song". */
+    private fun hasLabelPrefix(reading: Reading, uploader: String, publisher: String?): Boolean =
+        reading.sides.size >= 3 && !publisher.isNullOrBlank() && uploader.isNotBlank() &&
+            Text.fold(reading.sides[0]) == Text.fold(uploader) &&
+            !sharesCredit(reading.sides[0], publisher) && sharesCredit(reading.sides[1], publisher)
 
     /**
      * Several sides written as one title with the separators the uploader typed. A medley stays a
@@ -638,6 +705,7 @@ internal class TitleParser(
         uploader: String,
         publisher: String?,
         release: String?,
+        habit: DashHabit?,
     ): Pair<Double, Map<String, Double>> {
         val table = weights.asMap()
         fun sum(features: Map<String, Double>): Double =
@@ -648,6 +716,7 @@ internal class TitleParser(
             // has a dash inside the song, and the act is in the metadata, not in the title.
             val feature = mutableMapOf<String, Double>()
             feature["noActPrior"] = 1.0
+            if (habit == DashHabit.NO_ACT && reading.sides.size > 1) feature["accountHabit"] = 1.0
             adjacency(hypothesis, reading)?.let { feature["bracketAdjacency"] = it }
             releaseVote("", hypothesis.titleRaw, release)?.let { feature["releaseTitleSong"] = it }
             return sum(feature) to feature
@@ -661,6 +730,13 @@ internal class TitleParser(
         fun add(name: String, value: Double = 1.0) {
             if (value != 0.0) features[name] = value
         }
+
+        if (habit != null && habit == hypothesis.habit && !hypothesis.inBracket) add("accountHabit")
+        if (hypothesis.artistSides.size > 1) add("actsAcrossSides")
+        if (hypothesis.inBracket) add("actInBracket")
+        if (hypothesis.artistSide in 0..1 && hypothesis.artistSides.size == 1 &&
+            hypothesis.source != IdentitySource.DASH_FLIP && hasLabelPrefix(reading, uploader, publisher)
+        ) add("labelPrefix", if (hypothesis.artistSide == 1) 1.0 else -1.0)
 
         if (foldedUploader.isNotEmpty() && foldedArtist == foldedUploader) add("uploaderEqual")
         else if (foldedUploader.isNotEmpty() && credits.any { it == foldedUploader }) {

@@ -3,6 +3,7 @@ package app.norppa.data.scrobble
 import android.util.Log
 import app.norppa.data.SettingsStore
 import app.norppa.data.model.Track
+import app.norppa.data.repo.MusicRepository
 import app.norppa.di.ApplicationScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +37,7 @@ class Scrobbler @Inject constructor(
     private val composer: ScrobbleComposer,
     private val outbox: ScrobbleOutbox,
     private val settings: SettingsStore,
+    private val music: MusicRepository,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -66,11 +68,36 @@ class Scrobbler @Inject constructor(
         nowPlayingSent = false
     }
 
+    /** The mix that [chapters] belong to. */
+    private var mixId: Long? = null
+    private var chapters: List<Pair<Long, Track?>> = emptyList()
+
+    private fun chaptersOf(track: Track): List<Pair<Long, Track?>> {
+        if (!settings.scrobbleChapters.value) return emptyList()
+        if (mixId != track.id) {
+            mixId = track.id
+            chapters = chapterTracks(track)
+        }
+        return chapters
+    }
+
+    /** The track out of [mix] that is scrobbled at [positionMs]; null when the mix is scrobbled as a whole. */
+    fun partAt(mix: Track, positionMs: Long): Track? =
+        chaptersOf(mix).lastOrNull { it.first <= positionMs }?.second
+
     /**
      * One tick of playback. [positionMs] and [durationMs] are the player's; [track] is what the queue
-     * says is playing, which is what the metadata comes from.
+     * says is playing, which is what the metadata comes from. A mix may stand for the tracks in it.
      */
     fun sample(track: Track?, isPlaying: Boolean, positionMs: Long, durationMs: Long) {
+        val chapters = track?.let(::chaptersOf).orEmpty()
+        if (chapters.isEmpty()) return count(track, isPlaying, positionMs, durationMs)
+        val chapter = chapters.lastOrNull { it.first <= positionMs }
+        val (start, part) = chapter ?: (0L to null)
+        count(part, isPlaying, positionMs - start, part?.duration ?: 0L)
+    }
+
+    private fun count(track: Track?, isPlaying: Boolean, positionMs: Long, durationMs: Long) {
         if (track == null) {
             onTrackChanged(null)
             return
@@ -147,7 +174,11 @@ class Scrobbler @Inject constructor(
     }
 
     private fun send(track: Track, startedAt: Long) {
-        scope.launch(Dispatchers.IO) { outbox.submit(track, startedAt) }
+        scope.launch(Dispatchers.IO) {
+            // A track out of a mix is known nowhere else, and correcting it later needs it.
+            if (track.isChapter) music.cacheTracks(listOf(track))
+            outbox.submit(track, startedAt)
+        }
     }
 
     /**
@@ -191,8 +222,13 @@ class Scrobbler @Inject constructor(
             trace = trace?.copy(asking = asking),
             connected = accounts.accounts.value.any { it.enabled && it.connected },
             leadArtist = audio.leadArtist,
+            doubtful = smart && audio.doubtful && trace?.corrected != true,
+            chapters = if (settings.scrobbleChapters.value) chapterTracks(track).count { it.second != null } else 0,
         )
     }
+
+    /** Other ways to read [track], for a listener who doubts the one it got. */
+    suspend fun alternatives(track: Track): List<Pair<String, String>> = smartScrobble.alternatives(track)
 
     /**
      * Start the dialogue for a thin reading, once, and report whether it is now running. The request

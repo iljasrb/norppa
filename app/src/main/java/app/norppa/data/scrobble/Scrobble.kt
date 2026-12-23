@@ -91,6 +91,12 @@ data class ScrobbleTrack(
      * listener who would rather the play landed on the collaboration's page than on the first act's.
      */
     val leadArtistOnly: Boolean = true,
+    /** The reading is doubtful and MusicBrainz has not been heard yet. Never sent, like the two below. */
+    val unsettled: Boolean = false,
+    /** A guess that nothing confirmed. */
+    val doubtful: Boolean = false,
+    /** How long the play may wait for MusicBrainz, in epoch milliseconds. */
+    val holdUntil: Long = 0L,
 ) {
     /**
      * The lead act of the credit, which is what the Audioscrobbler API takes as `artist`: a credit
@@ -155,6 +161,10 @@ data class ScrobblePreview(
      * under — shown alone, [artist] promises a credit list to a service that receives one name.
      */
     val leadArtist: String = leadArtistOf(artist, emptyList()),
+    /** A guess that nothing confirmed, and worth a look. */
+    val doubtful: Boolean = false,
+    /** How many tracks of its tracklist this mix is scrobbled as; 0 when it is one scrobble itself. */
+    val chapters: Int = 0,
 )
 
 /**
