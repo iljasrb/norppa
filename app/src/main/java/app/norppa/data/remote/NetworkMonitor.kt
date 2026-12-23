@@ -5,15 +5,22 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.transformLatest
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /** Whether the phone can reach the internet right now, so waiting work starts when it can succeed. */
 @Singleton
-class NetworkMonitor @Inject constructor(@ApplicationContext context: Context) {
+@OptIn(ExperimentalCoroutinesApi::class)
+class NetworkMonitor @Inject constructor(@ApplicationContext context: Context, private val limit: RateLimit) {
 
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
 
@@ -21,6 +28,21 @@ class NetworkMonitor @Inject constructor(@ApplicationContext context: Context) {
         connectivity.getNetworkCapabilities(connectivity.activeNetwork).reachesInternet()
     )
     val online: StateFlow<Boolean> = _online.asStateFlow()
+
+    /** Whether SoundCloud can be asked: there is a connection, and it has not asked for a break. */
+    val soundCloud: Flow<Boolean> = combine(online, limit.until) { online, _ -> online }
+        .transformLatest { online ->
+            val held = limit.remainingMs()
+            if (online && held > 0) {
+                emit(false)
+                delay(held)
+            }
+            emit(online)
+        }
+        .distinctUntilChanged()
+
+    /** SoundCloud has asked for a break. */
+    val heldBack: Boolean get() = limit.remainingMs() > 0
 
     init {
         connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {

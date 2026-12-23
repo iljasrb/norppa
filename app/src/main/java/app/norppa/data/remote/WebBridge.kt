@@ -62,6 +62,7 @@ class WebBridge @Inject constructor(
     private val clientIdProvider: ClientIdProvider,
     private val eventLog: EventLog,
     private val challenge: ChallengeGate,
+    private val limit: RateLimit,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -484,6 +485,7 @@ class WebBridge @Inject constructor(
             }
             if (response.code == 401) token?.let(session::requireSignIn)
         }
+        if (response.code == TOO_MANY) limit.hit(null)
         eventLog.diagnostic(
             DiagnosticEvent.SOUNDCLOUD_WEB_REQUEST,
             code = response.code,

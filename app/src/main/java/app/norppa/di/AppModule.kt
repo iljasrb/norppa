@@ -5,6 +5,8 @@ import androidx.room.Room
 import app.norppa.data.local.NorppaDatabase
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.remote.AuthInterceptor
+import app.norppa.data.remote.RateLimit
+import app.norppa.data.remote.RateLimitInterceptor
 import app.norppa.data.remote.ServerRetryInterceptor
 import app.norppa.data.remote.SoundCloudApi
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
@@ -44,6 +46,10 @@ annotation class TransferClient
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class ScrapeClient
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class ImageClient
 
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
@@ -101,11 +107,22 @@ object AppModule {
         .callTimeout(12, TimeUnit.SECONDS)
         .build()
 
+    /** Covers. They come in screenfuls, and must not stand in line with anything else. */
+    @Provides
+    @Singleton
+    @ImageClient
+    fun imageClient(@PlainClient base: OkHttpClient): OkHttpClient = base.newBuilder()
+        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 12 })
+        .build()
+
     @Provides
     @Singleton
     @ApiClient
-    fun apiClient(@PlainClient base: OkHttpClient, auth: AuthInterceptor): OkHttpClient =
+    fun apiClient(@PlainClient base: OkHttpClient, auth: AuthInterceptor, limit: RateLimit): OkHttpClient =
         base.newBuilder()
+            // One HTTP/2 connection carries them all; five at a time made a profile come in two waves.
+            .dispatcher(Dispatcher().apply { maxRequestsPerHost = 8 })
+            .addInterceptor(RateLimitInterceptor(limit))
             .addInterceptor(ServerRetryInterceptor())
             .addInterceptor(auth)
             .apply {
@@ -143,6 +160,7 @@ object AppModule {
                 NorppaDatabase.MIGRATION_10_11,
                 NorppaDatabase.MIGRATION_11_12,
                 NorppaDatabase.MIGRATION_12_13,
+                NorppaDatabase.MIGRATION_13_14,
             )
             .build()
 

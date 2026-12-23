@@ -17,10 +17,12 @@ import app.norppa.data.model.Track
 import app.norppa.data.model.User
 import app.norppa.data.model.WebProfile
 import app.norppa.data.model.asPosts
+import app.norppa.data.remote.Answers
 import app.norppa.data.remote.PlayHistoryEntry
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.attempt
 import app.norppa.data.remote.SessionStore
+import app.norppa.data.remote.retryAfterMs
 import app.norppa.data.scrobble.ScrobbleRules
 import app.norppa.data.scrobble.TrackNormalizer
 import app.norppa.di.ApplicationScope
@@ -62,14 +64,17 @@ data class StreamQuota(val limit: Int, val remaining: Int, val resetEpochSeconds
 /** Stream traffic since the app started: what was asked for, and what the cache answered. */
 data class StreamUsage(val lookups: Int = 0, val cacheHits: Int = 0)
 
-/**
- * Everything read-only: browsing, searching, and turning a track into a playable URL.
- * Writes live in [LibraryRepository] because they need the WebView bridge.
- */
-@Singleton
 /** One play: the track, and when it was played. Two sources of them are merged for Home's shelf. */
 data class PlayedTrack(val track: Track, val playedAt: Long)
 
+/**
+ * Everything read-only: browsing, searching, and turning a track into a playable URL.
+ * Writes live in [LibraryRepository] because they need the WebView bridge.
+ *
+ * One for the whole app: the player, the downloads and the pages share what it knows about streams,
+ * the stream limit and what is on disk.
+ */
+@Singleton
 class MusicRepository @Inject constructor(
     private val api: SoundCloudApi,
     private val json: Json,
@@ -80,6 +85,20 @@ class MusicRepository @Inject constructor(
     private val eventLog: EventLog,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
+
+    private val answers = Answers(scope)
+
+    /** Another account sees other things. */
+    fun forgetAll() {
+        answers.forget()
+        feedCache = null
+    }
+
+    /** After an edit. */
+    fun forgetPlaylists() {
+        answers.forget("playlist/")
+        answers.forget("user-playlists/")
+    }
 
     // ---- stream resolution ----
 
@@ -150,7 +169,7 @@ class MusicRepository @Inject constructor(
      */
     private fun noteRateLimited(response: retrofit2.Response<*>) {
         val now = System.currentTimeMillis()
-        val retryAfter = response.headers()["Retry-After"]?.toLongOrNull()?.times(1_000L)
+        val retryAfter = response.headers()["Retry-After"]?.let(::retryAfterMs)
         val reset = response.headers()["X-Ratelimit-Reset"]?.toLongOrNull()
             ?.times(1_000L)?.minus(now)
         val wait = (retryAfter ?: reset ?: 60_000L).coerceIn(5_000L, 3_600_000L)
@@ -165,42 +184,41 @@ class MusicRepository @Inject constructor(
     }
 
     /** A playlist by numeric id, or by urn when it is one of the generated ones. */
-    suspend fun playlist(key: String): Playlist? = withContext(Dispatchers.IO) {
-        runCatching {
-            val playlist = when {
-                key.startsWith("soundcloud:playlists:") -> api.playlist(key.substringAfterLast(':').toLong())
-                key.startsWith("soundcloud:") -> api.systemPlaylist(key)
-                else -> api.playlist(key.toLong())
-            }
-            // api-v2 only hydrates the first five entries of a playlist: the rest arrive as stubs
-            // (`{id, kind, policy}`), which is what made albums show five rows followed by blanks.
-            // Measured on a 137-track playlist: tracks 0–4 complete, 5–136 bare. Fetch the rest by
-            // id — the endpoint takes a comma-separated list, at most fifty of them.
-            val stubs = playlist.tracks.orEmpty()
-            val missing = stubs.filter { it.title.isBlank() }.map { it.id }.filter { it != 0L }
-            if (missing.isEmpty()) return@runCatching playlist
-            val fetched = HashMap<Long, Track>(missing.size)
-            // A chunk that fails is asked for once more: a playlist that resolves 44 of its 49 rows
-            // looks like a release with five tracks missing, which is the bug this loop exists to fix.
-            missing.chunked(TRACK_IDS_LIMIT).forEach { chunk ->
-                for (attempt in 0 until TRACKS_ATTEMPTS) {
-                    val answered = runCatching { api.tracksByIds(chunk.joinToString(",")) }.getOrNull()
-                    if (answered != null) {
-                        answered.forEach { track -> fetched[track.id] = track }
-                        break
-                    }
-                    if (attempt < TRACKS_ATTEMPTS - 1) delay(HOME_RETRY_DELAY_MS)
-                }
-            }
-            // A track that is gone or private never resolves; leaving a blank row for it would be
-            // the same bug in a smaller form.
-            val tracks = stubs.mapNotNull { stub ->
-                if (stub.title.isNotBlank()) stub else fetched[stub.id]
-            }
-            // The count stays the release's own. Overwriting it with the number of rows that resolved
-            // made a half-resolved playlist look whole, which is how the missing rows stayed invisible.
-            playlist.copy(tracks = tracks, track_count = maxOf(playlist.track_count, tracks.size))
-        }.getOrNull()
+    suspend fun playlist(key: String): Playlist? = answers.get("playlist/$key", PAGE_TTL_MS) {
+        val playlist = when {
+            key.startsWith("soundcloud:playlists:") -> api.playlist(key.substringAfterLast(':').toLong())
+            key.startsWith("soundcloud:") -> api.systemPlaylist(key)
+            else -> api.playlist(key.toLong())
+        }
+        // api-v2 only hydrates the first five entries of a playlist: the rest arrive as stubs
+        // (`{id, kind, policy}`), which is what made albums show five rows followed by blanks.
+        // Measured on a 137-track playlist: tracks 0–4 complete, 5–136 bare. Fetch the rest by
+        // id — the endpoint takes a comma-separated list, at most fifty of them.
+        val stubs = playlist.tracks.orEmpty()
+        val missing = stubs.filter { it.title.isBlank() }.map { it.id }.filter { it != 0L }.distinct()
+        if (missing.isEmpty()) return@get playlist
+        val fetched = coroutineScope {
+            val gate = Semaphore(TRACKS_AT_ONCE)
+            missing.chunked(TRACK_IDS_LIMIT).map { chunk -> async { gate.withPermit { tracksOf(chunk) } } }.awaitAll()
+        }.flatten().associateBy { it.id }
+        // A track that is gone or private never resolves; leaving a blank row for it would be
+        // the same bug in a smaller form.
+        val tracks = stubs.mapNotNull { stub -> if (stub.title.isNotBlank()) stub else fetched[stub.id] }
+        // The count stays the release's own. Overwriting it with the number of rows that resolved
+        // made a half-resolved playlist look whole, which is how the missing rows stayed invisible.
+        playlist.copy(tracks = tracks, track_count = maxOf(playlist.track_count, tracks.size))
+    }
+
+    /**
+     * A chunk that fails is asked for once more: a playlist that resolves 44 of its 49 rows looks like
+     * a release with five tracks missing.
+     */
+    private suspend fun tracksOf(ids: List<Long>): List<Track> {
+        repeat(TRACKS_ATTEMPTS) { round ->
+            attempt { api.tracksByIds(ids.joinToString(",")) }?.let { return it }
+            if (round < TRACKS_ATTEMPTS - 1) delay(HOME_RETRY_DELAY_MS)
+        }
+        return emptyList()
     }
 
     /**
@@ -233,14 +251,13 @@ class MusicRepository @Inject constructor(
      * position of the later play. So the rows are folded by track id, keeping the first (newest) sighting.
      */
     suspend fun serverRecentTracks(limit: Int = RECENTS_LIMIT): List<PlayedTrack> =
-        withContext(Dispatchers.IO) {
-            val rows = runCatching { api.playHistoryTracks(limit).collection }
-                .onFailure { android.util.Log.w("NorppaHome", "play-history failed", it) }
-                .getOrDefault(emptyList())
-            val played = rows.mapNotNull { row -> row.track?.let { PlayedTrack(it, row.played_at) } }
+        // Home asks when it opens and again when its shelves are in: once is enough.
+        answers.get("recents/$limit", RECENTS_TTL_MS) {
+            val played = api.playHistoryTracks(limit).collection
+                .mapNotNull { row -> row.track?.let { PlayedTrack(it, row.played_at) } }
             if (played.isNotEmpty()) cacheTracks(played.map { it.track })
             played
-        }
+        }.orEmpty()
 
     suspend fun searchTracks(query: String, offset: Int = 0, limit: Int = 20): List<Track> =
         withContext(Dispatchers.IO) {
@@ -265,52 +282,38 @@ class MusicRepository @Inject constructor(
     }
 
     suspend fun related(trackId: Long, limit: Int = 20, offset: Int = 0): List<Track> =
-        withContext(Dispatchers.IO) {
-            runCatching { api.relatedTracks(trackId, limit, offset).collection }
-                .getOrDefault(emptyList())
-                .filter { it.id != trackId }
-        }
+        answers.get("related/$trackId/$limit/$offset", PAGE_TTL_MS) { api.relatedTracks(trackId, limit, offset).collection }
+            .orEmpty()
+            .filter { it.id != trackId }
 
-    suspend fun user(id: Long): User? = withContext(Dispatchers.IO) {
-        runCatching { api.user(id) }.getOrNull()
-    }
+    suspend fun user(id: Long): User? = answers.get("user/$id", PAGE_TTL_MS) { api.user(id) }
 
     suspend fun userTracks(id: Long, limit: Int = 20, offset: Int = 0): List<Track> =
-        withContext(Dispatchers.IO) {
-            runCatching { api.userTracks(id, limit, offset).collection }.getOrDefault(emptyList())
-        }
+        answers.get("user-tracks/$id/$limit/$offset", PAGE_TTL_MS) { api.userTracks(id, limit, offset).collection }.orEmpty()
 
-    suspend fun userTopTracks(id: Long): List<Track> = withContext(Dispatchers.IO) {
-        runCatching { api.userTopTracks(id).collection }.getOrDefault(emptyList())
-    }
-
-    suspend fun userPlaylists(id: Long): List<Playlist> = withContext(Dispatchers.IO) {
-        runCatching { api.userPlaylists(id).collection }.getOrDefault(emptyList())
-    }
+    suspend fun userTopTracks(id: Long): List<Track> =
+        answers.get("user-top/$id", PAGE_TTL_MS) { api.userTopTracks(id).collection }.orEmpty()
 
     /** The albums an account released: playlists with `is_album`, on their own profile tab. */
-    suspend fun userAlbums(id: Long, limit: Int = 20, offset: Int = 0): List<Playlist> = withContext(Dispatchers.IO) {
-        runCatching { api.userAlbums(id, limit, offset).collection }.getOrDefault(emptyList())
-    }
+    suspend fun userAlbums(id: Long, limit: Int = 20, offset: Int = 0): List<Playlist> =
+        answers.get("user-playlists/albums/$id/$limit/$offset", PAGE_TTL_MS) { api.userAlbums(id, limit, offset).collection }
+            .orEmpty()
 
     /**
      * The playlists an account made, minus the albums. `/playlists` mixes both, so a profile that
      * draws the two tabs side by side would list every album twice.
      */
-    suspend fun userPlaylistsOnly(id: Long, limit: Int = 20, offset: Int = 0): List<Playlist> = withContext(Dispatchers.IO) {
-        val answer = runCatching { api.userPlaylistsWithoutAlbums(id, limit, offset) }.getOrNull()
-            ?: return@withContext runCatching { api.userPlaylists(id, limit, offset).collection }
-                .getOrDefault(emptyList())
-                .filterNot { it.isAlbum }
-        answer.collection
-    }
+    suspend fun userPlaylistsOnly(id: Long, limit: Int = 20, offset: Int = 0): List<Playlist> =
+        answers.get("user-playlists/own/$id/$limit/$offset", PAGE_TTL_MS) {
+            attempt { api.userPlaylistsWithoutAlbums(id, limit, offset) }?.collection
+                ?: api.userPlaylists(id, limit, offset).collection.filterNot { it.isAlbum }
+        }.orEmpty()
 
     /** The links an account lists beside its description. Keyed by urn; a bare id is refused. */
-    suspend fun webProfiles(user: User): List<WebProfile> = withContext(Dispatchers.IO) {
-        runCatching { api.webProfiles(user.userUrn) }.getOrDefault(emptyList())
+    suspend fun webProfiles(userId: Long): List<WebProfile> =
+        answers.get("links/$userId", PAGE_TTL_MS) { api.webProfiles("soundcloud:users:$userId") }.orEmpty()
             .filter { it.url.isNotBlank() }
             .distinctBy { it.url }
-    }
 
     /**
      * What an account reposted, newest first.
@@ -321,18 +324,18 @@ class MusicRepository @Inject constructor(
      * reposts are collected or the account runs out — a profile that uploads a lot buries its reposts
      * several pages deep, and a page of thirty uploads with two reposts in it is not an answer.
      */
-    suspend fun userReposts(id: Long, limit: Int = 60): List<StreamItem> = withContext(Dispatchers.IO) {
+    suspend fun userReposts(id: Long, limit: Int = 60, pages: Int = REPOST_PAGES): List<StreamItem> = answers.get("reposts/$id/$limit/$pages", PAGE_TTL_MS) {
         val found = mutableListOf<StreamItem>()
-        var page = runCatching { api.userStream(id, 50) }.getOrNull() ?: return@withContext emptyList()
+        var page = api.userStream(id, 50)
         var guard = 0
         while (true) {
             found += page.collection.filter { it.isRepost && (it.track != null || it.playlist != null) }
             val next = page.next_href
-            if (found.size >= limit || next == null || guard++ >= REPOST_PAGES) break
-            page = runCatching { api.nextStream(next) }.getOrNull() ?: break
+            if (found.size >= limit || next == null || ++guard >= pages) break
+            page = attempt { api.nextStream(next) } ?: break
         }
         found.distinctBy { it.track?.id ?: it.playlist?.routeKey ?: it.uuid.orEmpty() }.take(limit)
-    }
+    }.orEmpty()
 
     /**
      * Someone's likes, track by track, in the order they liked them. Works for any account: the
@@ -353,41 +356,31 @@ class MusicRepository @Inject constructor(
     }
 
     /** The accounts a profile points at as kindred: "fans also like". */
-    suspend fun relatedArtists(id: Long): List<User> = withContext(Dispatchers.IO) {
-        runCatching { api.relatedArtists(id).collection }.getOrDefault(emptyList())
-    }
+    suspend fun relatedArtists(id: Long): List<User> =
+        answers.get("related-artists/$id", PAGE_TTL_MS) { api.relatedArtists(id).collection }.orEmpty()
 
     /**
      * Who you follow. Answered from a five-minute cache because three screens ask for the same big
      * list — the feed, every artist page (to draw the follow button) and the follow check itself —
      * and each of those was a full page of users.
      */
-    suspend fun followings(): List<User> = withContext(Dispatchers.IO) {
-        val id = session.userId.value ?: return@withContext emptyList()
-        val now = System.currentTimeMillis()
-        followingCache?.let { (owner, at, users) ->
-            if (owner == id && now - at < FOLLOWINGS_TTL_MS) return@withContext users
-        }
-        var page = runCatching { api.followings(id, limit = 200) }.getOrNull()
-            ?: return@withContext emptyList()
-        val users = page.collection.toMutableList()
-        var guard = 0
-        while (guard++ < FOLLOWINGS_PAGES) {
-            val next = page.next_href ?: break
-            page = runCatching { api.nextUsers(next) }.getOrNull() ?: break
-            users += page.collection
-        }
-        followingCache = Triple(id, now, users)
-        users
+    suspend fun followings(): List<User> {
+        val id = session.userId.value ?: return emptyList()
+        return answers.get("followings/$id", PAGE_TTL_MS) {
+            var page = api.followings(id, limit = 200)
+            val users = page.collection.toMutableList()
+            var guard = 0
+            while (guard++ < FOLLOWINGS_PAGES) {
+                val next = page.next_href ?: break
+                page = attempt { api.nextUsers(next) } ?: break
+                users += page.collection
+            }
+            users.toList()
+        }.orEmpty()
     }
-
-    /** `(user id, fetched at, users)`; see [followings]. */
-    @Volatile private var followingCache: Triple<Long, Long, List<User>>? = null
 
     /** Called after a follow or unfollow, which is the only thing that changes the answer. */
-    fun forgetFollowings() {
-        followingCache = null
-    }
+    fun forgetFollowings() = answers.forget("followings/")
 
     /**
      * The first page of the account's own stream: uploads and reposts of the people it follows. When
@@ -714,13 +707,17 @@ class MusicRepository @Inject constructor(
         /** The wait between those attempts: one retry, not a backoff curve. */
         const val HOME_RETRY_DELAY_MS = 400L
 
-        /** How long the full followings list is reused; it only changes when you follow someone. */
-        const val FOLLOWINGS_TTL_MS = 5 * 60_000L
+        /** How long a page is shown again without asking: a visit and the way back. */
+        const val PAGE_TTL_MS = 5 * 60_000L
+        const val RECENTS_TTL_MS = 20_000L
+
+        /** How many batches of a long playlist are fetched side by side. */
+        const val TRACKS_AT_ONCE = 4
 
         /** How long the merged follow feed is reused before the feed tab asks again. */
         const val FEED_TTL_MS = 5 * 60_000L
 
         /** How many activity pages a profile's reposts are worth before giving up on finding more. */
-        const val REPOST_PAGES = 6
+        const val REPOST_PAGES = 7
     }
 }

@@ -8,6 +8,7 @@ import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.model.playlistUrn
+import app.norppa.data.remote.Answers
 import app.norppa.data.remote.ChallengeGate
 import app.norppa.data.remote.ReactionGraph
 import app.norppa.data.remote.attempt
@@ -462,20 +463,30 @@ class LibraryRepository @Inject constructor(
         response.code()
     } ?: 0
 
-    suspend fun myPlaylists(): List<Playlist> = withContext(Dispatchers.IO) {
-        val me = session.userId.value ?: return@withContext emptyList()
+    private val mine = Answers(scope)
+
+    /** [force] is the pull. Otherwise Library and the add-to-playlist dialog share one answer. */
+    suspend fun myPlaylists(force: Boolean = false): List<Playlist> {
+        val me = session.userId.value ?: return emptyList()
+        if (force) mine.forget()
+        return mine.get("playlists/$me", MY_PLAYLISTS_TTL_MS) { readMyPlaylists(me) }.orEmpty()
+    }
+
+    private suspend fun readMyPlaylists(me: Long): List<Playlist>? {
         // Paged like the likes sync: a single 50-row call silently truncated every account with
         // more playlists than that, in the library and in the add-to-playlist dialog alike.
         val all = mutableListOf<Playlist>()
         var offset = 0
         var guard = 0
         while (guard++ < 20) {
-            val page = runCatching { api.userPlaylists(me, limit = 50, offset = offset) }.getOrNull() ?: break
+            // A first page that fails is no answer; a later one leaves what came before it.
+            val page = attempt { api.userPlaylists(me, limit = 50, offset = offset) }
+                ?: if (all.isEmpty()) return null else break
             all += page.collection
             if (page.next_href == null || page.collection.size < 50) break
             offset += page.collection.size
         }
-        all
+        return all
     }
 
     /** Create a playlist with the web player's numeric track IDs and use the returned playlist. */
@@ -558,6 +569,11 @@ class LibraryRepository @Inject constructor(
         val body = payload?.let { JSONObject().put("playlist", it).toString() }
         val viaPlain = plainPlaylistRequest(method, path, body)
         logRoute("plain", method, "/playlists$path", viaPlain.code)
+        if (method != "GET") {
+            // Whether or not it landed, what is known about playlists may no longer be so.
+            mine.forget()
+            music.forgetPlaylists()
+        }
         if (viaPlain.ok) return viaPlain
         val url = "https://api-v2.soundcloud.com/playlists$path"
         val viaBridge = try {
@@ -606,12 +622,21 @@ class LibraryRepository @Inject constructor(
         _likedIds.value = emptySet()
         _likedPlaylistKeys.value = emptySet()
         _likedPlaylists.value = null
+        _repostedIds.value = emptySet()
+        repostedPlaylists.value = emptySet()
         lastPlaylistLikeSync = 0L
+        // The next account's lists have not been read yet, whatever the clock says.
+        lastLikeSync = 0L
+        lastRepostSync = 0L
+        mine.forget()
+        music.forgetAll()
     }
 
     private companion object {
         /** How long a locally stored like survives a server list that does not mention it yet. */
         const val LIKE_SYNC_GRACE_MS = 10 * 60_000L
+
+        const val MY_PLAYLISTS_TTL_MS = 5 * 60_000L
 
         /** Tag for a refused write, so a captcha challenge can be told from a broken session. */
         const val TAG = "NorppaWrite"

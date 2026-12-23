@@ -6,6 +6,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import app.norppa.BuildConfig
+import app.norppa.playback.audioKey
 import okhttp3.OkHttpClient
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
@@ -64,6 +65,11 @@ object MediaModule {
         upstream: DataSource.Factory,
     ): CacheDataSource.Factory = CacheDataSource.Factory()
         .setCache(cache)
+        .setCacheKeyFactory { spec ->
+            val address = spec.uri.toString()
+            // What is on disk under its whole address stays readable: every download is.
+            spec.key ?: if (cache.getCachedSpans(address).isEmpty()) audioKey(address) else address
+        }
         .setUpstreamDataSourceFactory(upstream)
         .setCacheWriteDataSinkFactory(
             CacheDataSink.Factory().setCache(cache).setFragmentSize(CacheDataSink.DEFAULT_FRAGMENT_SIZE)
