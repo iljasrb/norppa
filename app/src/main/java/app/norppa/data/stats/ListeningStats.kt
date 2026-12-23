@@ -45,8 +45,11 @@ data class Recap(
     val month: YearMonth,
     val plays: Int,
     val listenedMs: Long,
-    val topArtist: Ranked<String>,
-    val topTrack: Ranked<PlayRow>,
+    /** Up to five of each, the most played first, and never none. */
+    val topArtists: List<Ranked<PlayRow>>,
+    val topTracks: List<Ranked<PlayRow>>,
+    /** Plays on each day of the month. */
+    val days: List<Int>,
     /** Acts that were first heard in this month. Null for the first month on file, where everything is new. */
     val newArtists: Int?,
 )
@@ -146,13 +149,14 @@ class ListeningStats(
         val opening = months.keys.minOrNull()
         return months.entries.sortedByDescending { it.key }.map { (month, plays) ->
             val rows = plays.map { it.row }
-            val artist = rows.ranked { it.artist }.first()
+            val perDay = plays.groupingBy { it.day.dayOfMonth }.eachCount()
             Recap(
                 month = month,
                 plays = rows.size,
                 listenedMs = time.getValue(month).sumOf { it.row.heardMs },
-                topArtist = Ranked(artist.item.artist, artist.plays),
-                topTrack = rows.ranked { it.trackId }.first(),
+                topArtists = rows.ranked { it.artist }.take(5),
+                topTracks = rows.ranked { it.trackId }.take(5),
+                days = List(month.lengthOfMonth()) { perDay[it + 1] ?: 0 },
                 newArtists = if (month == opening) null else newcomers[month] ?: 0,
             )
         }
@@ -176,21 +180,68 @@ fun tagsOf(track: Track): List<String> {
         .toList()
 }
 
-/** "Hip-Hop", "hip hop" and "#hiphop" are one tag. */
-fun tagKey(tag: String): String =
-    tag.lowercase().filter { it.isLetterOrDigit() }.ifEmpty { tag.lowercase() }
+/** "Hip-Hop", "hip hop" and "#hiphop" are one tag, and so are the many ways to write drum and bass. */
+fun tagKey(tag: String): String {
+    val key = tag.lowercase().filter { it.isLetterOrDigit() }.ifEmpty { tag.lowercase() }
+    return SAME[key] ?: key
+}
+
+private val SAME = mapOf(
+    "dnb" to "drumandbass", "drumbass" to "drumandbass", "drumnbass" to "drumandbass", "db" to "drumandbass",
+    "hiphoprap" to "hiphop", "raphiphop" to "hiphop",
+    "rb" to "rnb", "rbsoul" to "rnb", "rnbsoul" to "rnb", "randb" to "rnb",
+    "danceedm" to "edm", "electronicdancemusic" to "edm",
+    "ukg" to "ukgarage", "lofihiphop" to "lofi",
+)
+
+/** What says nothing about how a track sounds. */
+private val JUNK = setOf(
+    "soundcloud", "music", "musik", "musica", "song", "songs", "track", "tracks", "new", "newmusic", "audio", "sound",
+    "free", "freedownload", "freedl", "dl", "download", "mp3", "wav", "remix", "remixes", "edit", "bootleg", "cover",
+    "original", "originalmix", "official", "exclusive", "premiere", "podcast", "mixtape", "playlist", "album", "ep",
+    "single", "release", "viral", "tiktok", "fyp", "youtube", "spotify", "instagram", "bandcamp", "beatport", "live",
+    "dj", "djs", "producer", "artist", "label", "records", "other", "unknown", "allmusicgenres", "allgenres", "genre", "or", "and", "the", "what", "feat", "ft", "prod", "na", "none", "repost", "follow",
+)
 
 private val TAG = Regex(""""([^"]*)"|(\S+)""")
 
-data class Tag(val name: String, val tracks: Int) {
+/** [weight] is how much of the listening it stands for, [tracks] how many tracks carry it. */
+data class Tag(val name: String, val tracks: Int, val weight: Double = tracks.toDouble()) {
     val key: String get() = tagKey(name)
 }
 
-/** The tags of [tracks], the most common first, each spelled the way most uploaders do. */
-fun tagCloud(tracks: List<Track>, limit: Int = 40): List<Tag> = tracks
-    .flatMap(::tagsOf)
-    .groupBy(::tagKey)
-    .values
-    .map { same -> Tag(same.groupingBy { it }.eachCount().maxBy { it.value }.key, same.size) }
-    .sortedWith(compareByDescending<Tag> { it.tracks }.thenBy { it.key })
-    .take(limit)
+private const val OLD_LIKE = 0.3
+private const val LIKE = 1.0
+
+/**
+ * How much a track says about what is listened to: plays first, though a track on repeat must not drown
+ * the rest, and a like counts for less once it is [likedLately] no more.
+ */
+fun tasteOf(plays: Int, liked: Boolean, likedLately: Boolean): Double =
+    2 * kotlin.math.ln(1.0 + plays) + if (likedLately) LIKE else if (liked) OLD_LIKE else 0.0
+
+/**
+ * The tags of [tracks], the ones listened to most first, each spelled the way most uploaders do. A tag
+ * that only names its own uploader or track, or that only one act uses, is left out.
+ */
+fun tagCloud(tracks: List<Track>, limit: Int = 24, taste: (Track) -> Double = { 1.0 }): List<Tag> {
+    class Use(val name: String, val track: Track, val weight: Double)
+    val uses = tracks.flatMap { track ->
+        val own = setOf(tagKey(track.artist), tagKey(track.title), tagKey(track.user?.displayName.orEmpty()))
+        val tags = tagsOf(track).filter { tag ->
+            val key = tagKey(tag)
+            key !in own && key !in JUNK && key.any(Char::isLetter)
+        }
+        val worth = taste(track)
+        // The first is the genre. Whoever lists thirty more was fishing, and each of those counts for less.
+        tags.mapIndexed { at, tag -> Use(tag, track, if (at == 0) worth else worth * minOf(0.6, 3.0 / tags.size)) }
+    }
+    val all = uses.groupBy { tagKey(it.name) }.values
+    val shared = all.filter { same -> same.distinctBy { it.track.user?.id ?: it.track.artist }.size > 1 }
+    // A library too small for that is shown as it is.
+    return (if (shared.size >= 6) shared else all)
+        .map { same -> Tag(same.groupingBy { it.name }.eachCount().maxBy { it.value }.key, same.size, same.sumOf { it.weight }) }
+        .filter { it.weight > 0 }
+        .sortedWith(compareByDescending<Tag> { it.weight }.thenBy { it.key })
+        .take(limit)
+}

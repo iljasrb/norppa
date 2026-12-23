@@ -4,8 +4,12 @@ import android.content.ContentResolver
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.norppa.data.BlockedArtists
 import app.norppa.data.EventLog
+import app.norppa.data.Release
 import app.norppa.data.SettingsStore
+import app.norppa.data.UpdateCheck
+import app.norppa.data.local.BlockedArtistEntity
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.repo.StreamQuota
 import app.norppa.data.repo.StreamUsage
@@ -29,12 +33,39 @@ class SettingsViewModel @Inject constructor(
     accounts: ScrobbleAccountStore,
     music: MusicRepository,
     private val eventLog: EventLog,
+    private val blocked: BlockedArtists,
+    private val updates: UpdateCheck,
 ) : ViewModel() {
     val stationMode: StateFlow<Boolean> = settings.stationMode
     val continueAfterQueue: StateFlow<Boolean> = settings.continueAfterQueue
     val deviceRecents: StateFlow<Boolean> = settings.deviceRecents
     val castEnabled: StateFlow<Boolean> = settings.castEnabled
     val coverBackdrop: StateFlow<Boolean> = settings.coverBackdrop
+    val coverColour: StateFlow<Boolean> = settings.coverColour
+    val lyrics: StateFlow<Boolean> = settings.lyrics
+    val wordLyrics: StateFlow<Boolean> = settings.wordLyrics
+    val timedComments: StateFlow<Boolean> = settings.timedComments
+    val tracklists: StateFlow<Boolean> = settings.tracklists
+    val updateCheck: StateFlow<Boolean> = settings.updateCheck
+
+    /** The version on GitHub, when it is newer than this one. */
+    val newer: StateFlow<Release?> = updates.newer
+    val blockedArtists: StateFlow<List<BlockedArtistEntity>> = blocked.artists
+
+    fun setCoverColour(enabled: Boolean) = settings.setCoverColour(enabled)
+    fun setWordLyrics(enabled: Boolean) = settings.setWordLyrics(enabled)
+    fun setLyrics(enabled: Boolean) = settings.setLyrics(enabled)
+    fun setTimedComments(enabled: Boolean) = settings.setTimedComments(enabled)
+    fun setTracklists(enabled: Boolean) = settings.setTracklists(enabled)
+    fun setUpdateCheck(enabled: Boolean) = settings.setUpdateCheck(enabled)
+
+    fun unblock(id: Long) {
+        viewModelScope.launch { blocked.unblock(id) }
+    }
+
+    init {
+        viewModelScope.launch { settings.updateCheck.collect { on -> if (on) updates.ask() } }
+    }
 
     /** What the last stream response said is left of the playback quota; null when it reports nothing. */
     val streamQuota: StateFlow<StreamQuota?> = music.streamQuota

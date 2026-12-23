@@ -2,6 +2,7 @@ package app.norppa.data.stats
 
 import app.norppa.data.local.PlayRow
 import app.norppa.data.model.Track
+import app.norppa.data.model.User
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -98,7 +99,9 @@ class ListeningStatsTest {
         ).recaps()
         assertEquals(listOf(YearMonth.of(2026, 3), YearMonth.of(2026, 2)), recaps.map { it.month })
         assertEquals(1, recaps[0].newArtists)
-        assertEquals(Ranked("B", 2), recaps[0].topArtist)
+        assertEquals(listOf("B" to 2, "A" to 1), recaps[0].topArtists.map { it.item.artist to it.plays })
+        assertEquals(listOf(0, 1, 1, 1, 0), recaps[0].days.take(5))
+        assertEquals(31, recaps[0].days.size)
         assertNull(recaps[1].newArtists)
     }
 
@@ -112,5 +115,30 @@ class ListeningStatsTest {
             listOf(Track(genre = "Hip-Hop"), Track(genre = "hip hop"), Track(genre = "Hip-Hop"), Track(genre = "Jazz"), Track()),
         )
         assertEquals(listOf(Tag("Hip-Hop", 3), Tag("Jazz", 1)), cloud)
+    }
+
+    private fun tagged(by: String, tags: String, title: String = "", id: Long = 0) =
+        Track(id = id, title = title, tag_list = tags, user = User(id = by.hashCode().toLong(), username = by))
+
+    @Test fun `tags that say nothing about the sound are left out`() {
+        val cloud = tagCloud(listOf(tagged("Maker", "techno maker song 2024 \"free download\" remix", title = "Song")))
+        assertEquals(listOf("techno"), cloud.map { it.name })
+    }
+
+    @Test fun `ways to write drum and bass`() =
+        assertEquals(1, listOf("dnb", "Drum & Bass", "drum and bass", "Drum n Bass", "D&B").map(::tagKey).distinct().size)
+
+    @Test fun `what is played outweighs what was liked long ago`() {
+        val cloud = tagCloud(
+            listOf(tagged("A", "ambient", id = 1), tagged("B", "ambient", id = 2), tagged("C", "house", id = 3)),
+        ) { track -> if (track.id == 3L) tasteOf(4, liked = false, likedLately = false) else tasteOf(0, liked = true, likedLately = false) }
+        assertEquals(listOf("house", "ambient"), cloud.map { it.name })
+        assertTrue(tasteOf(100, true, true) < 10 * tasteOf(1, false, false))
+    }
+
+    @Test fun `a blocked uploader is found by how a track is written down`() {
+        val json = kotlinx.serialization.json.Json { explicitNulls = false }
+        val written = json.encodeToString(Track.serializer(), Track(id = 9, user = User(id = 5, username = "A")))
+        assertTrue(written, "\"user\":{\"id\":5," in written)
     }
 }

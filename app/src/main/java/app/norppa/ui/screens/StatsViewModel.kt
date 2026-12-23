@@ -17,6 +17,7 @@ import app.norppa.data.stats.Tag
 import app.norppa.data.stats.ranked
 import app.norppa.data.stats.tagCloud
 import app.norppa.data.stats.tagKey
+import app.norppa.data.stats.tasteOf
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
 import java.time.ZoneId
@@ -61,7 +62,7 @@ class StatsViewModel @Inject constructor(
 
     /** Every liked or played track, decoded; the expensive part, so it is only done over for new tracks. */
     private var library: Map<Long, Track> = emptyMap()
-    private var cloud: List<Tag> = emptyList()
+    private var liked: Map<Long, Long> = emptyMap()
 
     val state: StateFlow<StatsUiState> = combine(
         db.plays().distinctUntilChanged().conflate(),
@@ -70,10 +71,15 @@ class StatsViewModel @Inject constructor(
         if (library.isEmpty() || plays.any { it.trackId !in library }) {
             library = db.ownTracks().associate { it.id to music.decodeCached(it) }
                 .mapNotNull { (id, track) -> track?.let { id to it } }.toMap()
-            cloud = tagCloud(library.values.toList())
+            liked = db.likedStamps().associate { it.id to it.likedAt }
         }
         val stats = listeningStats(plays)
         val rows = stats.plays(range)
+        val heard = stats.plays(StatsRange.ALL).groupingBy { it.trackId }.eachCount()
+        val lately = System.currentTimeMillis() - LATELY_MS
+        val cloud = tagCloud(library.values.toList()) { track ->
+            tasteOf(heard[track.id] ?: 0, track.id in liked, (liked[track.id] ?: 0L) >= lately)
+        }
         StatsUiState(
             loading = false,
             range = range,
@@ -101,5 +107,6 @@ class StatsViewModel @Inject constructor(
 
     private companion object {
         const val TOP = 20
+        const val LATELY_MS = 90L * 24 * 60 * 60_000
     }
 }

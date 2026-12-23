@@ -1,17 +1,19 @@
 package app.norppa.ui.screens
 
+import app.norppa.ui.components.RecapContent
+import app.norppa.ui.components.recapTitle
+import app.norppa.ui.components.TagBubbles
+import app.norppa.ui.theme.CoverTheme
+import java.time.temporal.WeekFields
+import app.norppa.ui.theme.itemMotion
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,7 +28,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Person
@@ -53,12 +54,9 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -68,7 +66,6 @@ import app.norppa.data.stats.Bar
 import app.norppa.data.stats.Recap
 import app.norppa.data.stats.Records
 import app.norppa.data.stats.StatsRange
-import app.norppa.data.stats.Tag
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.LocalPlayback
@@ -85,7 +82,6 @@ import app.norppa.ui.components.countLabel
 import app.norppa.ui.components.formatListened
 import app.norppa.ui.theme.Dimens
 import java.io.File
-import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
@@ -114,7 +110,7 @@ fun StatsScreen(onBack: () -> Unit, viewModel: StatsViewModel = hiltViewModel())
     ) {
         item { PageHeader("Your listening", onBack, subtitle = "From the history on this device") }
         if (state.loading || activity == null) {
-            item { TrackListSkeleton() }
+            item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
             return@LazyColumn
         }
         item { ChoiceChips(StatsRange.entries, state.range, { it.label }, viewModel::setRange) }
@@ -176,8 +172,8 @@ fun StatsScreen(onBack: () -> Unit, viewModel: StatsViewModel = hiltViewModel())
             }
         }
         if (state.tags.isNotEmpty()) {
-            item { SectionHeader("Your tags", subtitle = "From what you liked and played") }
-            item { TagCloud(state.tags, actions.openTag) }
+            item { SectionHeader("Your tags") }
+            item { TagBubbles(state.tags, actions.openTag) }
         }
     }
 }
@@ -327,98 +323,38 @@ private fun RecordTiles(records: Records) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun TagCloud(tags: List<Tag>, onOpen: (String) -> Unit) {
-    val most = tags.maxOf { it.tracks }
-    val least = tags.minOf { it.tracks }
-    val colors = MaterialTheme.colorScheme
-    FlowRow(
-        Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding - 8.dp),
-        horizontalArrangement = Arrangement.Center,
-        itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        // By name rather than by size, which the size already says.
-        tags.sortedBy { it.key }.forEach { tag ->
-            val weight = if (most == least) 0.5f else (tag.tracks - least).toFloat() / (most - least)
-            Text(
-                tag.name,
-                fontSize = (14 + 18 * kotlin.math.sqrt(weight)).sp,
-                fontWeight = if (weight > 0.4f) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (weight > 0.15f) colors.primary else colors.onSurfaceVariant,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable { onOpen(tag.name) }
-                    .semantics { contentDescription = "${tag.name}, ${countLabel(tag.tracks, "track")}" }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            )
-        }
-    }
-}
-
 @Composable
 private fun RecapCard(recap: Recap) {
     val context = LocalContext.current
     val playback = LocalPlayback.current
     val scope = rememberCoroutineScope()
     val picture = rememberGraphicsLayer()
-    val colors = MaterialTheme.colorScheme
-    val title = recap.month.format(DateTimeFormatter.ofPattern("LLLL yyyy"))
-        .replaceFirstChar { it.titlecase(Locale.getDefault()) }
-    val now = LocalDate.now()
-    val soFar = recap.month.year == now.year && recap.month.month == now.month
-    Box {
-        Column(
-            Modifier
-                .width(300.dp)
-                .drawWithContent {
-                    picture.record { this@drawWithContent.drawContent() }
-                    drawLayer(picture)
-                }
-                .clip(MaterialTheme.shapes.extraLarge)
-                .background(colors.primaryContainer)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Column(Modifier.padding(end = 48.dp)) {
-                Text(title, style = MaterialTheme.typography.titleLarge, color = colors.onPrimaryContainer)
-                Text(
-                    if (soFar) "So far, on norppa" else "On norppa",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onPrimaryContainer.copy(alpha = 0.7f),
-                )
-            }
-            RecapLine("Top track", recap.topTrack.item.title, recap.topTrack.item.artist)
-            RecapLine("Top artist", recap.topArtist.item, countLabel(recap.topArtist.plays, "play"))
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                RecapLine("Listened", formatListened(recap.listenedMs))
-                RecapLine("Plays", recap.plays.toString())
-                recap.newArtists?.let { RecapLine("New artists", it.toString()) }
-            }
-        }
-        // Over the card and not in it, so that it is not in the picture either.
-        FilledTonalIconButton(
-            onClick = {
-                scope.launch {
-                    val shared = attempt {
-                        shareImage(context, picture.toImageBitmap().asAndroidBitmap(), "recap-${recap.month}.png")
+    val weekStart = remember { WeekFields.of(Locale.getDefault()).firstDayOfWeek }
+    // In the colours of the month's own cover, whatever the player does.
+    CoverTheme(recap.topTracks.first().item.artworkUrl, enabled = true) {
+        Box {
+            RecapContent(
+                recap,
+                weekStart,
+                Modifier
+                    .drawWithContent {
+                        picture.record { this@drawWithContent.drawContent() }
+                        drawLayer(picture)
                     }
-                    if (shared == null) playback.showMessage("Could not make the picture")
-                }
-            },
-            modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-        ) { Icon(Icons.Filled.Share, contentDescription = "Share $title") }
-    }
-}
-
-@Composable
-private fun RecapLine(label: String, value: String, detail: String? = null) {
-    val ink = MaterialTheme.colorScheme.onPrimaryContainer
-    Column {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = ink.copy(alpha = 0.7f))
-        Text(value, style = MaterialTheme.typography.titleMedium, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (detail != null) {
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    .clip(MaterialTheme.shapes.extraLarge),
+            )
+            // Over the card and not in it, so that it is not in the picture either.
+            FilledTonalIconButton(
+                onClick = {
+                    scope.launch {
+                        val shared = attempt {
+                            shareImage(context, picture.toImageBitmap().asAndroidBitmap(), "recap-${recap.month}.png")
+                        }
+                        if (shared == null) playback.showMessage("Could not make the picture")
+                    }
+                },
+                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
+            ) { Icon(Icons.Filled.Share, contentDescription = "Share ${recapTitle(recap)}") }
         }
     }
 }

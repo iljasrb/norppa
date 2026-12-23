@@ -1,10 +1,14 @@
 package app.norppa.data
 
 import android.content.Context
+import app.norppa.playback.SleepOptions
+import app.norppa.playback.SleepPlan
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -144,7 +148,106 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         _coverBackdrop.value = enabled
     }
 
+    private val _lyrics = MutableStateFlow(prefs.getBoolean(KEY_LYRICS, true))
+
+    /** On (default): the player looks for timed lyrics, and tells lrclib.net what is playing to do so. */
+    val lyrics: StateFlow<Boolean> = _lyrics.asStateFlow()
+
+    fun setLyrics(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LYRICS, enabled).apply()
+        _lyrics.value = enabled
+    }
+
+    private val _wordLyrics = MutableStateFlow(prefs.getBoolean(KEY_WORD_LYRICS, true))
+
+    /** On (default): lyrics with a time for each word are looked for on betterlyrics.org first. */
+    val wordLyrics: StateFlow<Boolean> = _wordLyrics.asStateFlow()
+
+    fun setWordLyrics(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_WORD_LYRICS, enabled).apply()
+        _wordLyrics.value = enabled
+    }
+
+    private val _tracklists = MutableStateFlow(prefs.getBoolean(KEY_TRACKLISTS, true))
+
+    /** On (default): the times in a mix's description become chapters in the player. */
+    val tracklists: StateFlow<Boolean> = _tracklists.asStateFlow()
+
+    fun setTracklists(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_TRACKLISTS, enabled).apply()
+        _tracklists.value = enabled
+    }
+
+    private val _scrobbleChapters = MutableStateFlow(prefs.getBoolean(KEY_SCROBBLE_CHAPTERS, false))
+
+    /** Off (default): a mix is one scrobble. On: each track of its tracklist is one instead. */
+    val scrobbleChapters: StateFlow<Boolean> = _scrobbleChapters.asStateFlow()
+
+    fun setScrobbleChapters(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SCROBBLE_CHAPTERS, enabled).apply()
+        _scrobbleChapters.value = enabled
+    }
+
+    private val _updateCheck = MutableStateFlow(prefs.getBoolean(KEY_UPDATE_CHECK, true))
+
+    /** On (default): opening Settings asks GitHub whether there is a newer version. */
+    val updateCheck: StateFlow<Boolean> = _updateCheck.asStateFlow()
+
+    fun setUpdateCheck(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_UPDATE_CHECK, enabled).apply()
+        _updateCheck.value = enabled
+    }
+
+    private val _timedComments = MutableStateFlow(prefs.getBoolean(KEY_TIMED_COMMENTS, true))
+
+    /** On (default): comments show up over the seek bar at the moment they were made for. */
+    val timedComments: StateFlow<Boolean> = _timedComments.asStateFlow()
+
+    fun setTimedComments(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_TIMED_COMMENTS, enabled).apply()
+        _timedComments.value = enabled
+    }
+
+    private val _coverColour = MutableStateFlow(prefs.getBoolean(KEY_COVER_COLOUR, true))
+
+    /** On (default): the player and the bar take their colours from the cover. */
+    val coverColour: StateFlow<Boolean> = _coverColour.asStateFlow()
+
+    fun setCoverColour(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_COVER_COLOUR, enabled).apply()
+        _coverColour.value = enabled
+    }
+
+    private val _sleepOptions = MutableStateFlow(read<SleepOptions>(KEY_SLEEP_OPTIONS) ?: SleepOptions())
+
+    /** How the sleep timer was set last. */
+    val sleepOptions: StateFlow<SleepOptions> = _sleepOptions.asStateFlow()
+
+    fun setSleepOptions(options: SleepOptions) {
+        prefs.edit().putString(KEY_SLEEP_OPTIONS, Json.encodeToString(options)).apply()
+        _sleepOptions.value = options
+    }
+
+    /** The timer that is running, kept so that it outlives the process. */
+    var sleepPlan: SleepPlan?
+        get() = read(KEY_SLEEP_PLAN)
+        set(plan) = prefs.edit().apply {
+            if (plan == null) remove(KEY_SLEEP_PLAN) else putString(KEY_SLEEP_PLAN, Json.encodeToString(plan))
+        }.apply()
+
+    private inline fun <reified T> read(key: String): T? =
+        prefs.getString(key, null)?.let { runCatching { Json.decodeFromString<T>(it) }.getOrNull() }
+
     private companion object {
+        const val KEY_LYRICS = "lyrics"
+        const val KEY_WORD_LYRICS = "word_lyrics"
+        const val KEY_TRACKLISTS = "tracklists"
+        const val KEY_SCROBBLE_CHAPTERS = "scrobble_chapters"
+        const val KEY_UPDATE_CHECK = "update_check"
+        const val KEY_TIMED_COMMENTS = "timed_comments"
+        const val KEY_COVER_COLOUR = "cover_colour"
+        const val KEY_SLEEP_OPTIONS = "sleep_options"
+        const val KEY_SLEEP_PLAN = "sleep_plan"
         const val KEY_COVER_BACKDROP = "cover_backdrop"
         const val KEY_STATION = "station_mode"
         const val KEY_CONTINUE = "continue_after_queue"

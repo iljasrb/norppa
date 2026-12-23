@@ -21,9 +21,18 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.AllInclusive
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Update
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ChevronRight
@@ -44,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,12 +65,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.norppa.BuildConfig
 import app.norppa.R
+import app.norppa.data.local.BlockedArtistEntity
 import app.norppa.ui.LocalBottomInset
+import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.Haptic
 import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.countLabel
@@ -81,6 +94,14 @@ fun SettingsScreen(
     val deviceRecents by viewModel.deviceRecents.collectAsStateWithLifecycle()
     val castEnabled by viewModel.castEnabled.collectAsStateWithLifecycle()
     val coverBackdrop by viewModel.coverBackdrop.collectAsStateWithLifecycle()
+    val coverColour by viewModel.coverColour.collectAsStateWithLifecycle()
+    val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
+    val wordLyrics by viewModel.wordLyrics.collectAsStateWithLifecycle()
+    val timedComments by viewModel.timedComments.collectAsStateWithLifecycle()
+    val tracklists by viewModel.tracklists.collectAsStateWithLifecycle()
+    val blocked by viewModel.blockedArtists.collectAsStateWithLifecycle()
+    var showBlocked by rememberSaveable { mutableStateOf(false) }
+    if (showBlocked) BlockedArtistsDialog(blocked, viewModel::unblock) { showBlocked = false }
     val scrobblingEnabled by viewModel.scrobblingEnabled.collectAsStateWithLifecycle()
     val scrobbleAccounts by viewModel.scrobbleAccounts.collectAsStateWithLifecycle()
 
@@ -113,6 +134,49 @@ fun SettingsScreen(
                 onCheckedChange = viewModel::setCastEnabled,
             )
         }
+        SettingsGroup("Player") {
+            SettingSwitch(
+                title = "Colours from the cover",
+                icon = Icons.Filled.Palette,
+                checked = coverColour,
+                onCheckedChange = viewModel::setCoverColour,
+            )
+            SettingSwitch(
+                title = "Blurred cover in the background",
+                icon = Icons.Filled.BlurOn,
+                checked = coverBackdrop,
+                onCheckedChange = viewModel::setCoverBackdrop,
+            )
+            SettingSwitch(
+                title = "Lyrics",
+                icon = Icons.Filled.Lyrics,
+                description = "Looks up the artist and title on lrclib.net.",
+                checked = lyrics,
+                onCheckedChange = viewModel::setLyrics,
+            )
+            SettingSwitch(
+                title = "Lyrics word by word",
+                icon = Icons.Filled.Mic,
+                description = "Where there are any. Also sends the album and length, to betterlyrics.org.",
+                checked = wordLyrics,
+                onCheckedChange = viewModel::setWordLyrics,
+                enabled = lyrics,
+            )
+            SettingSwitch(
+                title = "Comments while playing",
+                icon = Icons.AutoMirrored.Filled.Comment,
+                description = "They show up over the seek bar at their moment.",
+                checked = timedComments,
+                onCheckedChange = viewModel::setTimedComments,
+            )
+            SettingSwitch(
+                title = "Tracklists in mixes",
+                icon = Icons.Filled.FormatListNumbered,
+                description = "Shows which track of a mix is playing, if its description says.",
+                checked = tracklists,
+                onCheckedChange = viewModel::setTracklists,
+            )
+        }
         SettingsGroup("Library") {
             SettingSwitch(
                 title = "History from this device only",
@@ -121,14 +185,14 @@ fun SettingsScreen(
                 checked = deviceRecents,
                 onCheckedChange = viewModel::setDeviceRecents,
             )
-        }
-        SettingsGroup("Appearance") {
-            SettingSwitch(
-                title = "Blurred cover behind the player",
-                icon = Icons.Filled.BlurOn,
-                checked = coverBackdrop,
-                onCheckedChange = viewModel::setCoverBackdrop,
-            )
+            if (blocked.isNotEmpty()) {
+                SettingLink(
+                    title = "Blocked artists",
+                    icon = Icons.Filled.Block,
+                    description = "${blocked.size} left out of stations, autoplay and mixes",
+                    onClick = { showBlocked = true },
+                )
+            }
         }
 
         SettingsGroup("Services") {
@@ -145,7 +209,7 @@ fun SettingsScreen(
             )
         }
         LogExportSection(viewModel)
-        AboutSection()
+        AboutSection(viewModel)
 
         if (BuildConfig.DEBUG) {
             SettingsGroup("Stream quota") { StreamQuotaSection(viewModel) }
@@ -293,7 +357,9 @@ private fun StreamQuotaSection(viewModel: SettingsViewModel) {
 }
 
 @Composable
-private fun AboutSection() {
+private fun AboutSection(viewModel: SettingsViewModel) {
+    val newer by viewModel.newer.collectAsStateWithLifecycle()
+    val updateCheck by viewModel.updateCheck.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showLicences by remember { mutableStateOf(false) }
     val repo = "https://github.com/iljasrb/norppa"
@@ -352,10 +418,50 @@ private fun AboutSection() {
                 )
             }
         }
+        newer?.takeIf { updateCheck }?.let { release ->
+            SettingLink(
+                "Version ${release.version} is out",
+                icon = Icons.Filled.NewReleases,
+                description = "Opens its page on GitHub.",
+                onClick = { open(release.html_url) },
+            )
+        }
+        SettingSwitch(
+            title = "Look for new versions",
+            icon = Icons.Filled.Update,
+            description = "Asks GitHub when you open Settings.",
+            checked = updateCheck,
+            onCheckedChange = viewModel::setUpdateCheck,
+        )
         SettingLink("Source code", icon = Icons.Filled.Code, onClick = { open(repo) })
         SettingLink("Contributors", icon = Icons.Filled.Groups, onClick = { open("$repo/graphs/contributors") })
         SettingLink("Licenses", icon = Icons.Filled.Description, onClick = { showLicences = true })
     }
+}
+
+@Composable
+private fun BlockedArtistsDialog(artists: List<BlockedArtistEntity>, onUnblock: (Long) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Blocked artists") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (artists.isEmpty()) Text("Nobody is blocked.")
+                artists.forEach { artist ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Artwork(artist.avatarUrl, 40.dp, radius = 20.dp, icon = Icons.Filled.Person)
+                        Text(artist.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = { onUnblock(artist.id) }) { Text("Unblock") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
 
 @Composable
