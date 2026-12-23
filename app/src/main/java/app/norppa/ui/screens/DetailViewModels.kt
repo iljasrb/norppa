@@ -63,7 +63,7 @@ class PlaylistViewModel @Inject constructor(
     val playlistKey: String = savedStateHandle.get<String>("playlistKey").orEmpty()
         .let { key ->
             if ('%' !in key) return@let key
-            runCatching { java.net.URLDecoder.decode(key, StandardCharsets.UTF_8) }.getOrDefault(key)
+            runCatching { java.net.URLDecoder.decode(key, StandardCharsets.UTF_8.name()) }.getOrDefault(key)
         }
     private val _state = MutableStateFlow(PlaylistUiState())
     val state: StateFlow<PlaylistUiState> = _state.asStateFlow()

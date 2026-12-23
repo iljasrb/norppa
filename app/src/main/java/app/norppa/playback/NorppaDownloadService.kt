@@ -17,7 +17,7 @@ class NorppaDownloadService : DownloadService(
     DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL,
     CHANNEL_ID,
     app.norppa.R.string.download_channel,
-    android.R.drawable.stat_sys_download,
+    /* channelDescriptionResourceId = */ 0,
 ) {
 
     @Inject lateinit var manager: DownloadManager
