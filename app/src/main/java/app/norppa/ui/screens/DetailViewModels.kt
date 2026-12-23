@@ -14,6 +14,11 @@ import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
 import app.norppa.data.repo.CommentRepository
+import app.norppa.data.repo.CommentSort
+import app.norppa.data.repo.changing
+import app.norppa.data.repo.replying
+import app.norppa.data.repo.sortedFor
+import app.norppa.data.repo.without
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.remote.SessionStore
@@ -55,7 +60,7 @@ class PlaylistViewModel @Inject constructor(
 ) : ViewModel() {
 
     // Urns carry ':' and the nav route may hand them back percent-encoded.
-    private val playlistKey: String = savedStateHandle.get<String>("playlistKey").orEmpty()
+    val playlistKey: String = savedStateHandle.get<String>("playlistKey").orEmpty()
         .let { key ->
             if ('%' !in key) return@let key
             runCatching { java.net.URLDecoder.decode(key, StandardCharsets.UTF_8) }.getOrDefault(key)
@@ -184,8 +189,8 @@ class FeedViewModel @Inject constructor(
         load(force = false)
         // Opened without a connection: fill in as soon as there is one.
         viewModelScope.launch {
-            network.online.collect { online ->
-                if (online && _state.value.let { !it.loading && it.posts.isEmpty() && it.failed }) load(force = true)
+            network.soundCloud.collect { ready ->
+                if (ready && _state.value.let { !it.loading && it.posts.isEmpty() && it.failed }) load(force = true)
             }
         }
     }
@@ -242,14 +247,18 @@ data class CommentsUiState(
     /** The list could not be read; saying "no comments yet" instead would be a lie. */
     val failed: Boolean = false,
     val draft: String = "",
-    /** Username a reply is addressed to, or null for a plain comment. */
-    val replyTo: String? = null,
+    /** The comment being answered, or null for a comment on the track. */
+    val replyTo: Comment? = null,
+    val sort: CommentSort = CommentSort.NEWEST,
+    /** The comment the list was opened for. */
+    val focus: Long? = null,
     val posting: Boolean = false,
     /** Signed-in user; the composer is hidden and delete is offered only on their own comments. */
     val myUserId: Long? = null,
     val message: String? = null,
 ) {
     val canPost: Boolean get() = myUserId != null
+    val shown: List<Comment> by lazy(LazyThreadSafetyMode.NONE) { comments.sortedFor(sort) }
 }
 
 @HiltViewModel
@@ -271,12 +280,21 @@ class CommentsViewModel @Inject constructor(
     /**
      * Opens the list for [trackId]. A different track, or the same one after a minute, refetches:
      * other people comment too, and a cached list would silently hide them for the whole session.
+     *
+     * With a [focus] it opens in the order of the track, at that comment.
      */
-    fun load(trackId: Long, total: Long) {
+    fun load(trackId: Long, total: Long, focus: Comment? = null) {
+        val sort = if (focus != null) CommentSort.MOMENT else CommentSort.NEWEST
         val fresh = trackId == loadedFor && !_state.value.failed &&
             System.currentTimeMillis() - loadedAt < REFRESH_AFTER_MS
         if (fresh) {
-            _state.update { it.copy(trackId = trackId, total = maxOf(it.total, total)) }
+            _state.update {
+                it.copy(
+                    trackId = trackId, total = maxOf(it.total, total), sort = sort, focus = focus?.id,
+                    comments = (it.comments + listOfNotNull(focus)).distinctBy(Comment::id),
+                )
+            }
+            readAhead()
             return
         }
         val generation = ++loadGeneration
@@ -288,6 +306,8 @@ class CommentsViewModel @Inject constructor(
             loading = true,
             total = total,
             myUserId = comments.myUserId,
+            sort = sort,
+            focus = focus?.id,
         )
         viewModelScope.launch {
             val page = comments.page(trackId)
@@ -299,13 +319,30 @@ class CommentsViewModel @Inject constructor(
                 current.copy(
                     loading = false,
                     failed = page.failed,
-                    comments = (posted + page.comments).distinctBy { it.id },
+                    comments = (posted + page.comments + listOfNotNull(focus)).distinctBy { it.id },
                     total = maxOf(current.total, (posted.size + page.comments.size).toLong()),
                     hasMore = page.hasMore,
                     myUserId = comments.myUserId,
                 )
             }
+            readAhead()
         }
+    }
+
+    fun sortBy(sort: CommentSort) {
+        _state.update { it.copy(sort = sort, focus = null) }
+        readAhead()
+    }
+
+    fun forgetFocus() = _state.update { it.copy(focus = null) }
+
+    /**
+     * The server only knows newest first. Any other order says little about one page of it, so more
+     * are read, though not all of them for a track with thousands.
+     */
+    private fun readAhead() {
+        val now = _state.value
+        if (now.sort != CommentSort.NEWEST && now.hasMore && now.comments.size < READ_AHEAD) loadMore()
     }
 
     fun loadMore() {
@@ -325,35 +362,38 @@ class CommentsViewModel @Inject constructor(
                     comments = (it.comments + page.comments).distinctBy { comment -> comment.id },
                 )
             }
+            if (!page.failed) readAhead()
         }
     }
 
     fun setDraft(text: String) = _state.update { it.copy(draft = text.take(MAX_BODY)) }
 
-    /**
-     * Reply as the web player does it: address [username] in the body, since there is no parent.
-     * Anything already typed stays behind the mention rather than being thrown away.
-     */
-    fun startReply(username: String?) {
-        val prefix = comments.replyPrefix(username ?: return)
+    /** Anything already typed stays behind the mention rather than being thrown away. */
+    fun startReply(comment: Comment) {
+        val prefix = comments.replyPrefix(comment.user ?: return)
         _state.update {
-            val rest = it.draft.removePrefix(prefix)
-            it.copy(draft = prefix + rest, replyTo = username)
+            val rest = it.draft.removePrefix(comments.replyPrefix(it.replyTo?.user))
+            it.copy(draft = prefix + rest, replyTo = comment)
         }
     }
 
     fun cancelReply() = _state.update {
-        val prefix = comments.replyPrefix(it.replyTo)
-        it.copy(draft = it.draft.removePrefix(prefix), replyTo = null)
+        it.copy(draft = it.draft.removePrefix(comments.replyPrefix(it.replyTo?.user)), replyTo = null)
     }
 
     /**
-     * Posts the draft at [atMs] (the playhead when the send button was pressed) and shows the
+     * Posts the draft at the playhead, or a reply at the moment of what it answers, and shows the
      * comment immediately under a temporary negative id — the server copy replaces it in place, and
      * a refusal removes it again with an explanation, so nothing starts looking posted when it is not.
      */
-    fun post(atMs: Long?) {
+    fun post(playheadMs: Long?) {
         val current = _state.value
+        // An answer whose mention was deleted is an ordinary comment.
+        val parent = current.replyTo?.let { answered ->
+            if (!current.draft.startsWith(comments.replyPrefix(answered.user))) null
+            else current.comments.firstOrNull { it.id == answered.id || it.replies.any { reply -> reply.id == answered.id } }
+        }
+        val atMs = if (parent != null) parent.timestamp else playheadMs
         val body = current.draft.trim()
         if (body.isEmpty() || current.posting || current.trackId == 0L) return
         val generation = loadGeneration
@@ -371,7 +411,7 @@ class CommentsViewModel @Inject constructor(
                 posting = true,
                 draft = "",
                 replyTo = null,
-                comments = listOf(optimistic) + it.comments,
+                comments = if (parent != null) it.comments.replying(parent.id, optimistic) else listOf(optimistic) + it.comments,
                 total = it.total + 1,
             )
         }
@@ -383,7 +423,7 @@ class CommentsViewModel @Inject constructor(
                 if (created == null) {
                     state.copy(
                         posting = false,
-                        comments = state.comments.filterNot { it.id == tempId },
+                        comments = state.comments.without(tempId),
                         total = (state.total - 1).coerceAtLeast(0),
                         draft = state.draft.ifEmpty { current.draft },
                         replyTo = if (state.draft.isEmpty()) current.replyTo else state.replyTo,
@@ -399,7 +439,7 @@ class CommentsViewModel @Inject constructor(
                     }
                     state.copy(
                         posting = false,
-                        comments = state.comments.map { if (it.id == tempId) posted else it }.distinctBy { it.id },
+                        comments = state.comments.changing(tempId) { posted }.distinctBy { it.id },
                     )
                 }
             }
@@ -428,12 +468,8 @@ class CommentsViewModel @Inject constructor(
 
     private fun flipLike(commentId: Long, liked: Boolean) = _state.update { state ->
         state.copy(
-            comments = state.comments.map { existing ->
-                if (existing.id != commentId) return@map existing
-                existing.copy(
-                    liked = liked,
-                    likes = (existing.likes + if (liked) 1 else -1).coerceAtLeast(0),
-                )
+            comments = state.comments.changing(commentId) {
+                it.copy(liked = liked, likes = (it.likes + if (liked) 1 else -1).coerceAtLeast(0))
             },
         )
     }
@@ -441,30 +477,23 @@ class CommentsViewModel @Inject constructor(
     fun delete(comment: Comment) {
         if (comment.id <= 0L) return
         val generation = loadGeneration
-        val index = _state.value.comments.indexOfFirst { it.id == comment.id }
-        if (index < 0) return
-        _state.update {
-            it.copy(
-                comments = it.comments.filterNot { c -> c.id == comment.id },
-                total = (it.total - 1).coerceAtLeast(0),
-            )
-        }
+        val before = _state.value.comments
+        val index = before.indexOfFirst { it.id == comment.id }
+        val parent = before.firstOrNull { it.replies.any { reply -> reply.id == comment.id } }
+        if (index < 0 && parent == null) return
+        _state.update { it.copy(comments = it.comments.without(comment.id), total = (it.total - 1).coerceAtLeast(0)) }
         viewModelScope.launch {
             val deleted = comments.delete(comment.id)
             if (generation != loadGeneration) return@launch
             if (deleted) {
                 loadedAt = System.currentTimeMillis()
             } else {
-                // Restored at its old position instead of from a snapshot: anything posted or
-                // loaded while the request was in flight stays.
+                // Put back where it was instead of from a snapshot: anything posted or loaded while the
+                // request was in flight stays.
                 _state.update {
-                    val restored = it.comments.toMutableList()
-                    restored.add(index.coerceAtMost(restored.size), comment)
-                    it.copy(
-                        comments = restored,
-                        total = it.total + 1,
-                        message = "Could not delete that comment",
-                    )
+                    val restored = if (parent != null) it.comments.replying(parent.id, comment)
+                    else it.comments.toMutableList().apply { add(index.coerceAtMost(size), comment) }
+                    it.copy(comments = restored, total = it.total + 1, message = "Could not delete that comment")
                 }
             }
         }
@@ -478,6 +507,7 @@ class CommentsViewModel @Inject constructor(
         /** Comment bodies are refused past this by the web player's own form. */
         const val MAX_BODY = CommentRepository.MAX_BODY
         const val REFRESH_AFTER_MS = 60_000L
+        const val READ_AHEAD = 300
     }
 }
 

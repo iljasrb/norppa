@@ -38,8 +38,9 @@ internal const val GRAPHQL_ENDPOINT = "https://graph.soundcloud.com/graphql"
  * are mapped into [Comment]. This is a plain read: unlike the mutations that live on the same
  * endpoint, it is answered to a normal HTTP client with the app's own client id and token.
  *
- * Paging is the endpoint's own opaque cursor, handed back as `after`; `repliesFirst: 0` asks for no
- * reply bodies. SoundCloud keeps no way to *create* a reply, so those are never shown.
+ * Paging is the endpoint's own opaque cursor, handed back as `after`. Replies come with the comment they
+ * answer. There is no way to *create* one as such: the server takes a comment that opens with
+ * `@permalink: ` and stands at the same moment for an answer to the one there.
  */
 @Singleton
 class CommentGraph @Inject constructor(
@@ -89,6 +90,7 @@ class CommentGraph @Inject constructor(
                 User(
                     id = author.urn?.substringAfterLast(':')?.toLongOrNull() ?: 0L,
                     username = author.username.orEmpty(),
+                    permalink = author.permalink,
                     avatar_url = author.avatarUrl,
                 )
             },
@@ -97,6 +99,8 @@ class CommentGraph @Inject constructor(
                 .filter { it.reactionTypeValueUrn == LIKE_URN }
                 .maxOfOrNull { it.count } ?: 0,
             liked = reactions?.userReaction == LIKE_URN,
+            replies = replies?.comments.orEmpty().mapNotNull { it.toComment() },
+            replyCount = replies?.total ?: 0,
         )
     }
 
@@ -244,7 +248,11 @@ class CommentGraph @Inject constructor(
         val trackTime: Long? = null,
         val reactions: Reactions? = null,
         val user: Author? = null,
+        val replies: Replies? = null,
     )
+
+    @Serializable
+    private data class Replies(val total: Int = 0, val comments: List<Node>? = null)
 
     @Serializable
     private data class Reactions(
@@ -262,6 +270,7 @@ class CommentGraph @Inject constructor(
     private data class Author(
         val urn: String? = null,
         val username: String? = null,
+        val permalink: String? = null,
         val avatarUrl: String? = null,
     )
 
@@ -283,14 +292,25 @@ class CommentGraph @Inject constructor(
 
         const val QUERY = """
             query NorppaTrackComments(${'$'}urn: ID!, ${'$'}first: Int!, ${'$'}after: String) {
-              trackComments(trackUrn: ${'$'}urn, options: {first: ${'$'}first, sort: NEWEST, repliesFirst: 0, after: ${'$'}after}) {
+              trackComments(trackUrn: ${'$'}urn, options: {first: ${'$'}first, sort: NEWEST, repliesFirst: 16, repliesSort: ASCENDING, after: ${'$'}after}) {
                 comments {
                   urn
                   body
                   createdAt
                   trackTime
                   reactions { userReaction reactionCounts { reactionTypeValueUrn count } }
-                  user { urn username avatarUrl }
+                  user { urn username permalink avatarUrl }
+                  replies {
+                    total
+                    comments {
+                      urn
+                      body
+                      createdAt
+                      trackTime
+                      reactions { userReaction reactionCounts { reactionTypeValueUrn count } }
+                      user { urn username permalink avatarUrl }
+                    }
+                  }
                 }
                 pageInfo { endCursor }
               }

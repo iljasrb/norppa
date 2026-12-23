@@ -1,6 +1,7 @@
 package app.norppa.data.repo
 
 import app.norppa.data.model.Comment
+import app.norppa.data.model.User
 import app.norppa.data.remote.CommentGraph
 import app.norppa.data.remote.CommentPage
 import app.norppa.data.remote.GRAPHQL_ENDPOINT
@@ -31,9 +32,9 @@ import kotlinx.serialization.json.jsonObject
  * them with a captcha page instead of the API — with one exception: a delete is answered with 204 to
  * a plain client, so it falls back to Retrofit when the WebView is not up yet.
  *
- * Replies cannot be created by anyone: `CreateTrackCommentInput` accepts only trackUrn, timestamp,
- * body and token, checked field by field against the live schema. What the web player calls a reply
- * is a normal comment that opens with `@name: ` — [replyPrefix] is that whole feature.
+ * A reply is not created as one: `CreateTrackCommentInput` accepts only trackUrn, timestamp, body and
+ * token. It is a normal comment that opens with [replyPrefix] at the moment of the one it answers, and
+ * the server files it there.
  */
 @Singleton
 class CommentRepository @Inject constructor(
@@ -47,8 +48,8 @@ class CommentRepository @Inject constructor(
     /** Who is signed in, so the UI can offer delete on your own comments only. */
     val myUserId: Long? get() = session.userId.value
 
-    /** What the web player prefixes a public reply with; SoundCloud keeps no parent id. */
-    fun replyPrefix(username: String?): String = "@${username.orEmpty()}: "
+    /** Opens a reply to a comment of [user]: the name in their address, which is not always the one shown. */
+    fun replyPrefix(user: User?): String = "@${user?.permalink ?: user?.username.orEmpty()}: "
 
     suspend fun page(trackId: Long, limit: Int = PAGE_SIZE, after: String? = null): CommentPage =
         graph.page(trackId, limit, after)

@@ -257,6 +257,9 @@ data class Comment(
     /** How many people liked it, and whether this account is one of them. */
     val likes: Int = 0,
     val liked: Boolean = false,
+    /** Oldest first; of a long thread only the start, and [replyCount] is how many there are. */
+    val replies: List<Comment> = emptyList(),
+    val replyCount: Int = 0,
 ) {
     /** The urn the reaction mutation addresses. A comment created just now states it too. */
     val urn: String get() = self?.urn ?: "soundcloud:comments:$id"
