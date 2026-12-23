@@ -88,12 +88,26 @@ internal class TitleParser(
             .let { BARE_PROMO.replace(it, "") }
             .let { BARE_PRODUCER.replace(it, "") }
             .let { TRACK_NUMBER.replace(it, "") }
+            .let { if (announced == null) it else withoutLabel(it, input) }
             .ifBlank { input.title }
         val publisher = if (announced == null) input.publisherArtist else input.publisherArtist?.let { credit ->
             removeCredits(credit, listOf(input.uploader.orEmpty())).ifBlank { null }
         }
         return if (title == input.title && publisher == input.publisherArtist) input
         else input.copy(title = title, publisherArtist = publisher)
+    }
+
+    /** "Maker - Song - Label", which is how a channel announces a record, without the label. */
+    private fun withoutLabel(title: String, input: TitleInput): String {
+        val dashes = SPACED_DASH.findAll(title).toList()
+        if (dashes.size != 2) return title
+        val label = title.substring(dashes[1].range.last + 1)
+        val first = title.substring(0, dashes[0].range.first)
+        val isLabel = first.any(Char::isLetter) && label.any(Char::isLetter) &&
+            label.none { it in "()" } && VersionReader.read(label).isEmpty() && !SONG_PART.containsMatchIn(label) &&
+            !sharesCredit(label, input.publisherArtist.orEmpty()) &&
+            !" ${looseFold(input.releaseTitle.orEmpty())} ".contains(" ${looseFold(label)} ")
+        return if (isLabel) title.substring(0, dashes[1].range.first) else title
     }
 
     private fun parseTyped(input: TitleInput): ParseResult {
@@ -555,11 +569,16 @@ internal class TitleParser(
         if (VersionLexicon.producerCredit.containsMatchIn(inner)) return Group.Junk("producer")
         // Square brackets are where a channel files the record: "[NCS Release]", "[PI06]", "[Phonk]".
         if (square && (CATALOGUE_NUMBER.matches(inner) || LABEL_GROUP.containsMatchIn(inner) ||
-                Genres.isGenre(inner) || Text.sameLetters(inner, input.uploader.orEmpty()))
+                Genres.isGenre(inner) || Text.sameLetters(inner, input.uploader.orEmpty()) ||
+                Text.sameLetters(inner, withoutContainerTail(input.uploader.orEmpty())))
         ) return Group.Junk("label")
         // Every other bracket is text: a guest it names stays where it was typed, in the title.
         return Group.Credit(inner)
     }
+
+    /** "Tronic Music" signs its records "[Tronic]". */
+    private fun withoutContainerTail(account: String): String =
+        Text.words(account).dropLastWhile { it.lowercase() in CONTAINER_TAILS }.joinToString(" ")
 
     // ---- hypotheses ----
 
@@ -1429,6 +1448,11 @@ internal class TitleParser(
             "^\\s*(?:\\W{0,3}\\s*premi[eè]re\\s*#?\\d*\\s*(?:[:|»]|[-–—](?=\\s))|(?:free\\s*(?:dl|download)|out\\s*now)\\s*[:|])\\s*(?:[A-D]\\d\\s+[-–—]\\s+)?",
             RegexOption.IGNORE_CASE,
         )
+
+        private val SPACED_DASH = Regex("\\s+[-–—|]\\s+")
+
+        /** The last side of a title that belongs to the song: "Song - Part Two". */
+        private val SONG_PART = Regex("^\\s*(?:part|pt|vol|volume|chapter|act|side)\\b", RegexOption.IGNORE_CASE)
 
         private val COVER_BY = Regex("\\bcover(?:ed)?\\s+by\\s+([^()\\[\\]|]+)", RegexOption.IGNORE_CASE)
 

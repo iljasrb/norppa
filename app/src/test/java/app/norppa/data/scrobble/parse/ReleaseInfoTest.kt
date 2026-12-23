@@ -81,6 +81,16 @@ class ReleaseInfoTest {
     }
 
     @Test
+    fun `the label behind an announced song is not its name`() {
+        assertEquals("Maker | Iruka", sent("Premiere: Maker - Iruka - Zorblax Records", "Channel", "Maker"))
+        assertEquals("Maker | Iruka", sent("Premiere: Maker - Iruka - Zorblax [ZB01]", "Channel", "Channel"))
+        assertEquals("Maker | Iruka (Other Remix)", sent("Premiere: Maker - Iruka (Other Remix) - Zorblax", "Channel"))
+        assertEquals("Maker | Iruka - Part Two", sent("Premiere: Maker - Iruka - Part Two", "Channel", "Maker"))
+        assertEquals("Maker | Iruka - Zorblax", sent("Maker - Iruka - Zorblax", "Channel", "Maker"))
+        assertEquals("Maker | Iruka (Ambient Version)", sent("Maker - Iruka (Ambient Version) [Zorblax]", "Zorblax Music", "Maker"))
+    }
+
+    @Test
     fun `words a song uses survive`() {
         assertEquals("Maker | Rhythm (I Like That)", sent("Rhythm (I Like That)", "Maker"))
         assertEquals("Maker | Rhythm", sent("Rhythm (like & share)", "Maker"))

@@ -45,7 +45,8 @@ A result title is always `baseTitle` followed by its version credits. The dialog
 
 Packaging that is cut before or while the title is read:
 
-- an announcement in front (`Premiere: `, `Free DL: `). The channel then also leaves the release credit;
+- an announcement in front (`Premiere: `, `Free DL: `). The channel then also leaves the release credit,
+  and so does the label written last (`Premiere: Maker - Song - Label`);
 - promo, `prod. by X` and a ripped file's `03 ` with no bracket around them;
 - a side or a square bracket that is only a genre (`Genres.kt`), a label or a catalogue number (`[PI06]`);
 - the channel's own name as the last side, and the tail of a title written as a list of piped facts.
@@ -299,9 +300,10 @@ before it sends the MBID, and drops a malformed one.
 
 ## Counting and thresholds
 
-`Scrobbler` sums played time from the playback ticker. It counts a position step only when the step is
-between 1 ms and 2 s. A pause stops the samples and a seek is a step too big to count, so neither can
-inflate a play. The code submits a scrobble once the configured share of the track has played. The default
+`PlayCount` sums played time from the positions the player reports. It counts a position step only when the
+step is between 1 ms and 5 s, because a cast receiver may report every few seconds. A pause stops the
+samples and a longer step is a seek. Rewinding stays in the same play; only a jump back to the first five
+seconds starts another one. The code submits a scrobble once the configured share of the track has played. The default
 is half, capped at four minutes, and the user can configure both. Tracks under 30 s never count.
 
 ## The outbox
@@ -441,7 +443,7 @@ Some cases cannot be fixed locally, and in those the act is not in the title at 
 another act's record uploads as `Troy (John Creamer & Stephane K Remix)`, and only the catalogue can say
 whose record it is. The known heuristic edges are: the vocabulary (`Vienna` and `Respect` exist as acts, so
 a title side that happens to be one of them looks like a known name); the version canonicalisation, which
-rewrites some spellings that the release keeps; the tick window above, which drops listening time when the
+rewrites some spellings that the release keeps; the step window above, which drops listening time when the
 player delivers position updates late; and the weights themselves. The weights were hand-set against the
 buckets above, and they are the one part of the parser that no real-upload corpus has ever been fitted on.
 
