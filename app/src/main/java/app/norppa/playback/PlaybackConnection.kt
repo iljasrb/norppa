@@ -38,10 +38,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -52,7 +56,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** What the decoder is actually being fed, for the player's "stream details" sheet. */
+/** What the decoder is actually being fed, for the player's "track info" sheet. */
 data class AudioStats(
     val codec: String? = null,
     val sampleRateHz: Int? = null,
@@ -132,6 +136,7 @@ class PlaybackConnection @Inject constructor(
     private val limit: RateLimit,
     private val blocked: BlockedArtists,
     private val sleep: SleepTimer,
+    private val pathMonitor: AudioPathMonitor,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -418,7 +423,7 @@ class PlaybackConnection @Inject constructor(
             codec = format.codecs ?: format.sampleMimeType,
             sampleRateHz = format.sampleRate.takeIf { it > 0 },
             channels = format.channelCount.takeIf { it > 0 },
-            bitrateKbps = format.bitrate.takeIf { it > 0 }?.div(1000),
+            bitrateKbps = format.bitrate.takeIf { it > 0 }?.div(1000) ?: uri?.let(::nominalKbps),
             protocol = when {
                 uri == null -> null
                 uri.contains(".m3u8", ignoreCase = true) -> "HLS"
@@ -431,6 +436,23 @@ class PlaybackConnection @Inject constructor(
             },
         )
     }
+
+    /** Read once a second while someone looks: the output, the volume and the dropouts change under way. */
+    fun audioPath(trackId: Long): Flow<List<PathStep>> = flow {
+        while (true) {
+            val stats = _state.value.takeIf { it.current?.id == trackId }?.audio
+            val downloaded = music.isDownloaded(trackId)
+            val casting = cast.state.value
+            emit(
+                if (casting.isConnected) {
+                    castPath(stats, casting, downloaded)
+                } else {
+                    localPath(stats, pathMonitor.read(trackId), downloaded)
+                },
+            )
+            delay(1_000)
+        }
+    }.distinctUntilChanged().flowOn(Dispatchers.Main.immediate)
 
     private fun sync(refreshAudio: Boolean = false) {
         val c = controller ?: return

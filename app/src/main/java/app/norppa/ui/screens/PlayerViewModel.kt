@@ -74,6 +74,8 @@ class PlayerViewModel @Inject constructor(
 
     fun castTo(device: CastDevice) = playback.castTo(device)
 
+    fun audioPath(trackId: Long) = playback.audioPath(trackId)
+
     fun disconnectCast() = playback.disconnectCast()
 
     /** Original-file exports in flight, keyed by track id; a separate thing from the offline cache. */
