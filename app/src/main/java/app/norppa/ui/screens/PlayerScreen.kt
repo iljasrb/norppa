@@ -211,6 +211,7 @@ import coil.compose.AsyncImage
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -233,7 +234,11 @@ fun PlayerScreen(
 ) {
     val playback = LocalPlayback.current
     val actions = LocalAppActions.current
-    val state by playback.state.collectAsStateWithLifecycle()
+    // Behind the bar nothing here shows the position, so it does not have to follow it.
+    val state by remember(playback, open) {
+        if (open) playback.state
+        else playback.state.distinctUntilChanged { old, new -> old == new.copy(positionMs = old.positionMs) }
+    }.collectAsStateWithLifecycle(playback.state.value)
     val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
     val repostedIds by viewModel.repostedIds.collectAsStateWithLifecycle()
     val repostBusy by viewModel.repostBusy.collectAsStateWithLifecycle()

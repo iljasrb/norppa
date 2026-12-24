@@ -64,7 +64,7 @@ fun SearchScreen(
     val recent by viewModel.recent.collectAsStateWithLifecycle()
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
-    val playbackState by playback.state.collectAsStateWithLifecycle()
+    val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
 
     LaunchedEffect(request) {

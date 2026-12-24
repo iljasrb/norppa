@@ -77,7 +77,7 @@ class LibraryViewModel @Inject constructor(
     )
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
 
-    /** One entry per finished download, with its cover when it has one. Polls only while visible. */
+    /** One entry per finished download, with its cover when it has one. */
     val downloadCovers: StateFlow<List<String?>> = downloads.downloads()
         .map { list ->
             list.filter { it.state == Download.STATE_COMPLETED }.mapNotNull { it.request.id.toLongOrNull() }

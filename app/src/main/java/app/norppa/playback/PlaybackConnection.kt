@@ -39,8 +39,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -80,6 +83,9 @@ data class PlaybackUiState(
 ) {
     val current: Track? get() = queue.getOrNull(index.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
 }
+
+/** What a list needs to mark its playing row. Unlike [PlaybackUiState] it does not change with every tick. */
+data class NowPlaying(val current: Track? = null, val isPlaying: Boolean = false)
 
 /**
  * How long before the end of the playing track the next one is resolved. Twenty-five seconds is
@@ -138,6 +144,9 @@ class PlaybackConnection @Inject constructor(
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+
+    val nowPlaying: StateFlow<NowPlaying> = _state.map { NowPlaying(it.current, it.isPlaying) }
+        .stateIn(scope, SharingStarted.Eagerly, NowPlaying())
 
     private var controller: MediaController? = null
     private var pendingController: ListenableFuture<MediaController>? = null
