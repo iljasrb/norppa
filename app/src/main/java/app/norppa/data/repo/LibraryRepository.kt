@@ -17,6 +17,7 @@ import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.BridgeResponse
 import app.norppa.data.remote.WebBridge
+import app.norppa.data.remote.sendWrite
 import app.norppa.data.scrobble.TrackNormalizer
 import app.norppa.di.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
@@ -39,8 +40,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * The signed-in user's own library: likes, reposts, follows and playlists. Writes go out from the plain
- * client first, and through [WebBridge] when the edge refuses that.
+ * The signed-in user's own library: likes, reposts, follows and playlists. [sendWrite] says which
+ * client a write goes out from.
  */
 @Singleton
 class LibraryRepository @Inject constructor(
@@ -180,7 +181,6 @@ class LibraryRepository @Inject constructor(
         val path = "https://api-v2.soundcloud.com/users/$me/" +
             if (playlist.isSystem) "system_playlist_likes/$urn" else "playlist_likes/${playlist.id}"
         val method = if (liked) "PUT" else "DELETE"
-        fun accepted(code: Int): Boolean = code in 200..299 || (!liked && code == 404)
 
         val before = _likedPlaylists.value
         _likedPlaylistKeys.update { if (liked) it + urn else it - urn }
@@ -188,21 +188,14 @@ class LibraryRepository @Inject constructor(
             val others = list?.filterNot { it.likeKey == urn }
             if (liked) others?.let { listOf(playlist.copy(tracks = null)) + it } else others
         }
-        val viaPlain = attempt {
+        val ok = write(me, method, path, plain = {
             when {
                 playlist.isSystem && liked -> api.likeSystemPlaylist(me, urn)
                 playlist.isSystem -> api.unlikeSystemPlaylist(me, urn)
                 liked -> api.likePlaylist(me, playlist.id)
                 else -> api.unlikePlaylist(me, playlist.id)
             }.code()
-        } ?: 0
-        logRoute("plain", method, path, viaPlain)
-        val ok = accepted(viaPlain) || run {
-            val viaBridge = if (session.userId == me) attempt { webBridge.request(method, path) } else null
-            val landed = viaBridge != null && accepted(viaBridge.code)
-            if (!landed) debugRefusal(method, path, viaBridge)
-            landed
-        }
+        })
         if (!ok) {
             _likedPlaylistKeys.update { if (liked) it - urn else it + urn }
             _likedPlaylists.value = before
@@ -232,43 +225,22 @@ class LibraryRepository @Inject constructor(
 
         val path = "https://api-v2.soundcloud.com/users/$me/track_likes/${track.id}"
         val method = if (liked) "PUT" else "DELETE"
-        // A DELETE that finds nothing is the state we wanted, so 404 counts as done for un-likes.
-        fun accepted(code: Int): Boolean = code in 200..299 || (!liked && code == 404)
-
-        // Cheapest first: the player's own mutation, api-v2, the WebView. Any of them can be answered with the
-        // edge's check, and the last one is where it is shown.
-        suspend fun once(): Boolean = when {
-            reactions.setLiked(track.id, liked) -> {
-                logRoute("graph", method, path, 200)
-                true
-            }
-            else -> {
-                val viaPlain = okHttpWrite(me, track.id, liked)
-                logRoute("plain", method, path, viaPlain)
-                if (accepted(viaPlain)) {
-                    true
-                } else {
-                    val viaBridge = if (session.userId == me) attempt { webBridge.request(method, path) } else null
-                    if (viaBridge != null && accepted(viaBridge.code)) true
-                    else {
-                        debugRefusal(method, path, viaBridge)
-                        false
-                    }
-                }
-            }
-        }
-        val ok = once()
+        val ok = write(
+            me, method, path,
+            plain = { (if (liked) api.likeTrack(me, track.id) else api.unlikeTrack(me, track.id)).code() },
+            graph = { reactions.setLiked(track.id, liked) },
+        )
         if (!ok) store(previousLikedAt)
         normalizer.invalidate()
         ok
     }
 
     /**
-     * The bridge's refusal, written down once per failed write. Without it a captcha challenge is
+     * The refusal, written down once per failed write. Without it a captcha challenge is
      * indistinguishable from a broken login: both look like "the button does nothing".
      */
-    private fun debugRefusal(method: String, path: String, bridge: BridgeResponse?) {
-        val why = bridge?.let { "${it.code} ${it.body.take(160)}" } ?: "no bridge"
+    private fun debugRefusal(method: String, path: String, answer: BridgeResponse?) {
+        val why = answer?.let { "${it.code} ${it.body.take(160)}" } ?: "no answer"
         Log.w(TAG, "$method ${path.substringAfter("soundcloud.com")} refused: $why")
     }
 
@@ -281,11 +253,36 @@ class LibraryRepository @Inject constructor(
         }
     }
 
-    /** The plain client's answer as a status code, `0` when the call never got one. */
-    private suspend fun okHttpWrite(me: Long, trackId: Long, liked: Boolean): Int = attempt {
-        val response = if (liked) api.likeTrack(me, trackId) else api.unlikeTrack(me, trackId)
-        response.code()
-    } ?: 0
+    /** Sends one write by [sendWrite]'s order, and says whether it landed. */
+    private suspend fun write(
+        me: Long,
+        method: String,
+        path: String,
+        plain: suspend () -> Int,
+        graph: (suspend () -> Int)? = null,
+    ): Boolean {
+        val create = method != "DELETE"
+        // Removing what is not there is the state we wanted.
+        fun landed(answer: BridgeResponse) = answer.ok || (!create && answer.code == 404)
+        suspend fun direct(route: String, send: suspend () -> Int): BridgeResponse {
+            if (session.userId != me) return BridgeResponse(0, "account_changed")
+            val code = attempt { send() } ?: 0
+            logRoute(route, method, path, code)
+            return BridgeResponse(code, route)
+        }
+        val answer = sendWrite(
+            create = create,
+            landed = ::landed,
+            unsent = BridgeResponse::unsent,
+            bridge = {
+                if (session.userId != me) BridgeResponse(0, "account_changed")
+                else attempt { webBridge.request(method, path) } ?: BridgeResponse(0, "bridge_failed")
+            },
+            plain = { direct("plain", plain) },
+            graph = graph?.let { send -> { direct("graph", send) } },
+        )
+        return landed(answer).also { if (!it) debugRefusal(method, path, answer) }
+    }
 
     suspend fun toggleLike(track: Track): Boolean = setLiked(track, !isLiked(track.id))
 
@@ -301,31 +298,13 @@ class LibraryRepository @Inject constructor(
         val me = session.userId ?: return@withContext false
         val path = "https://api-v2.soundcloud.com/me/track_reposts/${track.id}"
         val method = if (reposted) "PUT" else "DELETE"
-        fun accepted(code: Int): Boolean = code in 200..299 || (!reposted && code == 404)
 
         _repostedIds.update { if (reposted) it + track.id else it - track.id }
-        // See [setLiked] for the order of the rungs, the measurements behind it, and the check.
-        suspend fun once(): Boolean = when {
-            reactions.setReposted(track.id, reposted) -> {
-                logRoute("graph", method, path, 200)
-                true
-            }
-            else -> {
-                val viaPlain = okHttpRepost(track.id, reposted)
-                logRoute("plain", method, path, viaPlain)
-                if (accepted(viaPlain)) {
-                    true
-                } else {
-                    val viaBridge = if (session.userId == me) attempt { webBridge.request(method, path) } else null
-                    if (viaBridge != null && accepted(viaBridge.code)) true
-                    else {
-                        debugRefusal(method, path, viaBridge)
-                        false
-                    }
-                }
-            }
-        }
-        val ok = once()
+        val ok = write(
+            me, method, path,
+            plain = { (if (reposted) api.repostTrack(track.id) else api.unrepostTrack(track.id)).code() },
+            graph = { reactions.setReposted(track.id, reposted) },
+        )
         if (ok && reposted) {
             caption?.trim()?.takeIf { it.isNotEmpty() }?.let { line ->
                 val captionPath = "$path/caption"
@@ -349,26 +328,11 @@ class LibraryRepository @Inject constructor(
             val me = session.userId ?: return@withContext false
             val path = "https://api-v2.soundcloud.com/me/playlist_reposts/${playlist.id}"
             val method = if (reposted) "PUT" else "DELETE"
-            fun accepted(code: Int): Boolean = code in 200..299 || (!reposted && code == 404)
 
             repostedPlaylists.update { if (reposted) it + playlist.id else it - playlist.id }
-            val viaPlain = attempt {
-                val response =
-                    if (reposted) api.repostPlaylist(playlist.id) else api.unrepostPlaylist(playlist.id)
-                response.code()
-            } ?: 0
-            logRoute("plain", method, path, viaPlain)
-            val ok = when {
-                accepted(viaPlain) -> true
-                else -> {
-                    val viaBridge = if (session.userId == me) attempt { webBridge.request(method, path) } else null
-                    if (viaBridge != null && accepted(viaBridge.code)) true
-                    else {
-                        debugRefusal(method, path, viaBridge)
-                        false
-                    }
-                }
-            }
+            val ok = write(me, method, path, plain = {
+                (if (reposted) api.repostPlaylist(playlist.id) else api.unrepostPlaylist(playlist.id)).code()
+            })
             if (!ok) {
                 repostedPlaylists.update { if (reposted) it - playlist.id else it + playlist.id }
             }
@@ -376,11 +340,6 @@ class LibraryRepository @Inject constructor(
         }
 
     suspend fun toggleRepost(track: Track): Boolean = setTrackReposted(track, !isReposted(track.id))
-
-    private suspend fun okHttpRepost(trackId: Long, reposted: Boolean): Int = attempt {
-        val response = if (reposted) api.repostTrack(trackId) else api.unrepostTrack(trackId)
-        response.code()
-    } ?: 0
 
     /** The smallest JSON string escape; the caption is free text and may hold quotes and newlines. */
     private fun quote(text: String): String = buildString(text.length + 2) {
@@ -402,32 +361,12 @@ class LibraryRepository @Inject constructor(
         val me = session.userId ?: return@withContext false
         val method = if (follow) "POST" else "DELETE"
         val path = "https://api-v2.soundcloud.com/me/followings/$targetUserId"
-        // Unfollowing someone you do not follow is the state we wanted, so 404 counts as done.
-        fun accepted(code: Int): Boolean = code in 200..299 || (!follow && code == 404)
-
-        val viaPlain = okHttpFollow(targetUserId, follow)
-        logRoute("plain", method, path, viaPlain)
-        val ok = when {
-            accepted(viaPlain) -> true
-            // See [setLiked]: the plain client is the route that works, and the WebView only gets the
-            // write once that route has refused it.
-            else -> {
-                val viaBridge = if (session.userId == me) attempt { webBridge.request(method, path) } else null
-                if (viaBridge != null && accepted(viaBridge.code)) true
-                else {
-                    debugRefusal(method, path, viaBridge)
-                    false
-                }
-            }
-        }
+        val ok = write(me, method, path, plain = {
+            (if (follow) api.follow(targetUserId) else api.unfollow(targetUserId)).code()
+        })
         if (ok) music.forgetFollowings()
         ok
     }
-
-    private suspend fun okHttpFollow(targetUserId: Long, follow: Boolean): Int = attempt {
-        val response = if (follow) api.follow(targetUserId) else api.unfollow(targetUserId)
-        response.code()
-    } ?: 0
 
     private val mine = Answers(scope)
 
@@ -518,34 +457,30 @@ class LibraryRepository @Inject constructor(
         }
 
     /**
-     * A playlist call: the plain client first, then the bridge, which shows the edge's check if there is one.
-     * There is no GraphQL mutation for playlists. A create answers with the new playlist, so the body is kept.
+     * A playlist call, by [sendWrite]'s order; a read counts as nothing to create. A create answers with the new
+     * playlist, so the body is kept.
      */
     private suspend fun playlistRequest(method: String, path: String = "", payload: JSONObject? = null): BridgeResponse {
         val body = payload?.let { JSONObject().put("playlist", it).toString() }
-        val viaPlain = plainPlaylistRequest(method, path, body)
-        logRoute("plain", method, "/playlists$path", viaPlain.code)
+        val url = "https://api-v2.soundcloud.com/playlists$path"
+        val answer = sendWrite(
+            create = method == "PUT" || method == "POST",
+            landed = BridgeResponse::ok,
+            unsent = BridgeResponse::unsent,
+            bridge = {
+                attempt { webBridge.request(method, url, jsonBody = body) } ?: BridgeResponse(0, "bridge_failed")
+            },
+            plain = {
+                plainPlaylistRequest(method, path, body).also { logRoute("plain", method, "/playlists$path", it.code) }
+            },
+        )
         if (method != "GET") {
             // Whether or not it landed, what is known about playlists may no longer be so.
             mine.forget()
             music.forgetPlaylists()
         }
-        if (viaPlain.ok) return viaPlain
-        val url = "https://api-v2.soundcloud.com/playlists$path"
-        val viaBridge = try {
-            webBridge.request(method, url, jsonBody = body)
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            Log.w(TAG, "Playlist $method failed", failure)
-            BridgeResponse(0, "playlist_request_failed")
-        }
-        if (viaBridge.ok) return viaBridge
-        debugRefusal(method, url, viaBridge)
-        // Both rungs refused. WebBridge has already shown the check and asked once more with the cookie
-        // it earned, so this answer is the edge's final word for this attempt: report the edit honestly
-        // rather than pretending, and let the caller roll its optimistic state back.
-        return viaPlain
+        if (!answer.ok) debugRefusal(method, url, answer)
+        return answer
     }
 
     /** The same call over OkHttp. Both routes send `{"playlist": …}`, as the web player does. */

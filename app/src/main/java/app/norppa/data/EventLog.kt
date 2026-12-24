@@ -56,7 +56,7 @@ enum class DiagnosticEvent {
     BRIDGE_PROBE,
 
     /**
-     * What the plain HTTP client answered for a write (`route` is `plain`). The bridge's own
+     * What the plain HTTP client answered for a write (`route` is `plain` or `graph`). The bridge's own
      * attempts are [SOUNDCLOUD_WEB_REQUEST]; this is the other route, and which one answered first
      * is what separates a working write from a write that only appears to work.
      */

@@ -36,6 +36,13 @@ data class BridgeResponse(val code: Int, val body: String) {
 
     /** Transport failures keep their reason in the body, so callers can tell them from HTTP codes. */
     val transport: Boolean get() = code == 0
+
+    /** It never left the phone, so sending it another way cannot do it twice. */
+    val unsent: Boolean get() = transport && body in PRE_SEND_FAILURES
+
+    internal companion object {
+        val PRE_SEND_FAILURES = setOf("no_webview", "page_unavailable", "page_reloaded")
+    }
 }
 
 /**
@@ -463,7 +470,7 @@ class WebBridge @Inject constructor(
         val startedAt = System.currentTimeMillis()
         var token = session.accessToken
         var response = executeOnce(method, url, jsonBody, timeoutMs, contentType, token)
-        if (response.transport && (method != "POST" || response.body in PRE_SEND_FAILURES)) {
+        if (response.transport && (method != "POST" || response.unsent)) {
             if (response.body == "page_unavailable") reloadPage()
             token = session.accessToken
             response = executeOnce(method, url, jsonBody, timeoutMs, contentType, token)
@@ -727,7 +734,6 @@ class WebBridge @Inject constructor(
 
         /** How long a bridge that failed to load is reported unavailable instead of waited on. */
         const val PAGE_UNHEALTHY_MS = 20_000L
-        val PRE_SEND_FAILURES = setOf("no_webview", "page_unavailable", "page_reloaded")
         /**
          * Must evaluate to a boolean: `evaluateJavascript` hands strings back JSON-quoted, so a
          * `'true'`/`'false'` string result would never compare equal to the literal below.

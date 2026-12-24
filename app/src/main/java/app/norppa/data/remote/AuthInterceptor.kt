@@ -6,7 +6,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.Response
-import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -20,6 +19,9 @@ class AuthInterceptor @Inject constructor(
     private val session: SessionStore,
     private val webBridge: WebBridge,
 ) : Interceptor {
+
+    /** The WebView's own, so that one session is one device. */
+    private val userAgent by lazy { androidWebUserAgent() }
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
@@ -42,12 +44,10 @@ class AuthInterceptor @Inject constructor(
                 .url(original.url.newBuilder().setQueryParameter("client_id", id).build())
                 .removeHeader("Authorization")
                 .removeHeader("Cookie")
-                .header("User-Agent", BROWSER_USER_AGENT)
+                .header("User-Agent", userAgent)
                 .header("Accept", "application/json, text/javascript, */*; q=0.1")
                 .header("Origin", "https://soundcloud.com")
                 .header("Referer", "https://soundcloud.com/")
-                .header("X-SoundCloud-Client", id)
-                .header("X-Client-UUID", UUID.randomUUID().toString())
                 .apply {
                     oauth?.let { header("Authorization", "OAuth $it") }
                     if (withCookies) {
