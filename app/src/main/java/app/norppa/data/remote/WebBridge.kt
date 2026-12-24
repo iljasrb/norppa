@@ -19,6 +19,7 @@ import app.norppa.di.ApplicationScope
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -72,6 +73,7 @@ class WebBridge @Inject constructor(
      * page that has since been replaced or touch a WebView that is already destroyed.
      */
     @Volatile private var webView: WebView? = null
+    @Volatile private var attaching = false
     /** Bumped on every navigation, so a result from a page that has since been replaced is dropped. */
     @Volatile private var pageGeneration = 0
     private val callMutex = Mutex()
@@ -92,6 +94,18 @@ class WebBridge @Inject constructor(
 
     private val resetLock = Any()
     @Volatile private var lastEdgeReset = 0L
+
+    /** Starting a WebView takes long enough to hold up the app's first frame. */
+    suspend fun attachAfterFirstFrame(activity: Activity) {
+        attaching = true
+        try {
+            // A frame is drawn after its callbacks have run, so the second one means the first is out.
+            repeat(2) { awaitFrame() }
+            attach(activity)
+        } finally {
+            attaching = false
+        }
+    }
 
     /**
      * Parks the bridge in [activity]'s window. Attaching twice to the same activity is a no-op;
@@ -185,7 +199,6 @@ class WebBridge @Inject constructor(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             isFocusable = false
             isClickable = false
-            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         // Under the activity's content, first in the decor's child order. On top it would be drawn
         // over the UI and — a WebView being a touch target in its own right — swallow every tap; the
@@ -274,6 +287,8 @@ class WebBridge @Inject constructor(
 
     private suspend fun recoverSessionLocked(rejectedToken: String): String? = withContext(Dispatchers.Main) {
         session.accessToken?.takeIf { it != rejectedToken }?.let { return@withContext it }
+        // The first requests of a cold start can be refused before the bridge is there.
+        if (attaching) withTimeoutOrNull(ATTACH_WAIT_MS) { while (attaching) delay(20) }
         val wv = webView ?: return@withContext null
         if (wv.windowVisibility != View.VISIBLE || session.accessToken != rejectedToken) return@withContext null
         val now = SystemClock.elapsedRealtime()
@@ -734,6 +749,7 @@ class WebBridge @Inject constructor(
         const val EDGE_RESET_COOLDOWN_MS = 10 * 60_000L
         const val PAGE_WAIT_MS = 8_000L
         const val SESSION_REFRESH_WAIT_MS = 4_000L
+        const val ATTACH_WAIT_MS = 1_000L
         const val SESSION_REFRESH_COOLDOWN_MS = 60_000L
 
         /** How long a bridge that failed to load is reported unavailable instead of waited on. */

@@ -56,9 +56,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // The bridge shares the WebView cookie jar with the login screen, so it has to exist before
-        // the first like is tapped. Parking it here also keeps it in a window, which Android requires.
-        if (session.accessToken != null) webBridge.attach(this)
+        // The bridge has to exist before the first like is tapped, and in a window, which Android requires.
+        if (session.accessToken != null) lifecycleScope.launch { webBridge.attachAfterFirstFrame(this@MainActivity) }
 
         // A restored activity is on the screen it was on when it died; opening its link again would
         // throw that away. Only the intent that actually started this process is followed.
