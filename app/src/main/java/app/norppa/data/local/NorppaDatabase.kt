@@ -227,6 +227,12 @@ interface NorppaDb {
     @Query("SELECT * FROM track_cache WHERE liked = 1 ORDER BY likedAt DESC")
     fun likedTracks(): Flow<List<TrackEntity>>
 
+    @Query("SELECT COUNT(*) FROM track_cache WHERE liked = 1")
+    fun likedCount(): Flow<Int>
+
+    @Query("SELECT artworkUrl FROM track_cache WHERE liked = 1 ORDER BY likedAt DESC LIMIT 4")
+    fun likedCovers(): Flow<List<String?>>
+
     @Query("SELECT id, likedAt FROM track_cache WHERE liked = 1")
     suspend fun likedStamps(): List<LikedStamp>
 
@@ -255,9 +261,9 @@ interface NorppaDb {
 
     @Query(
         "SELECT h.trackId, h.playedAt, h.listenedMs, t.title, t.artist, t.artworkUrl, t.duration " +
-            "FROM play_history h JOIN track_cache t ON t.id = h.trackId ORDER BY h.playedAt"
+            "FROM play_history h JOIN track_cache t ON t.id = h.trackId WHERE h.playedAt >= :since ORDER BY h.playedAt"
     )
-    fun plays(): Flow<List<PlayRow>>
+    fun plays(since: Long = 0L): Flow<List<PlayRow>>
 
     @Query("SELECT * FROM track_cache WHERE id IN (:ids)")
     suspend fun tracks(ids: List<Long>): List<TrackEntity>
