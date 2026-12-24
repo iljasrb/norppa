@@ -5,6 +5,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.SwitchAccount
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -13,6 +17,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.zIndex
 import app.norppa.data.model.ArtworkUrls
+import app.norppa.ui.components.AccountSheet
 import coil.compose.AsyncImage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,7 +36,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.ChevronRight
@@ -71,8 +75,29 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val downloads by viewModel.downloadCovers.collectAsStateWithLifecycle()
     val mixes by viewModel.mixes.collectAsStateWithLifecycle()
+    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    var showAccounts by remember { mutableStateOf(false) }
     val actions = LocalAppActions.current
     val bottom = LocalBottomInset.current
+
+    if (showAccounts) {
+        AccountSheet(
+            sessions = sessions,
+            onSwitch = { profile ->
+                showAccounts = false
+                viewModel.switchTo(profile)
+            },
+            onAdd = {
+                showAccounts = false
+                actions.addAccount()
+            },
+            onSignOut = { profile, erase ->
+                showAccounts = false
+                viewModel.signOut(profile, erase, onNobody = actions.openLogin)
+            },
+            onDismiss = { showAccounts = false },
+        )
+    }
 
     RefreshBox(
         refreshing = state.refreshing,
@@ -102,6 +127,8 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                             .clickable {
                                 if (state.signedIn && userId != null) {
                                     actions.openArtist(userId)
+                                } else if (sessions.accounts.isNotEmpty()) {
+                                    showAccounts = true
                                 } else {
                                     actions.openLogin()
                                 }
@@ -113,12 +140,12 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                if (state.signedIn) state.username ?: "Your profile" else "Sign in",
+                                if (state.signedIn) state.username ?: "Your profile" else if (sessions.accounts.isNotEmpty()) "Guest" else "Sign in",
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (!state.signedIn) {
+                            if (sessions.accounts.isEmpty()) {
                                 Text(
                                     "Connect your SoundCloud account",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -126,16 +153,16 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                                 )
                             }
                         }
-                        if (!state.signedIn) {
+                        if (sessions.accounts.isEmpty()) {
                             Icon(Icons.Filled.ChevronRight, contentDescription = null)
                         }
                     }
-                    if (state.signedIn) {
+                    if (sessions.accounts.isNotEmpty()) {
                         IconButton(
-                            onClick = { viewModel.logout(actions.openLogin) },
+                            onClick = { showAccounts = true },
                             modifier = Modifier.padding(end = 4.dp),
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Sign out")
+                            Icon(Icons.Filled.SwitchAccount, contentDescription = "Accounts")
                         }
                     }
                 }

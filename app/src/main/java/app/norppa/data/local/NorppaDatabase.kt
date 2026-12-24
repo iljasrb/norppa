@@ -24,10 +24,18 @@ data class TrackEntity(
     val artworkUrl: String?,
     val duration: Long,
     val json: String,
-    val liked: Boolean = false,
-    val likedAt: Long = 0L,
-    val playedAt: Long = 0L,
 )
+
+/** Which profile's rows the queries read: an account's SoundCloud id, or 0 for a guest. Always one row. */
+@Entity(tableName = "active_profile")
+data class ActiveProfileEntity(@PrimaryKey val id: Int = 0, val owner: Long)
+
+@Entity(tableName = "liked_track", primaryKeys = ["owner", "trackId"])
+data class LikeEntity(val owner: Long, val trackId: Long, val likedAt: Long)
+
+/** Who a download belongs to. Only used while accounts keep their downloads apart. */
+@Entity(tableName = "download_owner", primaryKeys = ["owner", "trackId"])
+data class DownloadOwnerEntity(val owner: Long, val trackId: Long)
 
 /**
  * A listener's own answer for one track, remembered forever.
@@ -87,13 +95,11 @@ data class SampleEntity(
     val seenAt: Long,
 )
 
-/**
- * One play, as it happened — a listening history rather than the `track_cache` row's last-played
- * stamp, so the same track can appear at every time it was heard.
- */
-@Entity(tableName = "play_history")
+/** One play, as it happened, so the same track can appear at every time it was heard. */
+@Entity(tableName = "play_history", indices = [Index(value = ["owner", "playedAt"])])
 data class HistoryEntity(
     @PrimaryKey(autoGenerate = true) val rowId: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val owner: Long,
     val trackId: Long,
     val playedAt: Long,
     /** How much of it was heard, or [UNMEASURED] for a play from before the app counted. */
@@ -187,9 +193,10 @@ data class ScrobbleLogRow(
 )
 
 /** An artist whose tracks the app must not pick by itself; see [app.norppa.data.BlockedArtists]. */
-@Entity(tableName = "blocked_artist")
+@Entity(tableName = "blocked_artist", primaryKeys = ["owner", "id"])
 data class BlockedArtistEntity(
-    @PrimaryKey val id: Long,
+    val owner: Long,
+    val id: Long,
     val name: String,
     val avatarUrl: String?,
     val blockedAt: Long,
@@ -206,17 +213,46 @@ data class LyricsEntity(
 )
 
 /** The most recent play of a cached track. */
-data class HistoryEntry(
-    val playedAt: Long,
-    /** Prefixed, because the cached track carries a `playedAt` of its own. */
-    @Embedded(prefix = "t_") val track: TrackEntity,
-)
+data class HistoryEntry(val playedAt: Long, @Embedded val track: TrackEntity)
 
 /** Just the like timestamp of a cached track, for keeping order stable across syncs. */
 data class LikedStamp(val id: Long, val likedAt: Long)
 
+/** Read from a table, so that every open query answers again when the profile changes. */
+private const val ACTIVE = "(SELECT owner FROM active_profile)"
+
+private const val PLAYED = "play_history h JOIN track_cache t ON t.id = h.trackId AND h.owner = $ACTIVE"
+private const val LIKED = "liked_track l JOIN track_cache t ON t.id = l.trackId AND l.owner = $ACTIVE"
+
 @Dao
 interface NorppaDb {
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun setActiveProfile(row: ActiveProfileEntity)
+
+    @Query("DELETE FROM liked_track WHERE owner = :owner")
+    suspend fun deleteLikes(owner: Long)
+
+    @Query("DELETE FROM play_history WHERE owner = :owner")
+    suspend fun deleteHistory(owner: Long)
+
+    @Query("DELETE FROM blocked_artist WHERE owner = :owner")
+    suspend fun deleteBlocks(owner: Long)
+
+    @Query("SELECT * FROM download_owner")
+    fun downloadOwners(): Flow<List<DownloadOwnerEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addDownloadOwners(rows: List<DownloadOwnerEntity>)
+
+    @Query("DELETE FROM download_owner WHERE trackId = :trackId AND owner = :owner")
+    suspend fun deleteDownloadOwner(trackId: Long, owner: Long)
+
+    @Query("SELECT EXISTS (SELECT 1 FROM download_owner WHERE trackId = :trackId)")
+    suspend fun isDownloadOwned(trackId: Long): Boolean
+
+    @Query("DELETE FROM download_owner WHERE trackId = :trackId")
+    suspend fun deleteDownloadOwners(trackId: Long)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertTracks(tracks: List<TrackEntity>)
@@ -224,33 +260,33 @@ interface NorppaDb {
     @Query("UPDATE track_cache SET title = :title, artist = :artist, artworkUrl = :artworkUrl, duration = :duration, json = :json WHERE id = :id")
     suspend fun updateTrackMeta(id: Long, title: String, artist: String, artworkUrl: String?, duration: Long, json: String)
 
-    @Query("SELECT * FROM track_cache WHERE liked = 1 ORDER BY likedAt DESC")
+    @Query("SELECT t.* FROM $LIKED ORDER BY l.likedAt DESC")
     fun likedTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT COUNT(*) FROM track_cache WHERE liked = 1")
+    @Query("SELECT COUNT(*) FROM $LIKED")
     fun likedCount(): Flow<Int>
 
-    @Query("SELECT artworkUrl FROM track_cache WHERE liked = 1 ORDER BY likedAt DESC LIMIT 4")
+    @Query("SELECT t.artworkUrl FROM $LIKED ORDER BY l.likedAt DESC LIMIT 4")
     fun likedCovers(): Flow<List<String?>>
 
-    @Query("SELECT id, likedAt FROM track_cache WHERE liked = 1")
+    @Query("SELECT trackId AS id, likedAt FROM liked_track WHERE owner = $ACTIVE")
     suspend fun likedStamps(): List<LikedStamp>
 
-    @Query("SELECT id FROM track_cache WHERE liked = 1")
+    @Query("SELECT trackId AS id, likedAt FROM liked_track WHERE owner = :owner")
+    suspend fun likedStampsOf(owner: Long): List<LikedStamp>
+
+    @Query("SELECT trackId FROM liked_track WHERE owner = $ACTIVE")
     fun likedIds(): Flow<List<Long>>
 
-    @Query("UPDATE track_cache SET liked = :liked, likedAt = :at WHERE id = :id")
-    suspend fun setLiked(id: Long, liked: Boolean, at: Long)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putLikes(rows: List<LikeEntity>)
+
+    @Query("DELETE FROM liked_track WHERE owner = :owner AND trackId IN (:trackIds)")
+    suspend fun deleteLikes(owner: Long, trackIds: List<Long>)
 
     /** The stamp a like carried before an optimistic write, so a rollback restores it exactly. */
-    @Query("SELECT likedAt FROM track_cache WHERE id = :id")
-    suspend fun likedAt(id: Long): Long?
-
-    @Query("SELECT * FROM track_cache WHERE playedAt > 0 ORDER BY playedAt DESC LIMIT 20")
-    fun recentlyPlayed(): Flow<List<TrackEntity>>
-
-    @Query("UPDATE track_cache SET playedAt = :at WHERE id = :id")
-    suspend fun markPlayed(id: Long, at: Long)
+    @Query("SELECT likedAt FROM liked_track WHERE owner = :owner AND trackId = :trackId")
+    suspend fun likedAt(owner: Long, trackId: Long): Long?
 
     @Insert
     suspend fun insertPlay(row: HistoryEntity): Long
@@ -261,62 +297,61 @@ interface NorppaDb {
 
     @Query(
         "SELECT h.trackId, h.playedAt, h.listenedMs, t.title, t.artist, t.artworkUrl, t.duration " +
-            "FROM play_history h JOIN track_cache t ON t.id = h.trackId WHERE h.playedAt >= :since ORDER BY h.playedAt"
+            "FROM $PLAYED WHERE h.playedAt >= :since ORDER BY h.playedAt"
     )
     fun plays(since: Long = 0L): Flow<List<PlayRow>>
 
     @Query("SELECT * FROM track_cache WHERE id IN (:ids)")
     suspend fun tracks(ids: List<Long>): List<TrackEntity>
 
-    /** Everything that says something about the listener's taste: what they liked and what they played. */
-    @Query("SELECT * FROM track_cache WHERE liked = 1 OR id IN (SELECT trackId FROM play_history)")
+    /** Everything that says something about the listener's taste: what they liked and what they played, latest first. */
+    @Query(
+        "SELECT t.* FROM track_cache t JOIN (" +
+            "SELECT trackId, MAX(at) AS at FROM (" +
+            "SELECT trackId, likedAt AS at FROM liked_track WHERE owner = $ACTIVE " +
+            "UNION ALL SELECT trackId, playedAt AS at FROM play_history WHERE owner = $ACTIVE" +
+            ") GROUP BY trackId) own ON own.trackId = t.id ORDER BY own.at DESC"
+    )
     suspend fun ownTracks(): List<TrackEntity>
 
     @Query(
-        "SELECT t.id, t.artworkUrl FROM play_history h JOIN track_cache t ON t.id = h.trackId " +
+        "SELECT t.id, t.artworkUrl FROM $PLAYED " +
             "WHERE h.listenedMs < 0 OR h.listenedMs >= 30000 GROUP BY t.id HAVING COUNT(*) > 1 " +
             "ORDER BY COUNT(*) DESC, MAX(h.playedAt) DESC LIMIT 100"
     )
     fun mostPlayed(): Flow<List<MixRow>>
 
     @Query(
-        "SELECT t.id, t.artworkUrl FROM track_cache t JOIN play_history h ON t.id = h.trackId " +
-            "WHERE t.liked = 1 GROUP BY t.id HAVING MAX(h.playedAt) < :before " +
+        "SELECT t.id, t.artworkUrl FROM $PLAYED " +
+            "JOIN liked_track l ON l.trackId = t.id AND l.owner = h.owner GROUP BY t.id HAVING MAX(h.playedAt) < :before " +
             "ORDER BY MAX(h.playedAt) LIMIT 100"
     )
     fun likedButNotPlayedSince(before: Long): Flow<List<MixRow>>
 
     @Query(
-        "SELECT id, artworkUrl FROM track_cache WHERE liked = 1 AND playedAt = 0 " +
-            "AND id NOT IN (SELECT trackId FROM play_history) ORDER BY likedAt DESC LIMIT 100"
+        "SELECT t.id, t.artworkUrl FROM $LIKED " +
+            "WHERE t.id NOT IN (SELECT trackId FROM play_history WHERE owner = $ACTIVE) ORDER BY l.likedAt DESC LIMIT 100"
     )
     fun likedButNeverPlayed(): Flow<List<MixRow>>
 
     @Query(
-        "SELECT MAX(h.playedAt) AS playedAt, t.id AS t_id, t.title AS t_title, " +
-            "t.artist AS t_artist, t.artworkUrl AS t_artworkUrl, t.duration AS t_duration, " +
-            "t.json AS t_json, t.liked AS t_liked, t.likedAt AS t_likedAt, " +
-            "t.playedAt AS t_playedAt FROM play_history h " +
-            "JOIN track_cache t ON t.id = h.trackId GROUP BY t.id " +
-            "ORDER BY playedAt DESC, MAX(h.rowId) DESC LIMIT :limit"
+        "SELECT MAX(h.playedAt) AS playedAt, t.* FROM $PLAYED GROUP BY t.id " +
+            "ORDER BY MAX(h.playedAt) DESC, MAX(h.rowId) DESC LIMIT :limit"
     )
     fun recentHistory(limit: Int): Flow<List<HistoryEntry>>
 
-    @Query("SELECT COUNT(*) FROM play_history")
+    @Query("SELECT COUNT(*) FROM play_history WHERE owner = $ACTIVE")
     fun historyCount(): Flow<Int>
 
-    @Query(
-        "SELECT t.artworkUrl FROM play_history h JOIN track_cache t ON t.id = h.trackId " +
-            "GROUP BY t.id ORDER BY MAX(h.playedAt) DESC, MAX(h.rowId) DESC LIMIT 4"
-    )
+    @Query("SELECT t.artworkUrl FROM $PLAYED GROUP BY t.id ORDER BY MAX(h.playedAt) DESC, MAX(h.rowId) DESC LIMIT 4")
     fun historyCovers(): Flow<List<String?>>
 
-    /** Keeps the history bounded — everything older than the newest [keep] plays goes. */
+    /** Keeps the history bounded: everything older than the owner's newest [keep] plays goes. */
     @Query(
         "DELETE FROM play_history WHERE rowId IN " +
-            "(SELECT rowId FROM play_history ORDER BY playedAt DESC LIMIT -1 OFFSET :keep)"
+            "(SELECT rowId FROM play_history WHERE owner = :owner ORDER BY playedAt DESC LIMIT -1 OFFSET :keep)"
     )
-    suspend fun pruneHistory(keep: Int)
+    suspend fun pruneHistory(owner: Long, keep: Int)
 
     @Query("SELECT * FROM track_cache WHERE id = :id")
     suspend fun track(id: Long): TrackEntity?
@@ -368,7 +403,7 @@ interface NorppaDb {
      * tracks, with their full publisher metadata, so they are left out here rather than counted twice.
      */
     @Query(
-        "SELECT * FROM learn_sample WHERE id NOT IN (SELECT id FROM track_cache WHERE liked = 1) " +
+        "SELECT * FROM learn_sample WHERE id NOT IN (SELECT trackId FROM liked_track) " +
             "ORDER BY seenAt DESC LIMIT :limit"
     )
     suspend fun learnSamples(limit: Int): List<SampleEntity>
@@ -411,19 +446,19 @@ interface NorppaDb {
     )
     suspend fun pruneScrobbles(keep: Int)
 
-    @Query("SELECT * FROM blocked_artist ORDER BY blockedAt DESC")
+    @Query("SELECT * FROM blocked_artist WHERE owner = $ACTIVE ORDER BY blockedAt DESC")
     fun blockedArtists(): Flow<List<BlockedArtistEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun blockArtist(row: BlockedArtistEntity)
 
-    @Query("DELETE FROM blocked_artist WHERE id = :id")
-    suspend fun unblockArtist(id: Long)
+    @Query("DELETE FROM blocked_artist WHERE owner = :owner AND id = :id")
+    suspend fun unblockArtist(owner: Long, id: Long)
 
     /** A cached track keeps its uploader only inside its JSON, always written as `"user":{"id":…,`. */
     @Query(
         "SELECT t.id FROM track_cache t JOIN blocked_artist b " +
-            "ON t.json LIKE '%\"user\":{\"id\":' || b.id || ',%'"
+            "ON b.owner = $ACTIVE AND t.json LIKE '%\"user\":{\"id\":' || b.id || ',%'"
     )
     fun blockedTrackIds(): Flow<List<Long>>
 
@@ -445,8 +480,11 @@ interface NorppaDb {
         ScrobbleEntity::class,
         BlockedArtistEntity::class,
         LyricsEntity::class,
+        ActiveProfileEntity::class,
+        LikeEntity::class,
+        DownloadOwnerEntity::class,
     ],
-    version = 14,
+    version = 15,
     exportSchema = true,
 )
 abstract class NorppaDatabase : RoomDatabase() {
@@ -567,6 +605,33 @@ abstract class NorppaDatabase : RoomDatabase() {
                 )
             }
         }
+
+        /** Gives likes, plays and blocked artists an owner: [owner], who had the app to themselves until now. */
+        fun migration14To15(owner: Long) = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) = migrationTo15(owner).forEach(db::execSQL)
+        }
+
+        internal fun migrationTo15(owner: Long): List<String> = listOf(
+            "CREATE TABLE `active_profile` (`id` INTEGER NOT NULL, `owner` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+            "INSERT INTO active_profile VALUES (0, $owner)",
+            "CREATE TABLE `download_owner` (`owner` INTEGER NOT NULL, `trackId` INTEGER NOT NULL, PRIMARY KEY(`owner`, `trackId`))",
+            "CREATE TABLE `liked_track` (`owner` INTEGER NOT NULL, `trackId` INTEGER NOT NULL, " +
+                "`likedAt` INTEGER NOT NULL, PRIMARY KEY(`owner`, `trackId`))",
+            "INSERT INTO liked_track SELECT $owner, id, likedAt FROM track_cache WHERE liked = 1",
+            "CREATE TABLE `track_new` (`id` INTEGER NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, " +
+                "`artworkUrl` TEXT, `duration` INTEGER NOT NULL, `json` TEXT NOT NULL, PRIMARY KEY(`id`))",
+            "INSERT INTO track_new SELECT id, title, artist, artworkUrl, duration, json FROM track_cache",
+            "DROP TABLE track_cache",
+            "ALTER TABLE track_new RENAME TO track_cache",
+            "ALTER TABLE `play_history` ADD COLUMN `owner` INTEGER NOT NULL DEFAULT 0",
+            "UPDATE play_history SET owner = $owner",
+            "CREATE INDEX `index_play_history_owner_playedAt` ON `play_history` (`owner`, `playedAt`)",
+            "CREATE TABLE `blocked_new` (`owner` INTEGER NOT NULL, `id` INTEGER NOT NULL, `name` TEXT NOT NULL, " +
+                "`avatarUrl` TEXT, `blockedAt` INTEGER NOT NULL, PRIMARY KEY(`owner`, `id`))",
+            "INSERT INTO blocked_new SELECT $owner, id, name, avatarUrl, blockedAt FROM blocked_artist",
+            "DROP TABLE blocked_artist",
+            "ALTER TABLE blocked_new RENAME TO blocked_artist",
+        )
 
         /** Adds the scrobble queue and history. A new table: no existing row is touched. */
         val MIGRATION_11_12 = object : Migration(11, 12) {

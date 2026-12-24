@@ -2,12 +2,15 @@ package app.norppa.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 import app.norppa.data.local.NorppaDatabase
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.remote.AuthInterceptor
 import app.norppa.data.remote.RateLimit
 import app.norppa.data.remote.RateLimitInterceptor
 import app.norppa.data.remote.ServerRetryInterceptor
+import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.SoundCloudApi
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import dagger.Module
@@ -145,7 +148,7 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun database(@ApplicationContext context: Context): NorppaDatabase =
+    fun database(@ApplicationContext context: Context, session: SessionStore): NorppaDatabase =
         Room.databaseBuilder(context, NorppaDatabase::class.java, "norppa.db")
             .addMigrations(
                 NorppaDatabase.MIGRATION_1_2,
@@ -161,7 +164,12 @@ object AppModule {
                 NorppaDatabase.MIGRATION_11_12,
                 NorppaDatabase.MIGRATION_12_13,
                 NorppaDatabase.MIGRATION_13_14,
+                NorppaDatabase.migration14To15(owner = session.profile.value),
             )
+            .addCallback(object : RoomDatabase.Callback() {
+                override fun onOpen(db: SupportSQLiteDatabase) =
+                    db.execSQL("INSERT OR REPLACE INTO active_profile VALUES (0, ${session.profile.value})")
+            })
             .build()
 
     @Provides

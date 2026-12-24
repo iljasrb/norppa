@@ -77,7 +77,7 @@ class PlaylistViewModel @Inject constructor(
                 playlist = playlist,
                 tracks = tracks,
                 // Only your own playlists accept edits; system mixes and someone else's are read-only.
-                owned = playlist != null && playlist.user?.id == session.userId.value,
+                owned = playlist != null && playlist.user?.id == session.userId,
                 reposted = playlist != null && library.isPlaylistReposted(playlist.id),
                 liked = playlist != null && playlist.likeKey in library.likedPlaylistKeys.value,
             )
@@ -285,7 +285,7 @@ class CommentsViewModel @Inject constructor(
      */
     fun load(trackId: Long, total: Long, focus: Comment? = null) {
         val sort = if (focus != null) CommentSort.MOMENT else CommentSort.NEWEST
-        val fresh = trackId == loadedFor && !_state.value.failed &&
+        val fresh = trackId == loadedFor && !_state.value.failed && _state.value.myUserId == comments.myUserId &&
             System.currentTimeMillis() - loadedAt < REFRESH_AFTER_MS
         if (fresh) {
             _state.update {

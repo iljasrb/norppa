@@ -78,27 +78,25 @@ import kotlinx.coroutines.delay
 fun LoginScreen(
     onSignedIn: () -> Unit,
     onShown: () -> Unit,
+    /** Null on the first page of the app, which has nothing behind it. */
     onBack: (() -> Unit)? = null,
+    /** The session of the account in use ran out, and this is about that account. */
+    renewing: Boolean = false,
     viewModel: LoginViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val session = LocalSession.current
     var showWeb by rememberSaveable { mutableStateOf(onBack != null) }
-    var guest by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { onShown() }
-    LaunchedEffect(state.signedIn) {
-        if (state.signedIn) {
-            session.guest = guest
-            onSignedIn()
-        }
-    }
+    LaunchedEffect(showWeb) { if (showWeb) viewModel.prepare(renewing) }
+    LaunchedEffect(state.done) { if (state.done) onSignedIn() }
 
     Box(Modifier.fillMaxSize()) {
-        if (showWeb) {
+        if (showWeb && state.ready) {
             SoundCloudLoginWeb(
                 onClose = { showWeb = false },
-                rejectedToken = if (onBack != null) session.accessToken else null,
+                rejectedToken = if (renewing) session.accessToken else null,
                 onSession = { token, cookies ->
                     showWeb = false
                     viewModel.onSessionCaptured(token, cookies)
@@ -121,7 +119,7 @@ fun LoginScreen(
                         .height(108.dp)
                         .padding(bottom = 16.dp),
                 )
-                if (state.busy) {
+                if (state.busy || showWeb) {
                     BusyIndicator(24.dp)
                 } else {
                     Button(
@@ -130,14 +128,13 @@ fun LoginScreen(
                             .fillMaxWidth()
                             .width(280.dp),
                     ) {
-                        Text(if (onBack == null) "Sign in to SoundCloud" else "Sign in again")
+                        Text(if (renewing) "Sign in again" else "Sign in to SoundCloud")
                     }
                     TextButton(
                         onClick = {
                             if (onBack != null) {
                                 onBack()
                             } else {
-                                guest = true
                                 viewModel.browseAsGuest()
                             }
                         },

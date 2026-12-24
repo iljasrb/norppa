@@ -34,6 +34,7 @@ import app.norppa.ui.LocalSession
 import app.norppa.ui.theme.NorppaTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -58,6 +59,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // The bridge has to exist before the first like is tapped, and in a window, which Android requires.
         if (session.accessToken != null) lifecycleScope.launch { webBridge.attachAfterFirstFrame(this@MainActivity) }
+        lifecycleScope.launch {
+            session.loggedIn.drop(1).collect { if (it) webBridge.attach(this@MainActivity) }
+        }
 
         // A restored activity is on the screen it was on when it died; opening its link again would
         // throw that away. Only the intent that actually started this process is followed.
@@ -92,7 +96,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                     AppRoot(
                         startSignedIn = session.accessToken != null,
-                        startAsGuest = session.guest,
+                        startAsGuest = session.sessions.value.guest,
                         link = currentLink,
                         onLoginScreenShown = { webBridge.attach(this@MainActivity) },
                         // Dropping the address keeps a second tap on the same link a new request:

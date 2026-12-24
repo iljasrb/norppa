@@ -3,8 +3,10 @@ package app.norppa.ui.screens
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.exoplayer.offline.Download
+import app.norppa.data.Accounts
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.remote.SessionStore
+import app.norppa.data.remote.Sessions
 import app.norppa.data.remote.attempt
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.MusicRepository
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -63,6 +66,7 @@ class LibraryViewModel @Inject constructor(
     private val library: LibraryRepository,
     private val music: MusicRepository,
     private val session: SessionStore,
+    private val accounts: Accounts,
     private val downloads: DownloadRepository,
     private val db: NorppaDb,
 ) : ViewModel() {
@@ -70,9 +74,9 @@ class LibraryViewModel @Inject constructor(
     private val _state = MutableStateFlow(
         LibraryUiState(
             signedIn = session.accessToken != null,
-            userId = session.userId.value,
-            username = session.username,
-            avatarUrl = session.avatarUrl,
+            userId = session.userId,
+            username = session.sessions.value.active?.username,
+            avatarUrl = session.sessions.value.active?.avatarUrl,
         )
     )
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
@@ -106,16 +110,19 @@ class LibraryViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            session.loggedIn.collect { signedIn ->
+            session.sessions.map { it.active }.collect { account ->
                 _state.update {
                     it.copy(
-                        signedIn = signedIn,
-                        username = session.username,
-                        avatarUrl = session.avatarUrl,
+                        signedIn = account != null,
+                        userId = account?.id,
+                        username = account?.username,
+                        avatarUrl = account?.avatarUrl,
                     )
                 }
-                sync(force = false)
             }
+        }
+        viewModelScope.launch {
+            session.profile.collectLatest { sync(force = false) }
         }
         // The listening history lives on this device, so its card is filled without a network call.
         viewModelScope.launch {
@@ -155,8 +162,7 @@ class LibraryViewModel @Inject constructor(
             }
         }
         launch {
-            val profile = attempt { music.me() } ?: return@launch
-            _state.update { it.copy(username = profile.username, avatarUrl = profile.avatar_url ?: it.avatarUrl) }
+            attempt { music.me() }
         }
         launch {
             val playlists = attempt { library.myPlaylists(force) }
@@ -176,11 +182,16 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    fun logout(onDone: () -> Unit) {
+    val sessions: StateFlow<Sessions> = session.sessions
+
+    fun switchTo(profile: Long) = accounts.switchTo(profile)
+
+    /** [onNobody] when that was the last account. */
+    fun signOut(profile: Long, erase: Boolean, onNobody: () -> Unit) {
+        val left = accounts.signOut(profile, erase)
         viewModelScope.launch {
-            library.logout()
-            _state.value = LibraryUiState(signedIn = false)
-            onDone()
+            left.join()
+            if (sessions.value.accounts.isEmpty()) onNobody()
         }
     }
 }

@@ -3,6 +3,7 @@ package app.norppa.data.repo
 import android.util.Log
 import app.norppa.data.DiagnosticEvent
 import app.norppa.data.EventLog
+import app.norppa.data.local.LikeEntity
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
@@ -108,7 +109,7 @@ class LibraryRepository @Inject constructor(
      * the offline library, and a restart costs one request to re-learn.
      */
     suspend fun syncReposts(force: Boolean = false) = withContext(Dispatchers.IO) {
-        val me = session.userId.value ?: return@withContext
+        val me = session.userId ?: return@withContext
         val startedAt = System.currentTimeMillis()
         if (!force && startedAt - lastRepostSync < 10 * 60_000L) return@withContext
         var page = runCatching { api.myRepostedTrackIds() }.getOrNull() ?: return@withContext
@@ -120,12 +121,12 @@ class LibraryRepository @Inject constructor(
             page = runCatching { api.nextIds(next) }.getOrNull() ?: break
             ids += page.collection
         }
-        if (ids.isNotEmpty()) _repostedIds.value = ids
+        if (ids.isNotEmpty() && session.userId == me) _repostedIds.value = ids
     }
 
     /** Pull the server's like list into Room so the UI can show hearts before the network answers. */
     suspend fun syncLikes(force: Boolean = false) = withContext(Dispatchers.IO) {
-        val me = session.userId.value ?: return@withContext
+        val me = session.userId ?: return@withContext
         // One pull per half hour. The documented budget for like lists is 500 requests per 24 h and
         // one pull is up to five pages, so syncing on every Library visit would spend it by lunch.
         val startedAt = System.currentTimeMillis()
@@ -140,6 +141,7 @@ class LibraryRepository @Inject constructor(
             page = runCatching { api.nextLikes(next) }.getOrNull() ?: break
             remote += page.collection
         }
+        if (session.userId != me) return@withContext
         val playlists = remote.mapNotNull { it.playlist ?: it.system_playlist }.distinctBy { it.likeKey }
         _likedPlaylists.value = playlists
         _likedPlaylistKeys.update { it + playlists.map(Playlist::likeKey) }
@@ -148,38 +150,41 @@ class LibraryRepository @Inject constructor(
         // Like order is the order you liked things, so take the timestamp the server keeps for each
         // like instead of stamping the whole list with "now" (which flattened the order into
         // insertion order and read as oldest-first).
-        val known = db.likedStamps().associate { it.id to it.likedAt }
+        val known = db.likedStampsOf(me).associate { it.id to it.likedAt }
         val now = System.currentTimeMillis()
-        remote.forEach { item ->
-            val trackId = item.track?.id ?: return@forEach
-            val at = likeTime(item.created_at) ?: known[trackId] ?: now
-            db.setLiked(trackId, true, at)
-        }
+        db.putLikes(
+            remote.mapNotNull { item ->
+                val trackId = item.track?.id ?: return@mapNotNull null
+                LikeEntity(me, trackId, likeTime(item.created_at) ?: known[trackId] ?: now)
+            },
+        )
         // The like list lags the write by seconds to minutes, so a track liked while this pull was
         // in flight would otherwise be un-liked locally by a snapshot that predates it. Only drop
         // likes that are old enough to have shown up in a server-side list by now.
         val staleBefore = startedAt - LIKE_SYNC_GRACE_MS
-        db.likedStamps()
+        db.likedStampsOf(me)
             .filter { it.id !in ids && it.likedAt < staleBefore }
-            .forEach { db.setLiked(it.id, false, 0L) }
+            .chunked(500)
+            .forEach { gone -> db.deleteLikes(me, gone.map { it.id }) }
         // The liked set is what smart scrobbling learns from, so a sync invalidates what it learned.
         normalizer.invalidate()
     }
 
     /** Which playlists are liked, all of them in two calls, so a heart is right before it is tapped. */
     suspend fun syncPlaylistLikes() = withContext(Dispatchers.IO) {
-        if (session.accessToken == null) return@withContext
+        val me = session.userId ?: return@withContext
         val startedAt = System.currentTimeMillis()
         if (startedAt - lastPlaylistLikeSync < 10 * 60_000L) return@withContext
         val ids = attempt { api.myLikedPlaylistIds() } ?: return@withContext
         lastPlaylistLikeSync = startedAt
         val urns = attempt { api.myLikedSystemPlaylistUrns() }?.collection.orEmpty()
+        if (session.userId != me) return@withContext
         _likedPlaylistKeys.update { it + ids.collection.map(::playlistUrn) + urns }
     }
 
     /** Like a playlist, an album or a mix, or take it back. Optimistic like [setLiked]. */
     suspend fun setPlaylistLiked(playlist: Playlist, liked: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val me = session.userId.value ?: return@withContext false
+        val me = session.userId ?: return@withContext false
         val urn = playlist.likeKey
         val path = "https://api-v2.soundcloud.com/users/$me/" +
             if (playlist.isSystem) "system_playlist_likes/$urn" else "playlist_likes/${playlist.id}"
@@ -202,7 +207,7 @@ class LibraryRepository @Inject constructor(
         } ?: 0
         logRoute("plain", method, path, viaPlain)
         val ok = accepted(viaPlain) || run {
-            val viaBridge = attempt { webBridge.request(method, path) }
+            val viaBridge = if (session.userId == me) attempt { webBridge.request(method, path) } else null
             val landed = viaBridge != null && accepted(viaBridge.code)
             if (!landed) debugRefusal(method, path, viaBridge)
             landed
@@ -224,13 +229,15 @@ class LibraryRepository @Inject constructor(
      * Returns the state we ended up in.
      */
     suspend fun setLiked(track: Track, liked: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val me = session.userId.value ?: return@withContext false
+        val me = session.userId ?: return@withContext false
         music.cacheTracks(listOf(track))
         // Remember the stamp the row carried: a rollback must restore it exactly, because likes
         // are ordered by likedAt and re-stamping with now would jump a refused unlike to the top
         // of the Newest-first list.
-        val previousLikedAt = db.likedAt(track.id)
-        db.setLiked(track.id, liked, System.currentTimeMillis())
+        val previousLikedAt = db.likedAt(me, track.id)
+        suspend fun store(likedAt: Long?) =
+            if (likedAt != null) db.putLikes(listOf(LikeEntity(me, track.id, likedAt))) else db.deleteLikes(me, listOf(track.id))
+        store(if (liked) System.currentTimeMillis() else null)
 
         val path = "https://api-v2.soundcloud.com/users/$me/track_likes/${track.id}"
         val method = if (liked) "PUT" else "DELETE"
@@ -255,7 +262,7 @@ class LibraryRepository @Inject constructor(
                 if (accepted(viaPlain)) {
                     true
                 } else {
-                    val viaBridge = attempt { webBridge.request(method, path) }
+                    val viaBridge = if (session.userId == me) attempt { webBridge.request(method, path) } else null
                     if (viaBridge != null && accepted(viaBridge.code)) true
                     else {
                         debugRefusal(method, path, viaBridge)
@@ -264,8 +271,8 @@ class LibraryRepository @Inject constructor(
                 }
             }
         }
-        val ok = writeWithRetries { once() }
-        if (!ok) db.setLiked(track.id, !liked, previousLikedAt ?: 0L)
+        val ok = once()
+        if (!ok) store(previousLikedAt)
         normalizer.invalidate()
         ok
     }
@@ -278,18 +285,6 @@ class LibraryRepository @Inject constructor(
         val why = bridge?.let { "${it.code} ${it.body.take(160)}" } ?: "no bridge"
         Log.w(TAG, "$method ${path.substringAfter("soundcloud.com")} refused: $why")
     }
-
-    /**
-     * Runs one write.
-     *
-     * There is exactly one attempt per rung and no sleep between them. The edge's refusal is not a
-     * timing problem — measured: the same `PUT` is refused seconds after a page load, right after a
-     * cookie and storage wipe, and from three different clients on the same network, all with the same
-     * `initialCid`. So the useful answer to a refusal is the check the bridge puts on screen, not a
-     * retry that spends another refusal. If nothing lands, the caller's optimistic state rolls back and
-     * the tap shows as not saved, which is the truth.
-     */
-    private suspend fun writeWithRetries(attempt: suspend () -> Boolean): Boolean = attempt()
 
     /**
      * What the plain client answered for a write. The bridge writes its own answer into the export
@@ -328,7 +323,7 @@ class LibraryRepository @Inject constructor(
         reposted: Boolean,
         caption: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        session.userId.value ?: return@withContext false
+        val me = session.userId ?: return@withContext false
         val path = "https://api-v2.soundcloud.com/me/track_reposts/${track.id}"
         val method = if (reposted) "PUT" else "DELETE"
         fun accepted(code: Int): Boolean = code in 200..299 || (!reposted && code == 404)
@@ -346,7 +341,7 @@ class LibraryRepository @Inject constructor(
                 if (accepted(viaPlain)) {
                     true
                 } else {
-                    val viaBridge = attempt { webBridge.request(method, path) }
+                    val viaBridge = if (session.userId == me) attempt { webBridge.request(method, path) } else null
                     if (viaBridge != null && accepted(viaBridge.code)) true
                     else {
                         debugRefusal(method, path, viaBridge)
@@ -355,7 +350,7 @@ class LibraryRepository @Inject constructor(
                 }
             }
         }
-        val ok = writeWithRetries { once() }
+        val ok = once()
         if (ok && reposted) {
             caption?.trim()?.takeIf { it.isNotEmpty() }?.let { line ->
                 val captionPath = "$path/caption"
@@ -369,14 +364,14 @@ class LibraryRepository @Inject constructor(
             }
             music.cacheTracks(listOf(track))
         }
-        if (!ok) _repostedIds.update { if (reposted) it - track.id else it + track.id }
+        if (!ok && session.userId == me) _repostedIds.update { if (reposted) it - track.id else it + track.id }
         ok
     }
 
     /** A playlist, or an album — which is a playlist with `is_album`, and reposts the same way. */
     suspend fun setPlaylistReposted(playlist: Playlist, reposted: Boolean): Boolean =
         withContext(Dispatchers.IO) {
-            session.userId.value ?: return@withContext false
+            val me = session.userId ?: return@withContext false
             val path = "https://api-v2.soundcloud.com/me/playlist_reposts/${playlist.id}"
             val method = if (reposted) "PUT" else "DELETE"
             fun accepted(code: Int): Boolean = code in 200..299 || (!reposted && code == 404)
@@ -391,7 +386,7 @@ class LibraryRepository @Inject constructor(
             val ok = when {
                 accepted(viaPlain) -> true
                 else -> {
-                    val viaBridge = attempt { webBridge.request(method, path) }
+                    val viaBridge = if (session.userId == me) attempt { webBridge.request(method, path) } else null
                     if (viaBridge != null && accepted(viaBridge.code)) true
                     else {
                         debugRefusal(method, path, viaBridge)
@@ -434,6 +429,7 @@ class LibraryRepository @Inject constructor(
      * `me/followings/{id}` creates a follow, `DELETE` on the same path removes it.
      */
     suspend fun follow(targetUserId: Long, follow: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val me = session.userId ?: return@withContext false
         val method = if (follow) "POST" else "DELETE"
         val path = "https://api-v2.soundcloud.com/me/followings/$targetUserId"
         // Unfollowing someone you do not follow is the state we wanted, so 404 counts as done.
@@ -446,7 +442,7 @@ class LibraryRepository @Inject constructor(
             // See [setLiked]: the plain client is the route that works, and the WebView only gets the
             // write once that route has refused it.
             else -> {
-                val viaBridge = attempt { webBridge.request(method, path) }
+                val viaBridge = if (session.userId == me) attempt { webBridge.request(method, path) } else null
                 if (viaBridge != null && accepted(viaBridge.code)) true
                 else {
                     debugRefusal(method, path, viaBridge)
@@ -467,7 +463,7 @@ class LibraryRepository @Inject constructor(
 
     /** [force] is the pull. Otherwise Library and the add-to-playlist dialog share one answer. */
     suspend fun myPlaylists(force: Boolean = false): List<Playlist> {
-        val me = session.userId.value ?: return emptyList()
+        val me = session.userId ?: return emptyList()
         if (force) mine.forget()
         return mine.get("playlists/$me", MY_PLAYLISTS_TTL_MS) { readMyPlaylists(me) }.orEmpty()
     }
@@ -614,18 +610,14 @@ class LibraryRepository @Inject constructor(
             BridgeResponse(response.code(), attempt { response.body()?.string() }.orEmpty())
         } ?: BridgeResponse(0, "playlist_fallback_failed")
 
-    suspend fun logout() {
-        // Order matters: drop the WebView's own session first, then the app's, so nothing can be
-        // re-adopted from the browser's cookies on the way out.
-        runCatching { webBridge.clearSession() }
-        session.clear()
-        _likedIds.value = emptySet()
+    /** Another account sees other things. What Room keeps follows by itself. */
+    fun forgetAccount() {
         _likedPlaylistKeys.value = emptySet()
         _likedPlaylists.value = null
         _repostedIds.value = emptySet()
         repostedPlaylists.value = emptySet()
+        // Its lists have not been read yet, whatever the clock says.
         lastPlaylistLikeSync = 0L
-        // The next account's lists have not been read yet, whatever the clock says.
         lastLikeSync = 0L
         lastRepostSync = 0L
         mine.forget()

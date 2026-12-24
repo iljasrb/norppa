@@ -2,35 +2,51 @@ package app.norppa.ui.screens
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import app.norppa.data.remote.SessionStore
+import app.norppa.data.Accounts
 import app.norppa.data.remote.attempt
-import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.MusicRepository
-import app.norppa.di.ApplicationScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class LoginUiState(
     val busy: Boolean = false,
-    val signedIn: Boolean = false,
+    /** The page may be shown: nobody else's session is in it. */
+    val ready: Boolean = false,
+    val done: Boolean = false,
     val error: String? = null,
 )
 
 @HiltViewModel
 class LoginViewModel @Inject constructor(
-    private val session: SessionStore,
     private val music: MusicRepository,
-    private val library: LibraryRepository,
-    @ApplicationScope private val scope: CoroutineScope,
+    private val accounts: Accounts,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(LoginUiState())
     val state: StateFlow<LoginUiState> = _state.asStateFlow()
+
+    private var prepared = false
+
+    /** [renewing] an account keeps its web page as it is, which may still know who it is. */
+    fun prepare(renewing: Boolean) {
+        if (_state.value.ready) return
+        viewModelScope.launch {
+            if (!renewing) {
+                prepared = true
+                accounts.prepareSignIn().join()
+            }
+            _state.update { it.copy(ready = true) }
+        }
+    }
+
+    override fun onCleared() {
+        if (prepared && !_state.value.done) accounts.cancelSignIn()
+    }
 
     /**
      * Called when the login WebView hands over the session it just created. The token is the same
@@ -39,20 +55,21 @@ class LoginViewModel @Inject constructor(
     fun onSessionCaptured(token: String, cookies: String?) {
         if (token.length < 20 || _state.value.busy) return
         viewModelScope.launch {
-            _state.value = LoginUiState(busy = true)
+            _state.update { it.copy(busy = true, error = null) }
             val profile = attempt { music.me(token) }
             if (profile == null) {
-                _state.value = LoginUiState(error = "Could not sign in to SoundCloud. Try again.")
+                _state.update { it.copy(busy = false, error = "Could not sign in to SoundCloud. Try again.") }
             } else {
-                session.cookies = cookies?.takeIf { it.isNotBlank() }
-                session.accessToken = token
-                _state.value = LoginUiState(signedIn = true)
-                scope.launch { library.syncLikes(force = true) }
+                accounts.signedIn(profile, token, cookies).join()
+                _state.update { it.copy(done = true) }
             }
         }
     }
 
     fun browseAsGuest() {
-        _state.value = _state.value.copy(signedIn = true)
+        viewModelScope.launch {
+            accounts.browseAsGuest().join()
+            _state.update { it.copy(done = true) }
+        }
     }
 }

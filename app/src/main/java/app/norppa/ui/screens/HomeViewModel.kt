@@ -66,10 +66,10 @@ class HomeViewModel @Inject constructor(
         }
         viewModelScope.launch { lastPlayed.last.collect { rebuild() } }
         viewModelScope.launch {
-            db.recentlyPlayed().collect { entities ->
+            db.recentHistory(RECENTS).collect { rows ->
                 localRecents = withContext(Dispatchers.Default) {
-                    entities.mapNotNull { entity ->
-                        music.decodeCached(entity)?.let { PlayedTrack(it, entity.playedAt) }
+                    rows.mapNotNull { row ->
+                        music.decodeCached(row.track)?.let { PlayedTrack(it, row.playedAt) }
                     }
                 }
                 rebuild()
@@ -176,7 +176,7 @@ class HomeViewModel @Inject constructor(
                 Shelf(
                     key = if (useDevice) "device-recents" else "server-recents",
                     title = "Recently played",
-                    tracks = recents.take(20).map { it.track },
+                    tracks = recents.take(RECENTS).map { it.track },
                 ),
             )
         }
@@ -209,6 +209,7 @@ class HomeViewModel @Inject constructor(
     }
 }
 
+private const val RECENTS = 20
 private const val URN_RECENTS = "soundcloud:selections:recently-played"
 
 /** The sections of SoundCloud's home this app keeps, in the order the server sends them. */

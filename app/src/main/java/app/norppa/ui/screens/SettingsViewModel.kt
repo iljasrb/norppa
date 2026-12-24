@@ -10,11 +10,13 @@ import app.norppa.data.Release
 import app.norppa.data.SettingsStore
 import app.norppa.data.UpdateCheck
 import app.norppa.data.local.BlockedArtistEntity
+import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.repo.StreamQuota
 import app.norppa.data.repo.StreamUsage
 import app.norppa.data.scrobble.ScrobbleAccount
 import app.norppa.data.scrobble.ScrobbleAccountStore
+import app.norppa.playback.DownloadRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.IOException
 import javax.inject.Inject
@@ -35,6 +37,8 @@ class SettingsViewModel @Inject constructor(
     private val eventLog: EventLog,
     private val blocked: BlockedArtists,
     private val updates: UpdateCheck,
+    private val downloads: DownloadRepository,
+    session: SessionStore,
 ) : ViewModel() {
     val stationMode: StateFlow<Boolean> = settings.stationMode
     val continueAfterQueue: StateFlow<Boolean> = settings.continueAfterQueue
@@ -58,6 +62,15 @@ class SettingsViewModel @Inject constructor(
     fun setTimedComments(enabled: Boolean) = settings.setTimedComments(enabled)
     fun setTracklists(enabled: Boolean) = settings.setTracklists(enabled)
     fun setUpdateCheck(enabled: Boolean) = settings.setUpdateCheck(enabled)
+
+    val separateDownloads: StateFlow<Boolean> = settings.separateDownloads
+
+    /** With nobody signed in there is nothing to keep apart. */
+    val hasAccounts: Boolean = session.sessions.value.accounts.isNotEmpty()
+
+    fun setSeparateDownloads(enabled: Boolean) {
+        viewModelScope.launch { downloads.setSeparate(enabled) }
+    }
 
     fun unblock(id: Long) {
         viewModelScope.launch { blocked.unblock(id) }

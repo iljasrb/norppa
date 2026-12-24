@@ -31,7 +31,7 @@ internal fun webSession(rejectedToken: String?, cookiesFor: (String) -> String?)
             ?.let { WebSession(it, withoutRefreshToken(cookies.orEmpty())) }
     }
 
-/** The refresh token belongs to the web page alone; the app neither stores it nor sends it anywhere. */
+/** The refresh token belongs to the web page alone: only [CookieVault] keeps it, and only the page gets it back. */
 private fun withoutRefreshToken(cookies: String): String = cookies
     .split(';')
     .map(String::trim)
@@ -42,7 +42,7 @@ private fun withoutRefreshToken(cookies: String): String = cookies
 internal fun carriesWebSession(scheme: String?, host: String?): Boolean =
     scheme == "https" && host in WEB_API_HOSTS
 
-private val WEB_ORIGINS = listOf("https://m.soundcloud.com", "https://soundcloud.com")
+internal val WEB_ORIGINS = listOf("https://m.soundcloud.com", "https://soundcloud.com")
 
 /** The desktop site calls `api-v2`, the mobile site `api-mobi`, and both call `graph`. */
 private val WEB_API_HOSTS = setOf("api-v2.soundcloud.com", "api-mobi.soundcloud.com", "graph.soundcloud.com")

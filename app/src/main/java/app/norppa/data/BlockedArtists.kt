@@ -4,6 +4,7 @@ import app.norppa.data.local.BlockedArtistEntity
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Track
 import app.norppa.data.model.User
+import app.norppa.data.remote.SessionStore
 import app.norppa.di.ApplicationScope
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.stateIn
 @Singleton
 class BlockedArtists @Inject constructor(
     private val db: NorppaDb,
+    private val session: SessionStore,
     @ApplicationScope scope: CoroutineScope,
 ) {
     val artists: StateFlow<List<BlockedArtistEntity>> =
@@ -32,7 +34,7 @@ class BlockedArtists @Inject constructor(
     fun allows(track: Track): Boolean = track.user?.id !in ids.value
 
     suspend fun block(user: User) =
-        db.blockArtist(BlockedArtistEntity(user.id, user.username, user.avatar_url, System.currentTimeMillis()))
+        db.blockArtist(BlockedArtistEntity(session.profile.value, user.id, user.username, user.avatar_url, System.currentTimeMillis()))
 
-    suspend fun unblock(id: Long) = db.unblockArtist(id)
+    suspend fun unblock(id: Long) = db.unblockArtist(session.profile.value, id)
 }
