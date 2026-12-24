@@ -39,7 +39,7 @@ fun PlaylistGrid(playlists: List<Playlist>, empty: String, bottom: Dp, onOpen: (
             Column(Modifier.animateItem().springyClickable { onOpen(playlist.routeKey) }) {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     // A playlist without a cover of its own goes by its first track's.
-                    val cover = playlist.artwork_url ?: playlist.tracks?.firstNotNullOfOrNull { it.artwork_url }
+                    val cover = playlist.coverUrl
                     Artwork(cover, maxWidth, radius = Dimens.shelfCorner)
                 }
                 Text(
