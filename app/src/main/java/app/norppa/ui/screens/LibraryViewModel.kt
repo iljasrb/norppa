@@ -11,7 +11,6 @@ import app.norppa.data.repo.MusicRepository
 import app.norppa.data.stats.Activity
 import app.norppa.data.stats.SmartMix
 import app.norppa.data.stats.StatsRange
-import app.norppa.data.stats.ranked
 import app.norppa.playback.DownloadRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -52,8 +51,6 @@ data class LibraryUiState(
     val historyCount: Int = 0,
     val historyCovers: List<String?> = emptyList(),
     val week: Activity? = null,
-    /** Who was played most this week. */
-    val weekArtist: String? = null,
     val followingCount: Int? = null,
     val followingCovers: List<String?> = emptyList(),
 )
@@ -102,13 +99,10 @@ class LibraryViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            db.plays().conflate().collect { plays ->
-                val (week, artist) = withContext(Dispatchers.Default) {
-                    val stats = listeningStats(plays)
-                    stats.activity(StatsRange.WEEK) to
-                        stats.plays(StatsRange.WEEK).ranked { it.artist }.firstOrNull()?.item?.artist
-                }
-                _state.update { it.copy(week = week, weekArtist = artist) }
+            // Eight days always hold the current week, whichever day it starts on.
+            db.plays(since = System.currentTimeMillis() - 8 * 24 * 60 * 60_000L).distinctUntilChanged().conflate().collect { plays ->
+                val week = withContext(Dispatchers.Default) { listeningStats(plays).activity(StatsRange.WEEK) }
+                _state.update { it.copy(week = week) }
             }
         }
         viewModelScope.launch {
@@ -130,16 +124,11 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch {
             db.historyCovers().collect { covers -> _state.update { it.copy(historyCovers = covers) } }
         }
-        // Room already keeps likes newest-first; the hub only needs the count and a few covers.
         viewModelScope.launch {
-            db.likedTracks().collect { entities ->
-                _state.update {
-                    it.copy(
-                        likedCount = entities.size,
-                        likedCovers = entities.take(4).map { entity -> entity.artworkUrl },
-                    )
-                }
-            }
+            db.likedCount().collect { count -> _state.update { it.copy(likedCount = count) } }
+        }
+        viewModelScope.launch {
+            db.likedCovers().collect { covers -> _state.update { it.copy(likedCovers = covers) } }
         }
     }
 
