@@ -84,7 +84,7 @@ fun OwnTracksScreen(onBack: () -> Unit, viewModel: OwnTracksViewModel = hiltView
     val tracks = loaded.orEmpty()
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
-    val playbackState by playback.state.collectAsStateWithLifecycle()
+    val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
     val tag = viewModel.tag
     LazyColumn(

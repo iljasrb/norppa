@@ -60,7 +60,7 @@ fun DownloadsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
-    val playbackState by playback.state.collectAsStateWithLifecycle()
+    val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
     val done = state.items.count { it.download.state == Download.STATE_COMPLETED }
     // Only what is actually on disk can be played from here; a half-finished download has nothing

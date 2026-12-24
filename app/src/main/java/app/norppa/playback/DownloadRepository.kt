@@ -19,11 +19,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -52,6 +54,7 @@ class DownloadRepository @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
+    private val changes = MutableStateFlow(0)
     private val _pending = MutableStateFlow<Set<Long>>(emptySet())
 
     /** Tracks whose stream is still being resolved, before Media3 knows about the download. */
@@ -67,11 +70,13 @@ class DownloadRepository @Inject constructor(
                 download: Download,
                 finalException: Exception?,
             ) {
+                changes.update { it + 1 }
                 if (download.state == Download.STATE_COMPLETED) register(download)
                 else download.request.id.toLongOrNull()?.let(music::forgetDownload)
             }
 
             override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
+                changes.update { it + 1 }
                 download.request.id.toLongOrNull()?.let(music::forgetDownload)
             }
         })
@@ -94,10 +99,14 @@ class DownloadRepository @Inject constructor(
         )
     }
 
+    /** Read again when Media3 reports a change, and once a second for the progress of a running download. */
     fun downloads(): Flow<List<Download>> = flow {
         while (true) {
-            emit(readAll())
-            delay(1000)
+            val seen = changes.value
+            val all = readAll()
+            emit(all)
+            val wait = if (all.any { !it.isTerminalState }) 1_000L else Long.MAX_VALUE
+            withTimeoutOrNull(wait) { changes.first { it != seen } }
         }
     }
 

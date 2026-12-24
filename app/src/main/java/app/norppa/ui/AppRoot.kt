@@ -26,6 +26,8 @@ import app.norppa.ui.components.LocalPageScope
 import app.norppa.ui.components.isWide
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
@@ -92,7 +94,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
@@ -129,7 +130,6 @@ import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.LinkTarget
 import app.norppa.data.stats.SmartMix
 import app.norppa.playback.PlaybackConnection
-import app.norppa.playback.PlaybackUiState
 import app.norppa.ui.components.AddToPlaylistDialog
 import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.BottomSheet
@@ -252,7 +252,10 @@ fun AppRoot(
 ) {
     val nav = rememberNavController()
     val playback = LocalPlayback.current
-    val playbackState by playback.state.collectAsStateWithLifecycle()
+    val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
+    val notice by remember(playback) {
+        playback.state.map { it.message to it.undo }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(null to null)
 
     val start = rememberSaveable { if (startSignedIn || startAsGuest) "home" else "login" }
     val backStack by nav.currentBackStackEntryAsState()
@@ -337,9 +340,9 @@ fun AppRoot(
         )
         if (result == SnackbarResult.ActionPerformed) nav.navigate("reauth") { launchSingleTop = true }
     }
-    LaunchedEffect(playbackState.message, playbackState.undo) {
-        val message = playbackState.message ?: return@LaunchedEffect
-        val undo = playbackState.undo?.takeIf { it.message == message }
+    LaunchedEffect(notice) {
+        val message = notice.first ?: return@LaunchedEffect
+        val undo = notice.second?.takeIf { it.message == message }
         val result = snackbarHostState.showSnackbar(
             message = message,
             actionLabel = undo?.let { "Undo" },
@@ -619,7 +622,7 @@ fun AppRoot(
                                 onClick = { state.expandSoft() },
                             ) {
                                 NowPlayingBarContent(
-                                    state = playbackState,
+                                    playback = playback,
                                     onToggle = playback::togglePlayPause,
                                     onNext = playback::next,
                                     onPrevious = playback::skipToPrevious,
@@ -908,13 +911,14 @@ private fun NavGraphBuilder.page(route: String, content: @Composable () -> Unit)
  */
 @Composable
 private fun NowPlayingBarContent(
-    state: PlaybackUiState,
+    playback: PlaybackConnection,
     onToggle: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     canGoForward: () -> Boolean,
     canGoBack: () -> Boolean,
 ) {
+    val state by playback.state.collectAsStateWithLifecycle()
     val tracks = state.neighbours() ?: return
     val fraction = if (state.durationMs > 0) {
         (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)

@@ -43,7 +43,7 @@ fun ProfileListScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
-    val playbackState by playback.state.collectAsStateWithLifecycle()
+    val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
 
     LazyColumn(
