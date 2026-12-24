@@ -311,7 +311,6 @@ private fun ProfileHeader(
         Row(Modifier.padding(vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
             Figure(formatCount(user?.followers_count), "Followers")
             Figure(formatCount(user?.followings_count), "Following")
-            Figure(formatCount(state.trackCount.toLong()), "Tracks")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!state.isMine && user != null) {

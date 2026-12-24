@@ -287,9 +287,8 @@ internal fun SleepTimerSheet(
                     },
                     style = MaterialTheme.typography.displaySmall,
                 )
-                Text(
-                    if (chosen.byTracks) "The one playing counts."
-                    else "Until " + DateFormat.getTimeFormat(context).format(Date(System.currentTimeMillis() + chosen.minutes * 60_000L)),
+                if (!chosen.byTracks) Text(
+                    "Until " + DateFormat.getTimeFormat(context).format(Date(System.currentTimeMillis() + chosen.minutes * 60_000L)),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -99,12 +99,14 @@ fun ScrobblingScreen(
                 }
                 ListItem(
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    supportingContent = {
-                        Text(
-                            accountStatus(account),
-                            color = if (account.error != null) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    supportingContent = accountStatus(account)?.let { status ->
+                        {
+                            Text(
+                                status,
+                                color = if (account.error != null) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     },
                     trailingContent = {
                         if (account.connected) {
@@ -162,9 +164,9 @@ fun ScrobblingScreen(
     }
 }
 
-private fun accountStatus(account: ScrobbleAccount): String {
+private fun accountStatus(account: ScrobbleAccount): String? {
     account.error?.let { return it }
-    if (!account.connected) return "Not connected"
+    if (!account.connected) return null
     val connected = account.username?.let { "Connected as $it" } ?: "Connected"
     return if (account.enabled) connected else "$connected · Paused"
 }

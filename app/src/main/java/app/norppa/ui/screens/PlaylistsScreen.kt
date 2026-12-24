@@ -262,7 +262,7 @@ fun PlaylistsScreen(
             all.isEmpty() -> item { EmptyState(if (showLiked) "No liked playlists or albums" else "No playlists") }
             playlists.isEmpty() -> item { EmptyState("No playlists match your search") }
             else -> items(playlists, key = { it.likeKey }) { playlist ->
-                PlaylistRow(playlist, itemMotion()) { actions.openPlaylist(playlist.routeKey) }
+                PlaylistRow(playlist, itemMotion(), showOwner = showLiked) { actions.openPlaylist(playlist.routeKey) }
             }
         }
     }

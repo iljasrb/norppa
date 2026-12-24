@@ -357,7 +357,7 @@ fun countLabel(count: Int, noun: String): String = if (count == 1) "1 $noun" els
 fun trackCountLabel(count: Int): String = countLabel(count, "track")
 
 @Composable
-fun PlaylistRow(playlist: Playlist, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun PlaylistRow(playlist: Playlist, modifier: Modifier = Modifier, showOwner: Boolean = true, onClick: () -> Unit) {
     val link = rememberCoverLink(playlistCover(playlist.routeKey), playlist.artwork_url, Dimens.thumbnail, Dimens.thumbnailRadius)
     Row(
         modifier
@@ -375,7 +375,7 @@ fun PlaylistRow(playlist: Playlist, modifier: Modifier = Modifier, onClick: () -
             Text(
                 buildString {
                     append(trackCountLabel(playlist.track_count))
-                    playlist.user?.username?.let { append("  ·  ").append(it) }
+                    if (showOwner) playlist.user?.username?.let { append("  ·  ").append(it) }
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

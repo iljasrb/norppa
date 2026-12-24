@@ -30,9 +30,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -57,12 +54,6 @@ data class PlayableStream(
 ) {
     val isDrm: Boolean get() = licenseUri != null
 }
-
-/** What SoundCloud says is left of the stream quota, read from the headers of the last stream call. */
-data class StreamQuota(val limit: Int, val remaining: Int, val resetEpochSeconds: Long)
-
-/** Stream traffic since the app started: what was asked for, and what the cache answered. */
-data class StreamUsage(val lookups: Int = 0, val cacheHits: Int = 0)
 
 /** One play: the track, and when it was played. Two sources of them are merged for Home's shelf. */
 data class PlayedTrack(val track: Track, val playedAt: Long)
@@ -133,18 +124,6 @@ class MusicRepository @Inject constructor(
      * track is one wasted request each time.
      */
     private val presetScore = ConcurrentHashMap<String, Int>()
-
-    private val _quota = MutableStateFlow<StreamQuota?>(null)
-
-    /**
-     * Latest `X-Ratelimit-*` from the stream endpoint; null until the first response carries them.
-     * api-v2 does not currently send them (they belong to the public API's documented routes), so the
-     * app measures its own traffic instead of pretending to know the server's count.
-     */
-    val streamQuota: StateFlow<StreamQuota?> = _quota.asStateFlow()
-
-    private val _usage = MutableStateFlow(StreamUsage())
-    val streamUsage: StateFlow<StreamUsage> = _usage.asStateFlow()
 
     /** Set when SoundCloud answers 429; while it is in the future, no stream call is attempted. */
     @Volatile private var rateLimitedUntil = 0L
@@ -415,7 +394,6 @@ class MusicRepository @Inject constructor(
         if (!track.isDrm) {
             streams[track.id]?.let { cached ->
                 if (cached.expiresAt > now) {
-                    _usage.update { it.copy(cacheHits = it.cacheHits + 1) }
                     return@withContext cached.stream
                 }
                 streams.remove(track.id)
@@ -461,11 +439,9 @@ class MusicRepository @Inject constructor(
             )
         for (candidate in candidates) {
             if (rateLimitedForMs() > 0) return null
-            _usage.update { it.copy(lookups = it.lookups + 1) }
             val response = runCatching { api.streamUrl(candidate.url, track.track_authorization) }.getOrNull()
             eventLog.diagnostic(DiagnosticEvent.STREAM_REQUEST, code = response?.code() ?: 0)
             if (response == null) continue
-            readQuota(response)
             if (!response.isSuccessful) {
                 android.util.Log.w(
                     "NorppaStream",
@@ -516,17 +492,6 @@ class MusicRepository @Inject constructor(
 
     private fun score(preset: String, delta: Int) {
         presetScore.merge(preset, delta) { old, change -> (old + change).coerceIn(-5, 5) }
-    }
-
-    /** Rate-limit headers ride on both the 200 and the 429; either way they say what is left. */
-    private fun readQuota(response: retrofit2.Response<*>) {
-        val headers = response.headers()
-        val limit = headers["X-Ratelimit-Limit"]?.toIntOrNull()
-        val remaining = headers["X-Ratelimit-Remaining"]?.toIntOrNull()
-        val reset = headers["X-Ratelimit-Reset"]?.toLongOrNull()
-        if (limit != null && remaining != null && reset != null) {
-            _quota.value = StreamQuota(limit, remaining, reset)
-        }
     }
 
     /**
