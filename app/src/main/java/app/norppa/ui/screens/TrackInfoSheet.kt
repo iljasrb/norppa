@@ -18,14 +18,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.norppa.data.model.Track
 import app.norppa.data.model.TrackLinks
 import app.norppa.data.scrobble.ScrobblePreview
-import app.norppa.playback.AudioStats
+import app.norppa.playback.PathStep
 import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.theme.Dimens
@@ -37,7 +40,7 @@ import java.time.format.FormatStyle
 @Composable
 internal fun TrackInfoSheet(
     track: Track,
-    audio: AudioStats?,
+    audioPath: List<PathStep>,
     audioLoading: Boolean,
     commentCount: Long?,
     scrobble: ScrobblePreview?,
@@ -105,46 +108,6 @@ internal fun TrackInfoSheet(
             }
         }
 
-        InfoSection("Audio") {
-            val streamSpecs = listOf(
-                "Codec" to audio?.codec,
-                "Sample rate" to audio?.sampleRateHz?.let { "${NumberFormat.getIntegerInstance().format(it)} Hz" },
-                "Channels" to audio?.channels?.let { count ->
-                    when (count) {
-                        1 -> "Mono"
-                        2 -> "Stereo"
-                        else -> count.toString()
-                    }
-                },
-                "Bitrate" to audio?.bitrateKbps?.let { "$it kbps" },
-                "Delivery" to audio?.protocol,
-            )
-            AnimatedContent(
-                targetState = streamSpecs.any { !it.second.isNullOrBlank() },
-                label = "audio format availability",
-            ) { available ->
-                if (available) {
-                    InfoRows(streamSpecs)
-                } else {
-                    Text(
-                        if (audioLoading) "Reading the audio format…" else "Audio format unavailable",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-            InfoRows(
-                listOf(
-                    "Encryption" to audio?.encryption,
-                    "Availability" to when {
-                        track.isGoPlusLocked -> "SoundCloud Go+"
-                        !track.streamable -> "Not available to stream"
-                        else -> null
-                    },
-                ),
-            )
-        }
-
         key(track.id) {
             if (scrobble != null) {
                 ScrobbleInfo(
@@ -153,6 +116,32 @@ internal fun TrackInfoSheet(
                     onForget = { onForget(track.id) },
                 )
             }
+        }
+
+        InfoSection("Audio path") {
+            AnimatedContent(
+                targetState = audioPath.isNotEmpty(),
+                label = "audio path availability",
+            ) { available ->
+                if (available) {
+                    AudioPath(audioPath)
+                } else {
+                    Text(
+                        if (audioLoading) "Reading the audio format…" else "Shown while the track plays",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            InfoRows(
+                listOf(
+                    "Availability" to when {
+                        track.isGoPlusLocked -> "SoundCloud Go+"
+                        !track.streamable -> "Not available to stream"
+                        else -> null
+                    },
+                ),
+            )
         }
 
         val credits = listOf(
@@ -183,6 +172,41 @@ internal fun TrackInfoSheet(
                         "Permalink" to TrackLinks.permalink(track),
                     ),
                 )
+            }
+        }
+    }
+}
+
+/** The stops from top to bottom, joined by a line. */
+@Composable
+private fun AudioPath(steps: List<PathStep>) {
+    val line = MaterialTheme.colorScheme.outlineVariant
+    val dot = MaterialTheme.colorScheme.primary
+    Column {
+        steps.forEachIndexed { at, step ->
+            val last = at == steps.lastIndex
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        val x = if (layoutDirection == LayoutDirection.Rtl) size.width - 5.dp.toPx() else 5.dp.toPx()
+                        val y = 8.dp.toPx()
+                        if (at > 0) drawLine(line, Offset(x, 0f), Offset(x, y), 2.dp.toPx())
+                        if (!last) drawLine(line, Offset(x, y), Offset(x, size.height), 2.dp.toPx())
+                        drawCircle(dot, 5.dp.toPx(), Offset(x, y))
+                    }
+                    .padding(start = 24.dp, bottom = if (last) 0.dp else 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.semantics(mergeDescendants = true) {}) {
+                    Text(
+                        step.stage,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(step.summary, style = MaterialTheme.typography.titleSmall)
+                }
+                if (step.details.any { !it.second.isNullOrBlank() }) InfoRows(step.details)
             }
         }
     }

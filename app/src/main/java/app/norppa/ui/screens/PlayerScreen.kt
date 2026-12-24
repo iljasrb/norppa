@@ -178,10 +178,12 @@ fun PlayerScreen(
 
     if (showDetails && track != null) {
         val detailsState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val audioPath by remember(track.id) { viewModel.audioPath(track.id) }
+            .collectAsStateWithLifecycle(emptyList())
         ModalBottomSheet(onDismissRequest = { showDetails = false }, sheetState = detailsState) {
             TrackInfoSheet(
                 track = track,
-                audio = state.audio,
+                audioPath = audioPath,
                 audioLoading = state.preparing || state.buffering,
                 commentCount = commentCount,
                 // Of a mix that is scrobbled track by track, the one playing.

@@ -30,6 +30,7 @@ class PlaybackService : MediaSessionService() {
     @Inject lateinit var mediaSourceFactory: MediaSource.Factory
     @Inject lateinit var commands: QueueCommands
     @Inject lateinit var cast: CastManager
+    @Inject lateinit var audioPath: AudioPathMonitor
 
     private var mediaSession: MediaSession? = null
     private var localPlayer: Player? = null
@@ -38,7 +39,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         android.util.Log.i("NorppaPlayback", "service onCreate")
-        val player = ExoPlayer.Builder(this)
+        val player = ExoPlayer.Builder(this, audioPath.renderersFactory())
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -50,6 +51,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        player.addAnalyticsListener(audioPath.listener)
 
         val sessionActivity = PendingIntent.getActivity(
             this,
@@ -98,6 +100,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession = null
         localPlayer?.release()
         localPlayer = null
+        audioPath.reset()
         super.onDestroy()
     }
 }
