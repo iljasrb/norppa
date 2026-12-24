@@ -10,78 +10,33 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.lerp
-import androidx.compose.ui.layout.boundsInParent
-import androidx.compose.ui.layout.onPlaced
 import androidx.navigation.NavGraphBuilder
 import app.norppa.ui.components.CoverOrigins
 import app.norppa.ui.components.LocalCoverOrigins
 import app.norppa.ui.components.LocalCoverSpace
 import app.norppa.ui.components.LocalPageScope
 import app.norppa.ui.components.isWide
-import kotlin.math.ceil
-import kotlin.math.floor
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import android.net.Uri
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Whatshot
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FloatingToolbarDefaults
-import androidx.compose.material3.HorizontalFloatingToolbar
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -94,25 +49,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -131,26 +74,17 @@ import app.norppa.data.repo.LinkTarget
 import app.norppa.data.stats.SmartMix
 import app.norppa.playback.PlaybackConnection
 import app.norppa.ui.components.AddToPlaylistDialog
-import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.BottomSheet
 import app.norppa.ui.components.BottomSheetState
 import app.norppa.ui.components.COLLAPSED_ANCHOR
 import app.norppa.ui.components.FrostDefaults
-import app.norppa.ui.components.FrostSource
-import app.norppa.ui.components.Haptic
 import app.norppa.ui.components.LocalTrackMenu
 import app.norppa.ui.components.PlayerSheetSurface
 import app.norppa.ui.components.TrackMenuSheet
-import app.norppa.ui.components.TrackStrip
-import app.norppa.ui.components.collectIsHeldAsState
 import app.norppa.ui.components.frostSource
-import app.norppa.ui.components.frosted
-import app.norppa.ui.components.neighbours
-import app.norppa.ui.components.pressScale
 import app.norppa.ui.components.rememberBottomSheetState
 import app.norppa.ui.components.rememberFrost
 import app.norppa.ui.components.rememberFrostSource
-import app.norppa.ui.components.rememberHaptics
 import app.norppa.ui.components.shareLink
 import app.norppa.ui.screens.DownloadsScreen
 import app.norppa.ui.screens.FeedScreen
@@ -221,15 +155,6 @@ val LocalAppActions = staticCompositionLocalOf<AppActions> { error("no AppAction
  * used to cast fell on nothing but the tab bar underneath it.
  */
 private val BarCorner = Dimens.nowPlayingCorner
-
-private data class Tab(val route: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
-
-private val tabs = listOf(
-    Tab("home", "Home", Icons.Filled.Home),
-    Tab("feed", "Feed", Icons.Filled.Whatshot),
-    Tab("search", "Search", Icons.Filled.Search),
-    Tab("library", "Library", Icons.Filled.LibraryMusic),
-)
 
 /** Which way a switch between two tabs goes along the tab bar, or null when it is not one. */
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.tabDirection(): Int? {
@@ -758,316 +683,7 @@ private fun NavHostController.openAsRoot(route: String) {
     }
 }
 
-/**
- * The pill of the open tab. There is one, and it glides from tab to tab; on a page that belongs to
- * none of them it fades, and comes back where it is next needed.
- */
-@Stable
-private class TabPill {
-    val bounds = mutableStateMapOf<Int, Rect>()
-    val at = Animatable(0f)
-    val shown = Animatable(0f)
-
-    fun Modifier.drawsPill(colour: Color): Modifier = drawBehind {
-        val from = bounds[floor(at.value).toInt().coerceIn(tabs.indices)] ?: return@drawBehind
-        val to = bounds[ceil(at.value).toInt().coerceIn(tabs.indices)] ?: return@drawBehind
-        val rect = lerp(from, to, at.value - floor(at.value))
-        drawRoundRect(
-            colour.copy(alpha = shown.value.coerceIn(0f, 1f)),
-            rect.topLeft,
-            rect.size,
-            CornerRadius(rect.minDimension / 2),
-        )
-    }
-
-    fun Modifier.standsAt(index: Int): Modifier = onPlaced { bounds[index] = it.boundsInParent() }
-}
-
-@Composable
-private fun rememberTabPill(current: String?): TabPill {
-    val pill = remember { TabPill() }
-    val index = tabs.indexOfFirst { it.route == current }
-    LaunchedEffect(index) {
-        if (index < 0) {
-            pill.shown.animateTo(0f, Motion.fastEffects())
-        } else {
-            if (pill.shown.value == 0f) pill.at.snapTo(index.toFloat())
-            launch { pill.shown.animateTo(1f, Motion.effects()) }
-            pill.at.animateTo(index.toFloat(), Motion.spatial())
-        }
-    }
-    return pill
-}
-
-/** The tabs as a floating toolbar of frosted glass: icons, and the open tab as a pill with its name in it. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun BottomTabs(current: String?, page: FrostSource, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
-    val pill = rememberTabPill(current)
-    HorizontalFloatingToolbar(
-        expanded = true,
-        modifier = modifier
-            .navigationBarsPadding()
-            .padding(horizontal = Dimens.floatingMargin, vertical = Dimens.floatingGap)
-            .fillMaxWidth()
-            .height(Dimens.navBarHeight)
-            .frosted(page, CircleShape),
-        colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-            toolbarContainerColor = Color.Transparent,
-        ),
-        contentPadding = PaddingValues(horizontal = 8.dp),
-    ) {
-        with(pill) {
-            Row(
-                Modifier.weight(1f).height(48.dp).drawsPill(MaterialTheme.colorScheme.primaryContainer),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                tabs.forEachIndexed { index, tab ->
-                    val selected = current == tab.route
-                    val share by animateFloatAsState(if (selected) 1.7f else 1f, Motion.spatial(), label = "Tab width")
-                    TabItem(tab, selected, named = true, Modifier.weight(share).fillMaxHeight().standsAt(index)) { onSelect(tab.route) }
-                }
-            }
-        }
-    }
-}
-
-/** The same tabs down the side, where a wide window has room to spare and none at the bottom. */
-@Composable
-private fun SideTabs(current: String?, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
-    val pill = rememberTabPill(current)
-    with(pill) {
-        Column(
-            modifier
-                .width(Dimens.railWidth)
-                .fillMaxHeight()
-                .wrapContentHeight()
-                .drawsPill(MaterialTheme.colorScheme.primaryContainer),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            tabs.forEachIndexed { index, tab ->
-                if (index > 0) Spacer(Modifier.height(6.dp))
-                TabItem(tab, current == tab.route, named = false, Modifier.size(56.dp, 48.dp).standsAt(index)) { onSelect(tab.route) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TabItem(tab: Tab, selected: Boolean, named: Boolean, modifier: Modifier, onSelect: () -> Unit) {
-    val haptics = rememberHaptics()
-    val interaction = remember { MutableInteractionSource() }
-    val colors = MaterialTheme.colorScheme
-    val tint by animateColorAsState(
-        if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
-        Motion.effects(),
-        label = "Tab colour",
-    )
-    // The whole cell takes the tap, right up to its neighbours.
-    Row(
-        modifier
-            .selectable(
-                selected = selected,
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Tab,
-            ) {
-                if (!selected) {
-                    haptics(Haptic.STEP)
-                    onSelect()
-                }
-            }
-            .semantics { contentDescription = tab.label }
-            .pressScale(interaction),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(tab.icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp))
-        AnimatedVisibility(
-            visible = selected && named,
-            enter = fadeIn(Motion.effects()) + expandHorizontally(Motion.spatial()),
-            exit = fadeOut(Motion.fastEffects()) + shrinkHorizontally(Motion.spatial()),
-        ) {
-            Text(
-                tab.label,
-                modifier = Modifier.padding(start = 8.dp).clearAndSetSemantics {},
-                style = MaterialTheme.typography.labelLarge,
-                color = tint,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-    }
-}
-
 /** A destination whose covers can fly to and from the pages next to it. */
-private fun NavGraphBuilder.page(route: String, content: @Composable () -> Unit) = composable(route) {
+internal fun NavGraphBuilder.page(route: String, content: @Composable () -> Unit) = composable(route) {
     CompositionLocalProvider(LocalPageScope provides this) { content() }
-}
-
-/**
- * The bar as it looks on its own: cover, words, play and next. The card
- * it sits in is provided by the sheet — the same card that becomes the player.
- */
-@Composable
-private fun NowPlayingBarContent(
-    playback: PlaybackConnection,
-    onToggle: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
-    canGoForward: () -> Boolean,
-    canGoBack: () -> Boolean,
-) {
-    val state by playback.state.collectAsStateWithLifecycle()
-    val tracks = state.neighbours() ?: return
-    val fraction = if (state.durationMs > 0) {
-        (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    // The player reports its position twice a second; the fill is animated across one tick so the
-    // bar creeps instead of stepping. Nothing animates on its own — no loop, no idle work.
-    val played by animateFloatAsState(
-        targetValue = fraction,
-        animationSpec = tween(durationMillis = 520, easing = LinearEasing),
-        label = "nowPlayingPlayed",
-    )
-
-    // The card itself is the progress bar: it fills up from the left behind everything on it.
-    val fill = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-    Box(
-        Modifier
-            .fillMaxSize()
-            .drawBehind { drawRect(fill, size = Size(size.width * played, size.height)) }
-            .semantics {
-                if (state.durationMs > 0) progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
-            },
-    ) {
-        Row(
-            Modifier
-                .fillMaxSize()
-                .padding(start = 14.dp, end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Clipped here, so a cover on its way out does not pass under the buttons.
-            Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                TrackStrip(
-                    tracks = tracks,
-                    canGoBack = canGoBack,
-                    canGoForward = canGoForward,
-                    onPrevious = onPrevious,
-                    onNext = onNext,
-                    modifier = Modifier.fillMaxSize(),
-                ) { shown ->
-                    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                        Artwork(shown.artwork_url, Dimens.nowPlayingCover, radius = Dimens.nowPlayingCoverCorner)
-                        Column(Modifier.padding(start = 10.dp)) {
-                            Text(
-                                shown.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                shown.artist,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            NowPlayingControls(
-                playWhenReady = state.playWhenReady,
-                buffering = state.buffering || state.preparing,
-                onToggle = onToggle,
-                onNext = onNext,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun NowPlayingControls(
-    playWhenReady: Boolean,
-    buffering: Boolean,
-    onToggle: () -> Unit,
-    onNext: () -> Unit,
-) {
-    val play = remember { MutableInteractionSource() }
-    val next = remember { MutableInteractionSource() }
-    val playHeld by play.collectIsHeldAsState()
-    val nextHeld by next.collectIsHeldAsState()
-    val minWidth = Dimens.nowPlayingButton
-    val maxWidth = minWidth + 16.dp
-    val playWidth = animateDpAsState(
-        targetValue = when {
-            playHeld -> maxWidth
-            nextHeld -> minWidth
-            else -> minWidth + 8.dp
-        },
-        animationSpec = Motion.fastSpatial(),
-        label = "Mini-player control width",
-    )
-
-    val haptics = rememberHaptics()
-    val playLabel = if (playWhenReady) "Pause" else "Play"
-    val loading = buffering && playWhenReady
-    val playSize = playWidth.value.coerceIn(minWidth, maxWidth)
-    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Surface(
-            onClick = {
-                haptics(if (playWhenReady) Haptic.PAUSE else Haptic.PLAY)
-                onToggle()
-            },
-            interactionSource = play,
-            modifier = Modifier.size(playSize, minWidth).semantics {
-                contentDescription = playLabel
-                if (loading) stateDescription = "Buffering"
-            },
-            shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = 8.dp, bottomEnd = 8.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                AnimatedContent(
-                    targetState = playWhenReady.takeUnless { loading },
-                    modifier = Modifier.clearAndSetSemantics {},
-                    contentAlignment = Alignment.Center,
-                    transitionSpec = { Motion.glyph() },
-                    label = "Mini-player playback icon",
-                ) { playing ->
-                    if (playing == null) {
-                        LoadingIndicator(Modifier.size(28.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    } else {
-                        Icon(
-                            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-            }
-        }
-        Surface(
-            onClick = {
-                haptics(Haptic.NEXT)
-                onNext()
-            },
-            interactionSource = next,
-            modifier = Modifier.size(minWidth + maxWidth - playSize, minWidth).semantics { contentDescription = "Next" },
-            shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 24.dp, bottomEnd = 24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.SkipNext, contentDescription = null, modifier = Modifier.size(24.dp))
-            }
-        }
-    }
 }
