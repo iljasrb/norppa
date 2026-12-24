@@ -280,9 +280,6 @@ interface NorppaDb {
     )
     fun likedButNotPlayedSince(before: Long): Flow<List<MixRow>>
 
-    @Query("SELECT id, artworkUrl FROM track_cache WHERE liked = 1 AND likedAt >= :since ORDER BY likedAt DESC LIMIT 100")
-    fun likedSince(since: Long): Flow<List<MixRow>>
-
     @Query(
         "SELECT id, artworkUrl FROM track_cache WHERE liked = 1 AND playedAt = 0 " +
             "AND id NOT IN (SELECT trackId FROM play_history) ORDER BY likedAt DESC LIMIT 100"
