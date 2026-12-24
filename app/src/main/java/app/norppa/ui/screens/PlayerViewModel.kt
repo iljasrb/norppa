@@ -1,5 +1,8 @@
 package app.norppa.ui.screens
 
+import app.norppa.data.remote.SessionStore
+import app.norppa.data.remote.attempt
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -45,6 +48,7 @@ private const val SMART_NAMES_AFTER_MS = 900L
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
     private val library: LibraryRepository,
+    private val session: SessionStore,
     private val downloads: DownloadRepository,
     private val originals: OriginalDownloadRepository,
     private val playback: PlaybackConnection,
@@ -127,7 +131,13 @@ class PlayerViewModel @Inject constructor(
     val repostedIds: StateFlow<Set<Long>> = library.repostedIds
 
     init {
-        viewModelScope.launch { runCatching { library.syncReposts() } }
+        // This outlives the pages, and with them a change of account.
+        viewModelScope.launch {
+            session.profile.collectLatest {
+                _playlists.value = null
+                attempt { library.syncReposts() }
+            }
+        }
     }
 
     /** Per-track download state, so the player's download button can show live progress. */

@@ -64,6 +64,7 @@ class WebBridge @Inject constructor(
     private val eventLog: EventLog,
     private val challenge: ChallengeGate,
     private val limit: RateLimit,
+    private val vault: CookieVault,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -74,6 +75,8 @@ class WebBridge @Inject constructor(
      */
     @Volatile private var webView: WebView? = null
     @Volatile private var attaching = false
+    /** The jar was emptied for another account to sign in, and is not the current one's. */
+    private var signingIn = false
     /** Bumped on every navigation, so a result from a page that has since been replaced is dropped. */
     @Volatile private var pageGeneration = 0
     private val callMutex = Mutex()
@@ -101,6 +104,11 @@ class WebBridge @Inject constructor(
         try {
             // A frame is drawn after its callbacks have run, so the second one means the first is out.
             repeat(2) { awaitFrame() }
+            callMutex.withLock {
+                val profile = session.profile.value
+                // The app was closed in the middle of a switch or a sign-in.
+                if (!signingIn && !vault.isHolding(profile)) vault.open(profile)
+            }
             attach(activity)
         } finally {
             attaching = false
@@ -222,30 +230,43 @@ class WebBridge @Inject constructor(
     }
 
     /**
-     * Signs the bridge page out: cookies, DOM storage and the caches the site keeps. Without it the
-     * WebView stays authenticated after the app's session is gone, and the next page load would hand
-     * the session straight back through [syncSessionFromCookies].
+     * Turns the bridge page into [profile]'s: its cookies in the jar, and nothing left of whoever was
+     * there. Without that the next page load would hand the old session straight back.
      */
-    suspend fun clearSession() = withContext(Dispatchers.Main) {
-        runCatching {
-            CookieManager.getInstance().apply {
-                removeAllCookies(null)
-                flush()
+    suspend fun showAccount(profile: Long) = callMutex.withLock {
+        withContext(Dispatchers.Main) {
+            signingIn = profile != session.profile.value
+            // Off the site first, so the old page cannot write its cookies back.
+            webView?.let {
+                pageGeneration++
+                it.loadUrl("about:blank")
             }
+            vault.open(profile)
             WebStorage.getInstance().deleteAllData()
+            lastRejectedToken = null
+            if (profile != GUEST) loadBridgePage()
         }
-        webView?.let { wv ->
-            runCatching {
-                wv.clearCache(true)
-                wv.clearHistory()
-                wv.clearFormData()
-            }
-            pageGeneration++
-            // Reload so the document and its scripts run signed out instead of on the old session.
-            wv.loadUrl(BRIDGE_PAGE)
+    }
+
+    /** [profile] just signed in, in a page that shares this one's cookies. */
+    suspend fun adoptSession(profile: Long) = callMutex.withLock {
+        withContext(Dispatchers.Main) {
+            vault.adopt(profile)
+            signingIn = false
+            lastRejectedToken = null
+            loadBridgePage()
         }
+    }
+
+    suspend fun forgetSession(profile: Long) = vault.forget(profile)
+
+    private fun loadBridgePage() {
         versionForGeneration = -1
         appVersion = null
+        webView?.let {
+            pageGeneration++
+            it.loadUrl(BRIDGE_PAGE)
+        }
     }
 
     fun detach(activity: Activity? = null) {
@@ -269,6 +290,7 @@ class WebBridge @Inject constructor(
         // Signing out clears cookies asynchronously; a page that finishes loading in between must
         // not write a token back into a session the user just ended.
         val previous = session.accessToken ?: return
+        if (!vault.holds(session.profile.value)) return
         val jar = CookieManager.getInstance()
         val web = webSession(lastRejectedToken) { jar.getCookie(it) }
         val cookie = web?.cookies ?: jar.getCookie("https://soundcloud.com") ?: return
@@ -277,7 +299,8 @@ class WebBridge @Inject constructor(
         if (token != null && token != previous) {
             sessionRefresh?.complete(token) ?: session.refreshToken(previous, token)
         }
-        if (cookie != session.cookies) session.cookies = cookie
+        if (cookie != session.cookies) session.setCookies(cookie)
+        scope.launch { vault.keep() }
     }
 
     /** A single page reload for concurrent 401s. The site can supply a token through a cookie or its own API calls. */
@@ -391,7 +414,7 @@ class WebBridge @Inject constructor(
             put("cookies", cookieCount)
             put("session_cookie", hasSession)
             put("app_token", session.accessToken != null)
-            put("app_user", session.userId.value != null)
+            put("app_user", session.userId != null)
         }
     }
 
@@ -418,7 +441,8 @@ class WebBridge @Inject constructor(
     ): BridgeResponse {
         // `attempt` takes the lock itself. Wrapping it in the same mutex here deadlocked every write:
         // the mutex is not reentrant, so the coroutine parked on itself and the button never resolved.
-        val first = attempt(method, url, jsonBody, timeoutMs, contentType)
+        val profile = session.profile.value
+        val first = attempt(method, url, jsonBody, timeoutMs, contentType, profile)
         if (method == "GET") return first
         challenge.recordWrite(first.code, first.body, afterSolve = false)
         val refused = ChallengeGate.challengeUrlIn(first.code, first.body) ?: return first
@@ -431,14 +455,14 @@ class WebBridge @Inject constructor(
         // it makes the write land. One reset per cooldown, so a refusal cannot become a reset loop.
         if (challenge.readOnly.value == ReadOnlyReason.BLOCKED && claimEdgeReset()) {
             resetEdgeIdentity()
-            return askOnceAfterReset(method, url, jsonBody, timeoutMs, contentType)
+            return askOnceAfterReset(method, url, jsonBody, timeoutMs, contentType, profile)
         }
 
         if (!challenge.solve(refused)) return first
         // The answer put a new `datadome` in the jar; this document was written under the old one, and
         // its own scripts (the site's, and the edge's) only see the new token on a fresh load.
         reloadPage()
-        val retried = attempt(method, url, jsonBody, timeoutMs, contentType)
+        val retried = attempt(method, url, jsonBody, timeoutMs, contentType, profile)
         challenge.recordWrite(retried.code, retried.body, afterSolve = true)
         return retried
     }
@@ -453,8 +477,9 @@ class WebBridge @Inject constructor(
         jsonBody: String?,
         timeoutMs: Long,
         contentType: String,
+        profile: Long,
     ): BridgeResponse {
-        val fresh = attempt(method, url, jsonBody, timeoutMs, contentType)
+        val fresh = attempt(method, url, jsonBody, timeoutMs, contentType, profile)
         val asked = ChallengeGate.challengeUrlIn(fresh.code, fresh.body)
         if (asked == null) {
             challenge.recordWrite(fresh.code, fresh.body, afterSolve = false)
@@ -465,7 +490,7 @@ class WebBridge @Inject constructor(
             return fresh
         }
         reloadPage()
-        val answered = attempt(method, url, jsonBody, timeoutMs, contentType)
+        val answered = attempt(method, url, jsonBody, timeoutMs, contentType, profile)
         challenge.recordWrite(answered.code, answered.body, afterSolve = true)
         return answered
     }
@@ -479,8 +504,11 @@ class WebBridge @Inject constructor(
         url: String,
         jsonBody: String?,
         timeoutMs: Long,
-        contentType: String = "application/json",
+        contentType: String,
+        profile: Long,
     ): BridgeResponse = callMutex.withLock {
+        // Switched since: the token is another account's now, and so would the write be.
+        if (session.profile.value != profile) return@withLock BridgeResponse(0, "account_changed")
         val startedAt = System.currentTimeMillis()
         var token = session.accessToken
         var response = executeOnce(method, url, jsonBody, timeoutMs, contentType, token)

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Mic
@@ -91,6 +92,7 @@ fun SettingsScreen(
     val stationMode by viewModel.stationMode.collectAsStateWithLifecycle()
     val continueAfterQueue by viewModel.continueAfterQueue.collectAsStateWithLifecycle()
     val deviceRecents by viewModel.deviceRecents.collectAsStateWithLifecycle()
+    val separateDownloads by viewModel.separateDownloads.collectAsStateWithLifecycle()
     val castEnabled by viewModel.castEnabled.collectAsStateWithLifecycle()
     val coverBackdrop by viewModel.coverBackdrop.collectAsStateWithLifecycle()
     val coverColour by viewModel.coverColour.collectAsStateWithLifecycle()
@@ -180,6 +182,14 @@ fun SettingsScreen(
                 checked = deviceRecents,
                 onCheckedChange = viewModel::setDeviceRecents,
             )
+            if (viewModel.hasAccounts) {
+                SettingSwitch(
+                    title = "Separate downloads for each account",
+                    icon = Icons.Filled.Download,
+                    checked = separateDownloads,
+                    onCheckedChange = viewModel::setSeparateDownloads,
+                )
+            }
             if (blocked.isNotEmpty()) {
                 SettingLink(
                     title = "Blocked artists",

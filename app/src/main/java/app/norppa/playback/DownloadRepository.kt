@@ -7,7 +7,11 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
+import app.norppa.data.SettingsStore
+import app.norppa.data.local.DownloadOwnerEntity
+import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Track
+import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.repo.PlayableStream
 import app.norppa.di.ApplicationScope
@@ -19,6 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -51,6 +56,9 @@ class DownloadRepository @Inject constructor(
     private val music: MusicRepository,
     private val manager: DownloadManager,
     private val json: Json,
+    private val db: NorppaDb,
+    private val session: SessionStore,
+    private val settings: SettingsStore,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -100,7 +108,7 @@ class DownloadRepository @Inject constructor(
     }
 
     /** Read again when Media3 reports a change, and once a second for the progress of a running download. */
-    fun downloads(): Flow<List<Download>> = flow {
+    private val all: Flow<List<Download>> = flow {
         while (true) {
             val seen = changes.value
             val all = readAll()
@@ -108,6 +116,27 @@ class DownloadRepository @Inject constructor(
             val wait = if (all.any { !it.isTerminalState }) 1_000L else Long.MAX_VALUE
             withTimeoutOrNull(wait) { changes.first { it != seen } }
         }
+    }
+
+    /** What the profile in use has downloaded, or everything while downloads are shared. */
+    fun downloads(): Flow<List<Download>> =
+        combine(all, db.downloadOwners(), settings.separateDownloads, session.profile) { list, owners, apart, profile ->
+            if (!apart) return@combine list
+            val mine = owners.filter { it.owner == profile }.mapTo(HashSet()) { it.trackId.toString() }
+            list.filter { it.request.id in mine }
+        }
+
+    /** What nobody owns yet goes to the profile in use. The files are never stored twice. */
+    suspend fun setSeparate(separate: Boolean) {
+        if (separate) {
+            val owned = db.downloadOwners().first().mapTo(HashSet()) { it.trackId }
+            val profile = session.profile.value
+            db.addDownloadOwners(
+                readAll().mapNotNull { it.request.id.toLongOrNull() }.filterNot { it in owned }
+                    .map { DownloadOwnerEntity(profile, it) },
+            )
+        }
+        settings.setSeparateDownloads(separate)
     }
 
     fun statuses(): Flow<Map<Long, DownloadStatus>> = downloads().map { list ->
@@ -135,7 +164,16 @@ class DownloadRepository @Inject constructor(
         }.getOrDefault(emptyList())
     }
 
-    suspend fun download(track: Track): Boolean = withContext(Dispatchers.IO) {
+    suspend fun download(track: Track): Boolean {
+        val profile = session.profile.value
+        val apart = settings.separateDownloads.value
+        if (apart) db.addDownloadOwners(listOf(DownloadOwnerEntity(profile, track.id)))
+        val started = fetch(track)
+        if (apart && !started) db.deleteDownloadOwner(track.id, profile)
+        return started
+    }
+
+    private suspend fun fetch(track: Track): Boolean = withContext(Dispatchers.IO) {
         // Already on disk: resolveStream would hand back the cached URI, which is not something to
         // download again.
         if (music.isDownloaded(track.id)) return@withContext true
@@ -160,7 +198,25 @@ class DownloadRepository @Inject constructor(
         sent
     }
 
+    /** The file goes when nobody else has it among their downloads. */
     fun remove(trackId: Long) {
+        val profile = session.profile.value
+        scope.launch {
+            if (settings.separateDownloads.value) db.deleteDownloadOwner(trackId, profile)
+            else db.deleteDownloadOwners(trackId)
+            if (!db.isDownloadOwned(trackId)) delete(trackId)
+        }
+    }
+
+    /** For an account that leaves the phone. Shared downloads stay. */
+    suspend fun removeAllOf(profile: Long) {
+        db.downloadOwners().first().filter { it.owner == profile }.forEach { row ->
+            db.deleteDownloadOwner(row.trackId, profile)
+            if (settings.separateDownloads.value && !db.isDownloadOwned(row.trackId)) delete(row.trackId)
+        }
+    }
+
+    private fun delete(trackId: Long) {
         _pending.update { it - trackId }
         runCatching {
             DownloadService.sendRemoveDownload(

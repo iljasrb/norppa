@@ -84,7 +84,7 @@ class ProfileViewModel @Inject constructor(
     private val profileId: Long = savedStateHandle.get<String>("profileId")?.toLongOrNull() ?: 0L
 
     private val _state = MutableStateFlow(
-        ProfileUiState(profileId = profileId, isMine = profileId == session.userId.value)
+        ProfileUiState(profileId = profileId, isMine = profileId == session.userId)
     )
     val state: StateFlow<ProfileUiState> = _state.asStateFlow()
 
@@ -380,7 +380,7 @@ class ProfileListViewModel @Inject constructor(
         ProfileSection.TRACKS -> SoundCloudPages.tracks(user)
         ProfileSection.PLAYLISTS -> SoundCloudPages.playlists(user)
         ProfileSection.REPOSTS -> SoundCloudPages.reposts(user)
-        ProfileSection.LIKES -> SoundCloudPages.likes(user, session.userId.value)
+        ProfileSection.LIKES -> SoundCloudPages.likes(user, session.userId)
     }
 
     private companion object {

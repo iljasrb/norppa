@@ -68,7 +68,6 @@ class OwnTracksViewModel @Inject constructor(
                 tag != null -> withContext(Dispatchers.Default) {
                     val key = tagKey(tag)
                     db.ownTracks()
-                        .sortedByDescending { maxOf(it.likedAt, it.playedAt) }
                         .mapNotNull { music.decodeCached(it) }
                         .filter { track -> tagsOf(track).any { tagKey(it) == key } }
                 }

@@ -113,6 +113,15 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         _scrobbleCapMinutes.value = bounded
     }
 
+    /** Off (default): every account sees every download. Changed through [app.norppa.playback.DownloadRepository]. */
+    private val _separateDownloads = MutableStateFlow(prefs.getBoolean(KEY_SEPARATE_DOWNLOADS, false))
+    val separateDownloads: StateFlow<Boolean> = _separateDownloads.asStateFlow()
+
+    fun setSeparateDownloads(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SEPARATE_DOWNLOADS, enabled).apply()
+        _separateDownloads.value = enabled
+    }
+
     fun setDeviceRecents(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DEVICE_RECENTS, enabled).apply()
         _deviceRecents.value = enabled
@@ -253,6 +262,7 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         const val KEY_CONTINUE = "continue_after_queue"
         const val KEY_CAST = "cast_enabled"
         const val KEY_DEVICE_RECENTS = "device_recents"
+        const val KEY_SEPARATE_DOWNLOADS = "separate_downloads"
         const val KEY_SCROBBLING = "scrobbling_enabled"
         const val KEY_NOW_PLAYING = "scrobble_now_playing"
         const val KEY_SCROBBLE_PERCENT = "scrobble_percent"

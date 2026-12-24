@@ -6,6 +6,8 @@ import app.norppa.data.BlockedArtists
 import app.norppa.data.SettingsStore
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
+import app.norppa.data.remote.SessionStore
+import app.norppa.data.remote.attempt
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.playback.DownloadRepository
 import app.norppa.playback.DownloadStatus
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -28,6 +31,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class TrackMenuViewModel @Inject constructor(
     private val library: LibraryRepository,
+    private val session: SessionStore,
     private val playback: PlaybackConnection,
     private val downloads: DownloadRepository,
     private val blocked: BlockedArtists,
@@ -51,7 +55,13 @@ class TrackMenuViewModel @Inject constructor(
     )
 
     init {
-        viewModelScope.launch { runCatching { library.syncReposts() } }
+        // This outlives the pages, and with them a change of account.
+        viewModelScope.launch {
+            session.profile.collectLatest {
+                _playlists.value = null
+                attempt { library.syncReposts() }
+            }
+        }
     }
 
     fun loadPlaylists(refresh: Boolean = false) {

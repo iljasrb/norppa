@@ -2,44 +2,67 @@ package app.norppa.data.remote
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import javax.inject.Inject
-import javax.inject.Singleton
+import kotlinx.serialization.json.Json
 
 /**
- * Everything the login WebView hands us: the OAuth token the site itself uses, the web session
- * cookies, and the client_id observed on the same traffic. Stored in plain SharedPreferences —
- * these are SoundCloud session credentials for a personal music client, not something we can
- * meaningfully protect without pulling in a deprecated crypto library.
+ * The accounts on this phone, and shortcuts to the one in use. Changing which one that is goes through
+ * [app.norppa.data.Accounts], because more than this has to follow.
+ *
+ * Plain SharedPreferences: these are session credentials for a personal music client, not something
+ * that can be meaningfully protected without pulling in a deprecated crypto library.
  */
 @Singleton
-class SessionStore @Inject constructor(@ApplicationContext context: Context) {
+class SessionStore @Inject constructor(@ApplicationContext context: Context, private val json: Json) {
 
     private val prefs: SharedPreferences =
         context.getSharedPreferences("norppa_session", Context.MODE_PRIVATE)
 
+    private val _sessions = MutableStateFlow(read(context))
+    val sessions: StateFlow<Sessions> = _sessions.asStateFlow()
+
+    private val _profile = MutableStateFlow(_sessions.value.profile)
+
+    /** The account in use, or [GUEST]. */
+    val profile: StateFlow<Long> = _profile.asStateFlow()
+
     private val _loggedIn = MutableStateFlow(accessToken != null)
     val loggedIn: StateFlow<Boolean> = _loggedIn.asStateFlow()
+
     private val _signInRequired = MutableStateFlow(false)
     val signInRequired: StateFlow<Boolean> = _signInRequired.asStateFlow()
 
-    private val _userId = MutableStateFlow(prefs.getLong(KEY_USER_ID, 0L).takeIf { it > 0L })
-    val userId: StateFlow<Long?> = _userId.asStateFlow()
+    val accessToken: String? get() = _sessions.value.active?.token
+    val userId: Long? get() = _sessions.value.active?.id
+    val cookies: String? get() = _sessions.value.active?.cookies
 
-    var accessToken: String?
-        get() = prefs.getString(KEY_TOKEN, null)
-        @Synchronized set(value) {
-            prefs.edit().putString(KEY_TOKEN, value).apply()
-            _loggedIn.value = value != null
-            _signInRequired.value = false
-        }
+    /** Order of the liked-tracks shelf, for every account. */
+    var likedSort: String?
+        get() = prefs.getString(KEY_LIKED_SORT, null)
+        set(value) = prefs.edit { putString(KEY_LIKED_SORT, value) }
 
     @Synchronized
-    fun refreshToken(previous: String, replacement: String) {
-        if (previous != replacement && accessToken == previous) accessToken = replacement
+    fun update(edit: (Sessions) -> Sessions) {
+        val old = _sessions.value
+        val new = edit(old)
+        if (new == old) return
+        prefs.edit { putString(KEY_SESSIONS, json.encodeToString(Sessions.serializer(), new)) }
+        _sessions.value = new
+        if (new.active?.token != old.active?.token) _signInRequired.value = false
+        _loggedIn.value = new.active != null
+        _profile.value = new.profile
+    }
+
+    /** The site replaced a token. The account it belonged to may no longer be the one in use. */
+    fun refreshToken(previous: String, replacement: String) = update { sessions ->
+        val owner = sessions.accounts.firstOrNull { it.token == previous } ?: return@update sessions
+        sessions.edited(owner.id) { it.copy(token = replacement) }
     }
 
     @Synchronized
@@ -47,68 +70,60 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context) {
         if (accessToken == rejectedToken) _signInRequired.value = true
     }
 
-    var cookies: String?
-        get() = prefs.getString(KEY_COOKIES, null)
-        set(value) = prefs.edit().putString(KEY_COOKIES, value).apply()
+    fun setCookies(cookies: String) = update { it.edited(it.profile) { account -> account.copy(cookies = cookies) } }
 
     /**
-     * Swap one `name=value` pair inside the stored cookie string, keeping every other cookie as it is.
-     *
-     * The plain HTTP client sends this string verbatim, so a cookie the WebView earns is invisible to it
-     * until it is written here. That is exactly the case after a captcha is answered: the WebView's jar
-     * gets a usable `datadome`, and the plain client would otherwise keep presenting the challenge token
-     * it stored before — refused, with no visible reason why.
+     * Swaps one `name=value` pair in the cookies of the account in use. The plain HTTP client sends that
+     * string verbatim, so a cookie the WebView earns is invisible to it until it is written here.
      */
     fun replaceCookie(pair: String) {
-        val name = pair.substringBefore('=')
-        if (name.isBlank() || '=' !in pair) return
-        val current = cookies.orEmpty()
-        val parts = current.split(';').map { it.trim() }.filter { it.isNotEmpty() }
-        val without = parts.filterNot { it.substringBefore('=') == name }
-        cookies = (without + pair).joinToString("; ")
+        val name = pair.substringBefore('=').trim()
+        if (name.isEmpty()) return
+        val others = cookies.orEmpty().split(';').map(String::trim)
+            .filter { it.isNotEmpty() && it.substringBefore('=') != name }
+        setCookies((others + pair).joinToString("; "))
     }
 
-    /** "Just looking" — the user chose to browse without signing in. */
-    var guest: Boolean
-        get() = prefs.getBoolean(KEY_GUEST, false)
-        set(value) = prefs.edit().putBoolean(KEY_GUEST, value).apply()
-
-    var username: String?
-        get() = prefs.getString(KEY_USERNAME, null)
-        set(value) = prefs.edit().putString(KEY_USERNAME, value).apply()
-
-    var avatarUrl: String?
-        get() = prefs.getString(KEY_AVATAR, null)
-        set(value) = prefs.edit().putString(KEY_AVATAR, value).apply()
-
-    /**
-     * Order of the liked-tracks shelf. Lives here because this is the app's only preferences file;
-     * everything else in it happens to be session state.
-     */
-    var likedSort: String?
-        get() = prefs.getString(KEY_LIKED_SORT, null)
-        set(value) = prefs.edit().putString(KEY_LIKED_SORT, value).apply()
-
-    fun setUserId(id: Long?) {
-        prefs.edit().putLong(KEY_USER_ID, id ?: 0L).apply()
-        _userId.value = id
+    private fun read(context: Context): Sessions {
+        prefs.getString(KEY_SESSIONS, null)?.let { saved ->
+            attempt { json.decodeFromString(Sessions.serializer(), saved) }?.let { return it }
+        }
+        return adoptSingleAccount(context)
     }
 
-    @Synchronized
-    fun clear() {
-        prefs.edit().clear().apply()
-        _loggedIn.value = false
-        _signInRequired.value = false
-        _userId.value = null
+    /** Earlier versions held one account, and kept searches and the last track for whoever used the app. */
+    private fun adoptSingleAccount(context: Context): Sessions {
+        val token = prefs.getString("access_token", null)
+        val id = prefs.getLong("user_id", 0L)
+        val sessions = if (token != null && id > 0L) {
+            val account = Account(
+                id = id,
+                token = token,
+                cookies = prefs.getString("web_cookies", null),
+                username = prefs.getString("username", null),
+                avatarUrl = prefs.getString("avatar_url", null),
+            )
+            Sessions(listOf(account), id)
+        } else {
+            Sessions(guest = prefs.getBoolean("guest", false))
+        }
+        for ((file, key) in listOf("norppa_search" to "recent", "norppa_last_played" to "last")) {
+            val old = context.getSharedPreferences(file, Context.MODE_PRIVATE)
+            val value = old.getString(key, null) ?: continue
+            old.edit { putString(profileKey(key, sessions.profile), value).remove(key) }
+        }
+        prefs.edit {
+            putString(KEY_SESSIONS, json.encodeToString(Sessions.serializer(), sessions))
+            listOf("access_token", "web_cookies", "user_id", "username", "avatar_url", "guest").forEach(::remove)
+        }
+        return sessions
     }
 
     private companion object {
-        const val KEY_TOKEN = "access_token"
-        const val KEY_COOKIES = "web_cookies"
-        const val KEY_USER_ID = "user_id"
-        const val KEY_USERNAME = "username"
-        const val KEY_AVATAR = "avatar_url"
-        const val KEY_GUEST = "guest"
+        const val KEY_SESSIONS = "sessions"
         const val KEY_LIKED_SORT = "liked_sort"
     }
 }
+
+/** Where a preference that each profile has for itself is kept. */
+internal fun profileKey(key: String, profile: Long): String = "${key}_$profile"

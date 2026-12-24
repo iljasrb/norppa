@@ -178,9 +178,7 @@ class MusicRepository @Inject constructor(
     }
 
     suspend fun me(token: String? = null): User = api.me(token?.let { "OAuth $it" }).also { user ->
-        session.setUserId(user.id)
-        session.username = user.username
-        session.avatarUrl = user.avatar_url
+        session.update { it.edited(user.id) { account -> account.copy(username = user.username, avatarUrl = user.avatar_url) } }
     }
 
     /** A playlist by numeric id, or by urn when it is one of the generated ones. */
@@ -365,7 +363,7 @@ class MusicRepository @Inject constructor(
      * and each of those was a full page of users.
      */
     suspend fun followings(): List<User> {
-        val id = session.userId.value ?: return emptyList()
+        val id = session.userId ?: return emptyList()
         return answers.get("followings/$id", PAGE_TTL_MS) {
             var page = api.followings(id, limit = 200)
             val users = page.collection.toMutableList()
@@ -388,7 +386,7 @@ class MusicRepository @Inject constructor(
      */
     suspend fun feed(force: Boolean = false): FeedPage = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        val owner = session.userId.value ?: return@withContext FeedPage(emptyList())
+        val owner = session.userId ?: return@withContext FeedPage(emptyList())
         feedCache?.let { (of, at, page) ->
             if (!force && of == owner && now - at < FEED_TTL_MS) return@withContext page
         }
@@ -643,11 +641,12 @@ class MusicRepository @Inject constructor(
 
     /** Files a play and returns its row, for [setListened] to say later how much of it was heard. */
     suspend fun markPlayed(track: Track): Long = withContext(Dispatchers.IO) {
+        val owner = session.profile.value
         cacheTracks(listOf(track))
-        val at = System.currentTimeMillis()
-        db.markPlayed(track.id, at)
-        val row = db.insertPlay(HistoryEntity(trackId = track.id, playedAt = at, listenedMs = 0L))
-        db.pruneHistory(HISTORY_KEEP)
+        val row = db.insertPlay(
+            HistoryEntity(owner = owner, trackId = track.id, playedAt = System.currentTimeMillis(), listenedMs = 0L),
+        )
+        db.pruneHistory(owner, HISTORY_KEEP)
         // Server-history mode ("Local history" off): tell SoundCloud about the play, the way the web
         // player does. Guests have no token and the endpoint 401s for them.
         //

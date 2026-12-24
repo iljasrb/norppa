@@ -142,6 +142,7 @@ class AppActions(
     /** Start an endless station from one of SoundCloud's "Discover with Stations" playlists. */
     val openStation: (String) -> Unit,
     val openLogin: () -> Unit,
+    val addAccount: () -> Unit,
 )
 
 val LocalAppActions = staticCompositionLocalOf<AppActions> { error("no AppActions") }
@@ -187,7 +188,7 @@ fun AppRoot(
     val route = backStack?.destination?.route
     // Tabs stay visible on detail screens too (album, playlist, artist, downloads, settings); only
     // the sign-in flow is chromeless.
-    val onSignInPage = route == "login" || route == "reauth"
+    val onSignInPage = route == "login" || route == "reauth" || route == "addAccount"
     val showTabs = route != null && !onSignInPage
     val showingPlayer = !onSignInPage && playbackState.current != null
     // The player is an overlay rather than a nav destination: Home (or whichever screen you came
@@ -251,7 +252,20 @@ fun AppRoot(
                 afterSignIn = null
                 nav.navigate("login") { launchSingleTop = true }
             },
+            addAccount = { nav.navigate("addAccount") { launchSingleTop = true } },
         )
+    }
+
+    // What is open or kept behind a tab shows the profile it was opened by.
+    val profile by session.profile.collectAsStateWithLifecycle()
+    var shownProfile by rememberSaveable { mutableStateOf(profile) }
+    LaunchedEffect(profile) {
+        if (profile == shownProfile) return@LaunchedEffect
+        shownProfile = profile
+        tabs.forEach { nav.clearBackStack(it.route) }
+        if (nav.currentDestination?.route == "login") return@LaunchedEffect
+        nav.openAsRoot("home")
+        nav.navigate("library") { launchSingleTop = true }
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -399,7 +413,7 @@ fun AppRoot(
                             }
                             if (destination != null) {
                                 nav.navigate("library") { launchSingleTop = true }
-                                if (!session.guest) nav.navigate(destination) { launchSingleTop = true }
+                                if (session.loggedIn.value) nav.navigate(destination) { launchSingleTop = true }
                             }
                         },
                         onShown = onLoginScreenShown,
@@ -408,6 +422,15 @@ fun AppRoot(
                 composable("reauth") {
                     LoginScreen(
                         onSignedIn = { nav.popBackStack() },
+                        onShown = onLoginScreenShown,
+                        onBack = { nav.popBackStack() },
+                        renewing = true,
+                    )
+                }
+                composable("addAccount") {
+                    LoginScreen(
+                        // The new profile puts Library in place of everything, this page included.
+                        onSignedIn = { if (nav.currentDestination?.route == "addAccount") nav.popBackStack() },
                         onShown = onLoginScreenShown,
                         onBack = { nav.popBackStack() },
                     )

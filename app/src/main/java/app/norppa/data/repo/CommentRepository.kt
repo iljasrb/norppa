@@ -46,7 +46,7 @@ class CommentRepository @Inject constructor(
 ) {
 
     /** Who is signed in, so the UI can offer delete on your own comments only. */
-    val myUserId: Long? get() = session.userId.value
+    val myUserId: Long? get() = session.userId
 
     /** Opens a reply to a comment of [user]: the name in their address, which is not always the one shown. */
     fun replyPrefix(user: User?): String = "@${user?.permalink ?: user?.username.orEmpty()}: "
