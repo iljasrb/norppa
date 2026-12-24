@@ -8,8 +8,8 @@ import kotlinx.coroutines.flow.combine
 private const val DAY_MS = 24 * 60 * 60_000L
 
 /** Lists that fill themselves from what was liked and played on this device. */
-enum class SmartMix(val route: String, val title: String, val description: String) {
-    MOST_PLAYED("most-played", "Most played", "The tracks you come back to"),
+enum class SmartMix(val route: String, val title: String, val description: String?) {
+    MOST_PLAYED("most-played", "Most played", null),
     FORGOTTEN("forgotten", "Forgotten favourites", "Liked, but not played for three months"),
     NEVER_PLAYED("never-played", "Never played", "Liked, but not played on this device yet"),
     ;

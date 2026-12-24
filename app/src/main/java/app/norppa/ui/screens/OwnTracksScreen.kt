@@ -95,7 +95,7 @@ fun OwnTracksScreen(onBack: () -> Unit, viewModel: OwnTracksViewModel = hiltView
                 title = viewModel.mix?.title ?: tag?.let { "#$it" },
                 subtitle = listOfNotNull(
                     loaded?.let { trackCountLabel(it.size) },
-                    viewModel.mix?.description ?: "Liked or played by you",
+                    viewModel.mix.let { if (it == null) "Liked or played by you" else it.description },
                 ).joinToString("  ·  "),
                 onBack = onBack,
             ) {

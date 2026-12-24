@@ -12,8 +12,6 @@ import app.norppa.data.UpdateCheck
 import app.norppa.data.local.BlockedArtistEntity
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.MusicRepository
-import app.norppa.data.repo.StreamQuota
-import app.norppa.data.repo.StreamUsage
 import app.norppa.data.scrobble.ScrobbleAccount
 import app.norppa.data.scrobble.ScrobbleAccountStore
 import app.norppa.playback.DownloadRepository
@@ -79,12 +77,6 @@ class SettingsViewModel @Inject constructor(
     init {
         viewModelScope.launch { settings.updateCheck.collect { on -> if (on) updates.ask() } }
     }
-
-    /** What the last stream response said is left of the playback quota; null when it reports nothing. */
-    val streamQuota: StateFlow<StreamQuota?> = music.streamQuota
-
-    /** Lookups this session and how many the cache answered, which is what we can actually measure. */
-    val streamUsage: StateFlow<StreamUsage> = music.streamUsage
 
     /** Only counted here; the services themselves are set up on the scrobbling page. */
     val scrobbleAccounts: StateFlow<List<ScrobbleAccount>> = accounts.accounts

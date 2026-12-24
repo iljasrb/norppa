@@ -77,7 +77,6 @@ import app.norppa.ui.components.Artwork
 import app.norppa.ui.components.Haptic
 import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.countLabel
-import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.openExternal
 import app.norppa.ui.components.rememberHaptics
 import app.norppa.ui.theme.Dimens
@@ -215,10 +214,6 @@ fun SettingsScreen(
         }
         LogExportSection(viewModel)
         AboutSection(viewModel)
-
-        if (BuildConfig.DEBUG) {
-            SettingsGroup("Stream quota") { StreamQuotaSection(viewModel) }
-        }
     }
 }
 
@@ -344,24 +339,6 @@ private fun LogExportSection(viewModel: SettingsViewModel) {
 }
 
 @Composable
-private fun StreamQuotaSection(viewModel: SettingsViewModel) {
-    val quota by viewModel.streamQuota.collectAsStateWithLifecycle()
-    val usage by viewModel.streamUsage.collectAsStateWithLifecycle()
-
-    Column(Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp)) {
-        Text("SoundCloud stream requests", style = MaterialTheme.typography.bodyLarge)
-        Text(
-            quota?.let {
-                "${formatCount(it.remaining.toLong())} of ${formatCount(it.limit.toLong())} left. Resets at ${resetClock(it.resetEpochSeconds)}."
-            } ?: "${usage.lookups} requests this session. Reused ${usage.cacheHits} stream links.",
-            style = MaterialTheme.typography.bodySmall,
-            color = if (quota?.remaining == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-    }
-}
-
-@Composable
 private fun AboutSection(viewModel: SettingsViewModel) {
     val newer by viewModel.newer.collectAsStateWithLifecycle()
     val updateCheck by viewModel.updateCheck.collectAsStateWithLifecycle()
@@ -478,12 +455,6 @@ private fun AboutLicenceRow(name: String, licence: String) {
         )
     }
 }
-
-/** The quota window resets at an epoch second; show it as a wall clock time. */
-private fun resetClock(epochSeconds: Long): String = runCatching {
-    java.time.format.DateTimeFormatter.ofPattern("HH:mm")
-        .format(java.time.Instant.ofEpochSecond(epochSeconds).atZone(java.time.ZoneId.systemDefault()))
-}.getOrDefault("soon")
 
 @Composable
 internal fun SettingSwitch(
