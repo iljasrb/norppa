@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Radio
@@ -122,14 +121,12 @@ fun SettingsScreen(
             SettingSwitch(
                 title = "Keep playing after the queue",
                 icon = Icons.Filled.AllInclusive,
-                description = "Continue with similar tracks.",
                 checked = continueAfterQueue,
                 onCheckedChange = viewModel::setContinueAfterQueue,
             )
             SettingSwitch(
                 title = "Cast to nearby devices",
                 icon = Icons.Filled.Cast,
-                description = "Chromecast, FreeCast, DLNA and Sonos on this network.",
                 checked = castEnabled,
                 onCheckedChange = viewModel::setCastEnabled,
             )
@@ -165,14 +162,13 @@ fun SettingsScreen(
             SettingSwitch(
                 title = "Comments while playing",
                 icon = Icons.AutoMirrored.Filled.Comment,
-                description = "They show up over the seek bar at their moment.",
                 checked = timedComments,
                 onCheckedChange = viewModel::setTimedComments,
             )
             SettingSwitch(
                 title = "Tracklists in mixes",
                 icon = Icons.Filled.FormatListNumbered,
-                description = "Shows which track of a mix is playing, if its description says.",
+                description = "Shows which track of a mix is playing.",
                 checked = tracklists,
                 onCheckedChange = viewModel::setTracklists,
             )
@@ -181,7 +177,6 @@ fun SettingsScreen(
             SettingSwitch(
                 title = "History from this device only",
                 icon = Icons.Filled.History,
-                description = "Leave out what you played elsewhere on SoundCloud.",
                 checked = deviceRecents,
                 onCheckedChange = viewModel::setDeviceRecents,
             )
@@ -189,7 +184,7 @@ fun SettingsScreen(
                 SettingLink(
                     title = "Blocked artists",
                     icon = Icons.Filled.Block,
-                    description = "${blocked.size} left out of stations, autoplay and mixes",
+                    description = blocked.size.toString(),
                     onClick = { showBlocked = true },
                 )
             }
@@ -422,7 +417,6 @@ private fun AboutSection(viewModel: SettingsViewModel) {
             SettingLink(
                 "Version ${release.version} is out",
                 icon = Icons.Filled.NewReleases,
-                description = "Opens its page on GitHub.",
                 onClick = { open(release.html_url) },
             )
         }
@@ -434,7 +428,6 @@ private fun AboutSection(viewModel: SettingsViewModel) {
             onCheckedChange = viewModel::setUpdateCheck,
         )
         SettingLink("Source code", icon = Icons.Filled.Code, onClick = { open(repo) })
-        SettingLink("Contributors", icon = Icons.Filled.Groups, onClick = { open("$repo/graphs/contributors") })
         SettingLink("Licenses", icon = Icons.Filled.Description, onClick = { showLicences = true })
     }
 }
