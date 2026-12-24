@@ -17,24 +17,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 
 /**
- * Reading and writing the comments on a track.
- *
- * The list is read from `graph.soundcloud.com` ([CommentGraph]): api-v2 describes a comment as body,
- * id, timestamp and author, and carries no like data at all, while the list the web player shows
- * states each comment's reactions beside its body. Likes are written back to the same schema.
- *
- * Creates and deletes stay on api-v2, whose shape this app already speaks: `POST
- * tracks/{id}/comments` with `body` and `timestamp` as **query parameters** (a JSON body is a 400)
- * and `DELETE comments/{id}`.
- *
- * Both writes go through [WebBridge] for the same reason likes and follows do (see
- * [LibraryRepository]) — SoundCloud's edge protection fingerprints plain HTTP clients and answers
- * them with a captcha page instead of the API — with one exception: a delete is answered with 204 to
- * a plain client, so it falls back to Retrofit when the WebView is not up yet.
- *
- * A reply is not created as one: `CreateTrackCommentInput` accepts only trackUrn, timestamp, body and
- * token. It is a normal comment that opens with [replyPrefix] at the moment of the one it answers, and
- * the server files it there.
+ * Reading and writing the comments on a track, through [CommentGraph]: api-v2 carries no likes for them.
+ * Writes the edge refuses go through [WebBridge]. A reply is a normal comment that opens with [replyPrefix] at
+ * the moment of the one it answers; the server files it there.
  */
 @Singleton
 class CommentRepository @Inject constructor(
@@ -63,12 +48,8 @@ class CommentRepository @Inject constructor(
             val text = body.trim().take(MAX_BODY)
             if (text.isEmpty()) return@withContext null
             val timestamp = atMs?.takeIf { it > 0L }
-            // The player's route, captured from a real post: the `PostTrackComment` mutation on
-            // `graph.soundcloud.com`. It is a create like any other, so it takes the same two rungs —
-            // the plain client first, then the bridge, which is where the edge's check is shown and
-            // answered. api-v2's `POST tracks/{id}/comments` answers
-            // `400 Did not get or could not parse multiple missing params` to every shape tried, so it is
-            // not used at all: that endpoint is simply not how a comment is written.
+            // The player's own mutation: the plain client first, then the bridge, where the edge's check
+            // is shown. api-v2's `POST tracks/{id}/comments` answers 400 to every shape tried.
             val payload = graph.postPayload(trackId, text, timestamp)
             payload?.let { graph.send(it) }?.let { graph.commentFrom(it) }?.let { return@withContext it }
             payload?.let { body ->

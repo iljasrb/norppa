@@ -19,17 +19,8 @@ import javax.inject.Singleton
 
 /**
  * Likes and reposts as the web player performs them: `ToggleTrackLike` and `ToggleTrackRepost` on
- * [GRAPHQL_ENDPOINT], both keyed by the track's urn.
- *
- * This is not a guess — it is the player's own traffic, captured from a signed-in session on
- * soundcloud.com while liking, unliking, reposting and taking the repost back. Each of the four
- * answered `{"data": …}` to a plain HTTP client carrying this app's session, with no captcha and no
- * `x-datadome-clientid` header, which the browser sends but nothing here can produce.
- *
- * That is the difference that matters. The same two writes on api-v2 (`PUT users/{me}/track_likes/{id}`,
- * `PUT me/track_reposts/{id}`) are the ones the edge wall challenges: from the WebView every time, and
- * from a plain client now and then. A mutation on this endpoint is a `POST` with a JSON body, which is
- * what the player sends, and it is answered on the merits.
+ * [GRAPHQL_ENDPOINT], keyed by the track's urn. The edge lets these through from a plain client, where it
+ * often challenges the same writes on api-v2.
  */
 @Singleton
 class ReactionGraph @Inject constructor(
@@ -66,11 +57,7 @@ class ReactionGraph @Inject constructor(
         },
     )
 
-    /**
-     * Sends one mutation. The serializer is passed in rather than inferred: the envelope is generic in
-     * its variables, and a request body that fails to serialize must read as a refusal, not as an
-     * exception thrown through the screen that tapped the button.
-     */
+    /** Sends one mutation. A body that fails to serialize reads as a refusal, not as an exception. */
     private suspend fun <T> send(
         operation: String,
         query: String,
@@ -93,10 +80,8 @@ class ReactionGraph @Inject constructor(
                 ?: return@withContext false
             val envelope = runCatching { json.decodeFromString<Envelope>(answered) }.getOrNull()
                 ?: return@withContext false
-            // An error payload still arrives as 200, so the mutation's own field is the only proof.
-            // The *type* of that field matters too: `unlikeTrack` on a track that was not liked comes
-            // back `ResourceNotFound`, which is the state the caller wanted for an unlike and a
-            // refusal for a like. Scoring it as plain success would report a write that never landed.
+            // An error still arrives as 200, so the mutation's own field is the only proof. `ResourceNotFound` is
+            // what an unlike wanted and a like did not.
             if (!envelope.errors.isNullOrEmpty()) return@withContext false
             val node = envelope.data?.get(expects.field) as? JsonObject ?: return@withContext false
             val typename = node["__typename"]?.jsonPrimitive?.contentOrNull ?: return@withContext false

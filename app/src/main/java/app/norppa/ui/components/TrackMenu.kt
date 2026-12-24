@@ -41,26 +41,12 @@ import app.norppa.data.model.Track
 import app.norppa.ui.theme.Dimens
 
 /**
- * What a long press on a track offers, for whichever list drew the row.
- *
- * Every list in the app draws its tracks with [TrackRow] or [TrackTableRow], and none of them can answer
- * this themselves: a row knows a track, not the queue it could join or the library it could be filed in.
- * The host that can is the app's own root, so the action is read from here instead of being threaded
- * through every screen — the same arrangement as [app.norppa.ui.LocalAppActions].
+ * What a long press on a track offers. Read from the app's root, like [app.norppa.ui.LocalAppActions],
+ * because a row does not know the queue or the library.
  */
 val LocalTrackMenu = staticCompositionLocalOf<(Track) -> Unit> { {} }
 
-/**
- * The actions a long press on a track offers: what to do with it *next*, and where to go from it.
- *
- * Play next and add to queue are the two that are not reachable from a list otherwise — playing a row
- * starts it and replaces whatever was playing. Start station seeds an endless station from the track,
- * the same recommender a station-mode tap uses, but asked for directly. Like, repost, download and
- * share used to live only in the player; they are here because a long press on any list is where a
- * listener looks for them, and each is null when it does not apply (guest, no permalink). The rest are
- * here because a long press is where a listener looks for them: adding to a playlist, or opening the
- * act behind the upload.
- */
+/** The actions a long press on a track offers. One that does not apply (guest, no permalink) is null. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrackMenuSheet(

@@ -41,20 +41,13 @@ import org.json.JSONTokener
 /**
  * Shows the edge's check, and takes the cookie the answer earns.
  *
- * Two ways to show the same address, because the edge's two answers need different things:
+ *  - Framed (the default): a passed check does not redirect, it `postMessage`s its cookie to the page that
+ *    framed it. Loaded on its own it has nobody to tell.
+ *  - Full page (the button): framed, the edge sometimes answers with its block page instead of the check. Here
+ *    the cookie is read from the jar.
  *
- *  - **framed** (the default) — the check runs inside a host page on `https://soundcloud.com`. That is
- *    the integration DataDome expects: when the check is passed it does not redirect, it `postMessage`s
- *    the cookie it earned to the page that framed it, and the host page writes it into the document. A
- *    top-level pass has nobody to tell — measured: the slider showed its green tick and the jar was left
- *    holding the same challenge-state token, so the write was refused again;
- *  - **full page** (the button) — the address loaded on its own. Framed, the edge sometimes answers with
- *    its "you have been blocked" page instead of the widget; loaded on its own it draws the widget. There
- *    is no message to catch in that mode, so the cookie is read from the jar, and the block page is
- *    recognised and reported instead of being left on screen.
- *
- * Both modes poll the jar as well, and the page presents the same user agent as the bridge that will make
- * the write: a check answered under a different agent earns a token for a different client.
+ * The page presents the same user agent as the bridge: a check answered under another one earns a token for
+ * another client.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -195,12 +188,8 @@ private suspend fun hostCookie(view: WebView): String? {
 }
 
 /**
- * Reads what the check page is out of its own structure.
- *
- * Nothing here matches wording: the edge translates its templates, while the ids and attributes it puts
- * on them are DataDome's and stay put. A page that is still loading, or one whose shape is not recognised,
- * comes back `UNDECIDED` — the check stays on screen, because taking it away on a guess would deny the
- * person the one thing that can unblock them.
+ * Tells what the check page is by its ids and attributes, because its wording is translated. An unknown shape is
+ * `UNDECIDED` and stays on screen: it may be the check that unblocks the person.
  */
 private suspend fun readEdgePage(view: WebView, loadedAt: Long): EdgePageSignals? {
     val raw = evaluate(view, EDGE_PAGE_JS) ?: return null
@@ -238,11 +227,8 @@ private fun jarToken(): String? {
 }
 
 /**
- * A page whose only job is to frame the check and catch what it says when it is passed.
- *
- * The message is trusted by origin, not by shape: only `captcha-delivery.com` frames can set the slot,
- * and the value must be a `datadome` cookie. Once accepted it is written into this document as a
- * domain-wide cookie, which is what puts it in the jar the bridge's own requests read.
+ * A page that frames the check and catches its message. Only `captcha-delivery.com` can set the slot, and only to
+ * a `datadome` cookie, which is written domain-wide for the bridge's requests.
  */
 private fun hostPage(challengeUrl: String): String = """
     <!doctype html>

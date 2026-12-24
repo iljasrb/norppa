@@ -30,17 +30,8 @@ data class CommentPage(
 internal const val GRAPHQL_ENDPOINT = "https://graph.soundcloud.com/graphql"
 
 /**
- * Reads a track's comments from SoundCloud's GraphQL endpoint.
- *
- * api-v2 carries no reaction data — a comment there is body, id, timestamp and its author, nothing
- * else — while the web player's list comes from `trackComments` with a `reactions` block beside the
- * body. Comment likes are only visible on that side, so the list is read from there and the shapes
- * are mapped into [Comment]. This is a plain read: unlike the mutations that live on the same
- * endpoint, it is answered to a normal HTTP client with the app's own client id and token.
- *
- * Paging is the endpoint's own opaque cursor, handed back as `after`. Replies come with the comment they
- * answer. There is no way to *create* one as such: the server takes a comment that opens with
- * `@permalink: ` and stands at the same moment for an answer to the one there.
+ * Reads a track's comments from SoundCloud's GraphQL endpoint, because api-v2 carries no reactions. Paging is an
+ * opaque cursor, handed back as `after`. Replies come with the comment they answer.
  */
 @Singleton
 class CommentGraph @Inject constructor(
@@ -105,17 +96,8 @@ class CommentGraph @Inject constructor(
     }
 
     /**
-     * Creates a comment the way the web player does: the `PostTrackComment` mutation on this endpoint.
-     *
-     * Captured from a real post (`comment.har`) and answered `200` there. api-v2's
-     * `POST tracks/{id}/comments` — which this app used to call — answers
-     * `400 Did not get or could not parse multiple missing params` to every shape tried (query params,
-     * form body, JSON body, nested `comment[…]`, urn path, on three tracks): that endpoint is not how the
-     * player writes a comment at all, so no amount of getting the parameters right would have worked.
-     *
-     * The input is `{trackUrn, timestamp, body, token}`; `token` is null for a comment on the track and
-     * not null when it answers another comment. Null comes back only when the server refused, so a caller
-     * can tell "not created" from "created, and this is it".
+     * Creates a comment as the web player does. `token` is null for a comment on the track itself. Null comes back
+     * only when the server refused.
      */
     suspend fun post(trackId: Long, body: String, timestampMs: Long?): Comment? =
         postPayload(trackId, body, timestampMs)?.let { payload ->
@@ -131,10 +113,8 @@ class CommentGraph @Inject constructor(
                 variables = PostVariables(
                     input = CreateTrackCommentInput(
                         trackUrn = "soundcloud:tracks:$trackId",
-                        // Required by `CreateTrackCommentInput`: omitting it answers `200` carrying
-                        // `Variable "$input" got invalid value … Expected type Int!, found null`, which
-                        // reads like a refusal but is a malformed call. A comment on the track itself
-                        // sits at 0; the player sends the playback position.
+                        // Required: without it the answer is a 200 that carries an error.
+                        // 0 for a comment on the track itself.
                         timestamp = timestampMs ?: 0L,
                         body = body,
                     ),

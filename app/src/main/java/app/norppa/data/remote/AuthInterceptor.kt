@@ -11,9 +11,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Adds everything api-v2 expects: the `client_id` query param, browser-shaped headers, the OAuth
- * token and the web cookies. Also does the boring-but-necessary retry ladder: a rotated client_id
- * gives 401/403, an expired session gives 401, and public reads still work anonymously.
+ * Adds what api-v2 expects: the `client_id`, browser-shaped headers, the OAuth token and the web cookies.
+ * Retries when an id was rotated or a session renewed, and public reads anonymously.
  */
 @Singleton
 class AuthInterceptor @Inject constructor(
@@ -100,14 +99,7 @@ class AuthInterceptor @Inject constructor(
         return response
     }
 
-    /**
-     * The stored cookies without `datadome`.
-     *
-     * That cookie is minted for the client that earned it — the WebView — and an OkHttp call presenting it
-     * is a client showing a token that is not its own, which is worse than showing none: measured, the edge
-     * answers 403 either way, but the mismatch is one more reason for it to score this client badly. The
-     * bridge sends the real one, because there the token is its own.
-     */
+    /** The stored cookies without `datadome`, which belongs to the WebView: from another client it counts against us. */
     private fun withoutEdgeToken(cookies: String): String = cookies
         .split(';')
         .map { it.trim() }
@@ -117,10 +109,8 @@ class AuthInterceptor @Inject constructor(
     private fun isSoundCloud(host: String) = host == "soundcloud.com" || host.endsWith(".soundcloud.com")
 
     /**
-     * A read that is worth retrying without the session. The method is part of the question: a `PUT`
-     * or `POST` on one of these paths answered 401 because the token was refused, and retrying it
-     * anonymously turns a write into exactly the request the edge challenges — an anonymous write is
-     * answered 403 with a captcha page, which is then indistinguishable from a broken session.
+     * A read that is worth retrying without the session. Never a write: an anonymous one is answered with a
+     * captcha page, which looks like a broken session.
      */
     private fun isPublicRead(request: okhttp3.Request): Boolean {
         if (request.tag(AccountRead::class.java) != null) return false

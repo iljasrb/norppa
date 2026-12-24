@@ -105,22 +105,15 @@ class MusicRepository @Inject constructor(
     private data class CachedStream(val stream: PlayableStream, val expiresAt: Long)
 
     /**
-     * Signed stream URLs, and the tracks being resolved right now.
-     *
-     * Neither is an optimisation detail: every `play()` used to fetch a URL per track of the whole
-     * list — the liked list is 389 tracks, each with up to four transcodings — and SoundCloud answers
-     * that volume with 429s. A signed URL stays good for a while, so a replay, a re-queue or a second
-     * caller (queue window and recommender asking at once) now costs nothing.
+     * Signed stream URLs, and the tracks being resolved right now, so that a replay or a second caller costs no
+     * request: SoundCloud answers too many of them with 429.
      */
     private val streams = ConcurrentHashMap<Long, CachedStream>()
     private val resolving = ConcurrentHashMap<Long, Deferred<PlayableStream?>>()
 
     /**
-     * Tracks that are on disk, with the URI Media3 wrote them under. Downloads and playback share
-     * one cache, so playing a finished download means asking for that exact URI again: the cache
-     * answers every read and nothing is resolved — or refused by the quota — over the network.
-     * [DownloadRepository][app.norppa.playback.DownloadRepository] keeps this in step with what is
-     * actually downloaded.
+     * Tracks that are on disk, with the URI Media3 wrote them under. Asking for that exact URI plays them from the
+     * cache, with nothing resolved over the network.
      */
     private val offline = ConcurrentHashMap<Long, PlayableStream>()
 
@@ -161,11 +154,8 @@ class MusicRepository @Inject constructor(
         (rateLimitedUntil - System.currentTimeMillis()).coerceAtLeast(0L)
 
     /**
-     * Stay away until the quota window actually resets, as far as the response tells us. The
-     * documented budget for streams is 1,500 per 24 h, so guessing a cool-down is worse than
-     * reading it: `Retry-After` when present, else `X-Ratelimit-Reset` (epoch seconds), else a
-     * minute. Capped at an hour, because a longer silence than that is indistinguishable from the
-     * app being broken.
+     * Stays away until the quota window resets: `Retry-After`, else `X-Ratelimit-Reset` (epoch seconds), else a
+     * minute. At most an hour, because a longer silence looks like a broken app.
      */
     private fun noteRateLimited(response: retrofit2.Response<*>) {
         val now = System.currentTimeMillis()
@@ -188,10 +178,8 @@ class MusicRepository @Inject constructor(
             key.startsWith("soundcloud:") -> api.systemPlaylist(key)
             else -> api.playlist(key.toLong())
         }
-        // api-v2 only hydrates the first five entries of a playlist: the rest arrive as stubs
-        // (`{id, kind, policy}`), which is what made albums show five rows followed by blanks.
-        // Measured on a 137-track playlist: tracks 0–4 complete, 5–136 bare. Fetch the rest by
-        // id — the endpoint takes a comma-separated list, at most fifty of them.
+        // api-v2 only fills in the first five entries of a playlist; the rest arrive as stubs (`{id, kind, policy}`).
+        // They are fetched by id, at most fifty at a time.
         val stubs = playlist.tracks.orEmpty()
         val missing = stubs.filter { it.title.isBlank() }.map { it.id }.filter { it != 0L }.distinct()
         if (missing.isEmpty()) return@get playlist
@@ -220,11 +208,8 @@ class MusicRepository @Inject constructor(
     }
 
     /**
-     * The home feed, which is the screen the app opens on.
-     *
-     * One failed call used to blank it, and a blank home reads as "nothing loaded" with no way to know
-     * whether the account has nothing or the request did not arrive. The feed is asked again once
-     * before the failure is believed, because the first call of a cold start is the one that times out.
+     * The home feed. Asked for twice before a failure is believed: the first call of a cold start is
+     * the one that times out.
      */
     suspend fun homeSelections(): List<Selection> = withContext(Dispatchers.IO) {
         repeat(HOME_ATTEMPTS) { attempt ->
@@ -238,15 +223,8 @@ class MusicRepository @Inject constructor(
     }
 
     /**
-     * What the account has played, newest first, as far as the server knows.
-     *
-     * This is the only server-side listening history there is: the home feed's "Recently Played"
-     * selection is a list of profiles that were opened, so a signed-out read or the feed alone can
-     * never answer what was played. A play reaches this list when the app reported it — see
-     * [markPlayed] — or when the web player did.
-     *
-     * Rows are plays, not tracks: one track played twice is two rows, and a shelf wants it once, at the
-     * position of the later play. So the rows are folded by track id, keeping the first (newest) sighting.
+     * What the account has played, newest first, as far as the server knows. Rows are plays, so they are folded by
+     * track, keeping the newest.
      */
     suspend fun serverRecentTracks(limit: Int = RECENTS_LIMIT): List<PlayedTrack> =
         // Home asks when it opens and again when its shelves are in: once is enough.
@@ -314,13 +292,8 @@ class MusicRepository @Inject constructor(
             .distinctBy { it.url }
 
     /**
-     * What an account reposted, newest first.
-     *
-     * Read out of the activity stream, because api-v2 has no reposts collection: `users/{id}/reposts`
-     * is a 404 and `tracks/{id}/reposts` is one too. The stream mixes uploads with reposts, so a page
-     * is filtered down to `track-repost` and `playlist-repost`, and pages are followed until [limit]
-     * reposts are collected or the account runs out — a profile that uploads a lot buries its reposts
-     * several pages deep, and a page of thirty uploads with two reposts in it is not an answer.
+     * What an account reposted, newest first. Read out of the activity stream, because api-v2 has no list of
+     * reposts, and followed over several pages, because uploads can bury them.
      */
     suspend fun userReposts(id: Long, limit: Int = 60, pages: Int = REPOST_PAGES): List<StreamItem> = answers.get("reposts/$id/$limit/$pages", PAGE_TTL_MS) {
         val found = mutableListOf<StreamItem>()
@@ -576,14 +549,8 @@ class MusicRepository @Inject constructor(
     }
 
     /**
-     * In memory only, and only long enough to stop the queue prefetch from resolving the same track
-     * twice — the window is resolved a few tracks ahead, so the URL is spent within seconds.
-     *
-     * Measured on a single URL, polled every minute: 200, 200, 200, 200, 200, then 403 at minute six,
-     * and a fresh resolve of the same track returned a *different* signed URL that answered 200. The
-     * signed `Policy` claims ~2 h and carries no IP condition, so its stated expiry is not the clock
-     * that matters; SoundCloud re-signs the path, and the old signature dies. NewPipe reached the same
-     * 5-minute figure (TeamNewPipe/NewPipe#12418). Hence: no cache that outlives a play.
+     * In memory only, and only for the few minutes a signed URL works. It answers 403 after about five, although
+     * its `Policy` claims two hours (see TeamNewPipe/NewPipe#12418).
      */
     private fun rememberStream(trackId: Long, stream: PlayableStream) {
         val now = System.currentTimeMillis()
@@ -647,13 +614,8 @@ class MusicRepository @Inject constructor(
             HistoryEntity(owner = owner, trackId = track.id, playedAt = System.currentTimeMillis(), listenedMs = 0L),
         )
         db.pruneHistory(owner, HISTORY_KEEP)
-        // Server-history mode ("Local history" off): tell SoundCloud about the play, the way the web
-        // player does. Guests have no token and the endpoint 401s for them.
-        //
-        // The service answers 204 whether or not it keeps the play — its own play-history list is
-        // built from playbacks it saw, not from what a client reports — so the answer goes in the
-        // troubleshooting log. A 204 that changed nothing is otherwise indistinguishable from a
-        // failure to send at all, and that is exactly what it looks like from the shelf.
+        // Server-history mode ("Local history" off): reports the play as the web player does. The service answers 204
+        // whether or not it keeps the play, so the answer goes in the troubleshooting log.
         if (!settings.deviceRecents.value && session.accessToken != null) {
             val startedAt = System.currentTimeMillis()
             runCatching { api.reportPlay(PlayHistoryEntry(track_urn = "soundcloud:tracks:${track.id}")) }

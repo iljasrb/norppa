@@ -39,13 +39,8 @@ enum class ProfileSection(val route: String, val title: String) {
 }
 
 /**
- * One account as a page: who they are, what they say about themselves, where else they are, and how
- * much sits behind each card.
- *
- * Nothing heavy is loaded twice. The hub asks for a first page of each collection — enough to draw
- * four covers on a card and to fill the compact "popular" table — and every list with more than that
- * behind it owns a screen of its own, opened from its card. That is the same division the Library hub
- * makes, and for the same reason: opening a profile is one screenful, not a download.
+ * One account as a page. Only a first page of each collection is asked for; the longer lists have screens of
+ * their own.
  */
 data class ProfileUiState(
     val loading: Boolean = true,
@@ -209,13 +204,7 @@ data class ProfileListUiState(
     val empty: String = "",
 )
 
-/**
- * One profile list, paged.
- *
- * Tracks and likes are cursors the server hands out and are followed as they come; playlists, albums
- * and reposts arrive whole (the stream behind reposts has already been paged down by the repository,
- * because a page of uploads with a repost in it is not a page of reposts).
- */
+/** One profile list. Tracks and likes are paged by a cursor; playlists, albums and reposts arrive whole. */
 @HiltViewModel
 class ProfileListViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
