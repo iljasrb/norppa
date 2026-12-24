@@ -2,7 +2,6 @@ package app.norppa.ui
 
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -147,14 +146,7 @@ class AppActions(
 
 val LocalAppActions = staticCompositionLocalOf<AppActions> { error("no AppActions") }
 
-/**
- * The bar sits on the navigation bar, edge to edge, with only its top corners rounded — the shape a
- * sheet takes when it is docked rather than floating. It is drawn by the sheet, not beside it, so the
- * radius and the colour are the same object before and after the panel opens.
- *
- * It carries no elevation: a docked strip is part of the screen it is docked onto, and the shadow it
- * used to cast fell on nothing but the tab bar underneath it.
- */
+/** Docked on the navigation bar, and drawn by the sheet, so that its shape and colour stay the same as it opens. */
 private val BarCorner = Dimens.nowPlayingCorner
 
 /** Which way a switch between two tabs goes along the tab bar, or null when it is not one. */
@@ -191,12 +183,8 @@ fun AppRoot(
     val onSignInPage = route == "login" || route == "reauth" || route == "addAccount"
     val showTabs = route != null && !onSignInPage
     val showingPlayer = !onSignInPage && playbackState.current != null
-    // The player is an overlay rather than a nav destination: Home (or whichever screen you came
-    // from) stays composed underneath, so pulling the player down reveals it instead of black.
-    //
-    // Opening and closing are one Animatable inside a [BottomSheetState], and every pixel of the
-    // surface is a function of it. The state itself is created further down, where the height of the
-    // window is known; this holder lets the actions above open the player before that.
+    // The player is an overlay rather than a destination, so pulling it down reveals the screen underneath. The state
+    // is created further down, where the window's height is known.
     var sheetState by remember { mutableStateOf<BottomSheetState?>(null) }
     var playerLinkId by remember { mutableStateOf<Long?>(null) }
     // The track whose long-press menu is open, and the one being filed into a playlist after it.

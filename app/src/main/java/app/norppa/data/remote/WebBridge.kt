@@ -39,23 +39,14 @@ data class BridgeResponse(val code: Int, val body: String) {
 }
 
 /**
- * Writes (likes, follows, playlist edits) are refused by SoundCloud's edge protection (DataDome)
- * when they arrive from a plain HTTP client, even with perfect headers — it fingerprints the TLS
- * stack. They are allowed from a real browser context, so this runs them as `XMLHttpRequest`s
- * inside a 1px WebView that shares the login session.
+ * Runs writes as `XMLHttpRequest`s inside a WebView that shares the login session. SoundCloud's edge
+ * protection (DataDome) refuses them from a plain HTTP client, even with perfect headers.
  *
- * Three things matter for this to be reliable:
- *  - the document has to be a live soundcloud.com page before the call is made ([awaitPage]),
- *    otherwise the script runs on an error page and every call fails;
- *  - every call carries the session's cookies (`withCredentials`), because the edge weighs them
- *    per request: a read passes without them, a write is answered 403. Measured on `PUT
- *    playlists/{id}`: **200** on the `GET` and **403** on the `PUT` when the cookies were left
- *    out. api-v2 answers `access-control-allow-credentials: true`, so they are allowed;
- *  - the result is *polled* out of a slot on `window` instead of being pushed back through
- *    `addJavascriptInterface`, so a lost callback cannot turn a fast failure into a timeout.
- *
- * The WebView has to live in a window (Chromium throttles detached ones), so [attach] is called
- * once from the activity and the WebView stays parked at 1x1 px.
+ *  - The document has to be a live soundcloud.com page before a call is made ([awaitPage]).
+ *  - Every call carries the session's cookies (`withCredentials`): without them a read passes, and a write
+ *    is answered 403.
+ *  - The result is polled out of a slot on `window`, so a lost callback cannot turn a fast failure into a
+ *    timeout.
  */
 @Singleton
 class WebBridge @Inject constructor(
@@ -68,11 +59,7 @@ class WebBridge @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
-    /**
-     * [webView] and [pageGeneration] are written on the main thread and read from the IO coroutines
-     * that call [request], so they are volatile: a stale read would either accept a result from a
-     * page that has since been replaced or touch a WebView that is already destroyed.
-     */
+    /** Both are written on the main thread and read from the IO coroutines that call [request]. */
     @Volatile private var webView: WebView? = null
     @Volatile private var attaching = false
     /** The jar was emptied for another account to sign in, and is not the current one's. */
@@ -88,11 +75,7 @@ class WebBridge @Inject constructor(
     @Volatile private var versionForGeneration = -1
     @Volatile private var appVersion: String? = null
 
-    /**
-     * After a page that would not load, the next calls would each pay the full page wait before
-     * giving up, serialized behind one mutex. This parks them instead: a bridge that cannot load is
-     * reported as unavailable at once, and the callers fall back immediately.
-     */
+    /** After a page that would not load, calls are refused at once instead of each waiting for it in turn. */
     @Volatile private var pageUnhealthyUntil = 0L
 
     private val resetLock = Any()
@@ -116,10 +99,8 @@ class WebBridge @Inject constructor(
     }
 
     /**
-     * Parks the bridge in [activity]'s window. Attaching twice to the same activity is a no-op;
-     * attaching to a different one (a rotation, a re-created window) replaces the parked WebView,
-     * because the old one belongs to a destroyed window: Chromium throttles a detached WebView, so
-     * keeping it would both leak the Activity and make every write answer `page_unavailable`.
+     * Parks the bridge in [activity]'s window, because Chromium throttles a WebView without one. Attaching to
+     * another activity replaces the WebView, which belongs to a window that is gone.
      */
     @SuppressLint("SetJavaScriptEnabled")
     fun attach(activity: Activity) {
@@ -191,11 +172,7 @@ class WebBridge @Inject constructor(
                 }
             }
         }
-        // Full size, and behind the activity's own content rather than a 1x1 box in the corner. A
-        // WebView whose viewport is one pixel is not a browser: the page's own scripts can measure
-        // `innerWidth`, and a document that is 1 px wide while claiming a phone's screen is another
-        // signal the edge reads. The size is free — the view is transparent and sits under the UI, so
-        // it never takes a touch.
+        // Full size: a page one pixel wide on a phone is a signal the edge reads.
         val container = FrameLayout(activity).apply {
             addView(
                 wv,
@@ -208,10 +185,7 @@ class WebBridge @Inject constructor(
             isFocusable = false
             isClickable = false
         }
-        // Under the activity's content, first in the decor's child order. On top it would be drawn
-        // over the UI and — a WebView being a touch target in its own right — swallow every tap; the
-        // app went unresponsive when it was placed there. Behind the content nothing reaches it, and
-        // the page still lays out at the window's size rather than a 1x1 box.
+        // Behind the content. On top it would swallow every tap.
         val decor = activity.window.decorView as? ViewGroup
         decor?.addView(
             container,
@@ -281,11 +255,7 @@ class WebBridge @Inject constructor(
         pageGeneration++
     }
 
-    /**
-     * The site rotates `oauth_token` whenever it loads, which invalidates the token this app stored
-     * at login: every authenticated call starts returning 401 while the bridge page keeps working.
-     * Reading the cookie back after each load keeps the stored session in step with the browser.
-     */
+    /** The site rotates `oauth_token` whenever it loads, which invalidates the one stored here. */
     private fun syncSessionFromCookies() {
         // Signing out clears cookies asynchronously; a page that finishes loading in between must
         // not write a token back into a session the user just ended.
@@ -339,10 +309,8 @@ class WebBridge @Inject constructor(
     }
 
     /**
-     * The shape of a response body, as a fixed name: `empty`, `json`, `html`, `edge_challenge` or
-     * `text`. A 403 whose body is the edge's challenge page means the request was never weighed on
-     * its merits; a 403 whose body is api-v2's own JSON means it was, and was refused. The status
-     * code is the same both times, which is what made this undiagnosable from the export.
+     * The shape of a response body, as a fixed name for the log: a 403 with the edge's challenge page was never
+     * weighed on its merits, and one with api-v2's JSON was.
      */
     private fun bodyKind(body: String): String = when {
         body.isBlank() -> "empty"
@@ -362,10 +330,8 @@ class WebBridge @Inject constructor(
     }.getOrNull()
 
     /**
-     * What the WebView's cookie jar holds: how many cookies api-v2 gets, and whether the web page has
-     * a session cookie, which can be scoped to the page's own host. Values are never written down —
-     * only the presence, because a bridge that is signed out is the one failure that looks identical
-     * to a broken login.
+     * How many cookies api-v2 gets, and whether the page has a session: a signed-out bridge looks just like a
+     * broken login. The values are never written down.
      */
     private fun cookieSnapshot(): Pair<Int, Boolean> = runCatching {
         val raw = CookieManager.getInstance().getCookie(API_HOST).orEmpty()
@@ -374,10 +340,8 @@ class WebBridge @Inject constructor(
     }.getOrDefault(0 to false)
 
     /**
-     * Writes down what the page's own JavaScript says about its environment: viewport, plugins,
-     * `window.chrome`, `userAgentData`, `navigator.webdriver`, animation-frame liveness. These are the
-     * questions bot detection asks, and they are the ones a WebView cannot answer the way a browser
-     * does. Numbers and booleans only — nothing here identifies the account.
+     * Logs what the page's JavaScript says about its environment, which is what bot detection asks. Numbers and
+     * booleans only: nothing here identifies the account.
      */
     private suspend fun probeEnvironment() {
         val wv = webView ?: return
@@ -403,11 +367,7 @@ class WebBridge @Inject constructor(
         }
     }
 
-    /**
-     * Writes down whether the page the bridge just loaded is a signed-in one. A `200` on the read and
-     * a `403` on the write is what an anonymous bridge looks like from a button, and this is the one
-     * line in the export that says which of the two it is.
-     */
+    /** Logs whether the bridge page is signed in. If it is not, reads pass and writes are answered 403. */
     private fun logBridgeSession() {
         val (cookieCount, hasSession) = cookieSnapshot()
         eventLog.diagnostic(DiagnosticEvent.BRIDGE_SESSION) {
@@ -421,15 +381,9 @@ class WebBridge @Inject constructor(
     /**
      * Runs a write inside the bridge page.
      *
-     * A create the edge refuses comes back as its check, and that check is the one thing the app cannot
-     * code around: it follows the client, survives a cookie wipe, and only clears when it is answered.
-     * So a refused write asks [ChallengeGate] to put it on screen (`solveChallenge`, on for everything
-     * that creates something), waits for the answer, reloads this page — the site's own scripts have to
-     * run again to pick up the new `datadome` — and asks the edge once more. Reads never take this path;
-     * they are served as they are.
-     *
-     * The lock is deliberately not held across a solve: a check can take minutes, and deletes and page
-     * loads must keep working while it is on screen.
+     * A write the edge answers with its check goes to [ChallengeGate], which puts it on screen. Once it is
+     * answered the page is loaded again, for its scripts to pick up the new `datadome`, and the write repeated.
+     * The lock is not held meanwhile: a check can take minutes.
      */
     suspend fun request(
         method: String,
@@ -448,11 +402,8 @@ class WebBridge @Inject constructor(
         val refused = ChallengeGate.challengeUrlIn(first.code, first.body) ?: return first
         if (!solveChallenge) return first
 
-        // A block verdict is not a question. While the client's `datadome` carries one, every ask is
-        // answered with the block page, which has nothing to answer — so drop the verdict first and let
-        // the rest of this run ask a client the edge has not seen. Measured: with the verdict, the sheet
-        // shows "you have been blocked"; after the drop, the same address draws the slider, and answering
-        // it makes the write land. One reset per cooldown, so a refusal cannot become a reset loop.
+        // A block verdict has nothing to answer. Without the `datadome` that carries it, the edge asks its
+        // question instead. Once per cooldown, so a refusal cannot become a loop of resets.
         if (challenge.readOnly.value == ReadOnlyReason.BLOCKED && claimEdgeReset()) {
             resetEdgeIdentity()
             return askOnceAfterReset(method, url, jsonBody, timeoutMs, contentType, profile)
@@ -665,14 +616,8 @@ class WebBridge @Inject constructor(
     }
 
     /**
-     * Forgets the edge's own identity for this client and starts a fresh one.
-     *
-     * `datadome` is not a login cookie — it is the verdict DataDome has reached about this client, and a
-     * client holding a "blocked" one is answered with the block page until that verdict ages out. Dropping
-     * it (here, on every origin a write goes to, and the session blob the edge keeps in local storage)
-     * makes the next page load a first sighting, which is the only state in which the edge asks a question
-     * instead of refusing outright. Measured: with the verdict still in the jar every create is refused
-     * with the block page; after this, the same write is answered with the check a person can answer.
+     * Forgets the edge's verdict on this client: its `datadome` on every origin, and what it keeps in local
+     * storage. A blocked client is answered with the block page; an unknown one with a check it can pass.
      */
     suspend fun resetEdgeIdentity() {
         withContext(Dispatchers.Main) {

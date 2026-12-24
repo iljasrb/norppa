@@ -39,12 +39,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * The signed-in user's own library: likes, follows, playlists.
- *
- * Likes are the interesting part. api-v2 accepts `PUT /users/{me}/track_likes/{id}`, but SoundCloud's
- * edge protection (DataDome) fingerprints plain HTTP clients and refuses writes from them even with
- * browser-shaped headers. The same request made by a real WebView's `fetch()` is allowed, so writes go
- * through [WebBridge] first and only fall back to Retrofit.
+ * The signed-in user's own library: likes, reposts, follows and playlists. Writes go out from the plain
+ * client first, and through [WebBridge] when the edge refuses that.
  */
 @Singleton
 class LibraryRepository @Inject constructor(
@@ -68,9 +64,8 @@ class LibraryRepository @Inject constructor(
     val repostedIds: StateFlow<Set<Long>> = _repostedIds.asStateFlow()
 
     /**
-     * Playlists and albums this account reposted, from this session's own writes only: api-v2 has a
-     * bulk id list for tracks and nothing of the kind for playlists, and asking per playlist would
-     * cost a request per card on every profile.
+     * Playlists and albums this account reposted, from this session's own writes only: api-v2 has no list of ids
+     * for them, and asking per playlist would cost a request per card.
      */
     private val repostedPlaylists = MutableStateFlow<Set<Long>>(emptySet())
 
@@ -103,11 +98,7 @@ class LibraryRepository @Inject constructor(
 
     fun isPlaylistReposted(playlistId: Long): Boolean = playlistId in repostedPlaylists.value
 
-    /**
-     * The whole repost set in one authed call (`me/track_reposts/ids`), so the repost button knows
-     * whether it is filled before the first tap. Held in memory only: unlike a like it is not part of
-     * the offline library, and a restart costs one request to re-learn.
-     */
+    /** Every reposted track in one call. In memory only: it is not part of the offline library. */
     suspend fun syncReposts(force: Boolean = false) = withContext(Dispatchers.IO) {
         val me = session.userId ?: return@withContext
         val startedAt = System.currentTimeMillis()
@@ -244,13 +235,8 @@ class LibraryRepository @Inject constructor(
         // A DELETE that finds nothing is the state we wanted, so 404 counts as done for un-likes.
         fun accepted(code: Int): Boolean = code in 200..299 || (!liked && code == 404)
 
-        // Three rungs, cheapest first:
-        //  1. the player's own mutation on graph.soundcloud.com;
-        //  2. api-v2's `PUT users/{me}/track_likes/{id}`;
-        //  3. the WebView.
-        // Any of them can be answered with the edge's check while this network is in challenge state —
-        // measured on all three — so rung 3 is where the check is shown and answered, and it repeats the
-        // write with the cookie the answer earned.
+        // Cheapest first: the player's own mutation, api-v2, the WebView. Any of them can be answered with the
+        // edge's check, and the last one is where it is shown.
         suspend fun once(): Boolean = when {
             reactions.setLiked(track.id, liked) -> {
                 logRoute("graph", method, path, 200)
@@ -286,11 +272,7 @@ class LibraryRepository @Inject constructor(
         Log.w(TAG, "$method ${path.substringAfter("soundcloud.com")} refused: $why")
     }
 
-    /**
-     * What the plain client answered for a write. The bridge writes its own answer into the export
-     * ([DiagnosticEvent.SOUNDCLOUD_WEB_REQUEST]); this is the route that has to carry the write, so a
-     * 403 here is the verdict on the session rather than on the request.
-     */
+    /** Logs what a route answered to a write. The bridge logs its own. */
     private fun logRoute(route: String, method: String, path: String, code: Int) {
         eventLog.diagnostic(DiagnosticEvent.WRITE_ROUTE, code = code) {
             put("route", route)
@@ -308,15 +290,8 @@ class LibraryRepository @Inject constructor(
     suspend fun toggleLike(track: Track): Boolean = setLiked(track, !isLiked(track.id))
 
     /**
-     * Repost a track onto this account's own profile, or take the repost back.
-     *
-     * The path is the web player's — `PUT me/track_reposts/{id}` creates, `DELETE` on the same path
-     * removes — and the optional [caption] is a separate `PUT …/caption` afterwards, because the
-     * caption is a property of the repost that only exists once it does. The write goes through the
-     * bridge first for the same reason likes do: the edge refuses writes from a plain client, and a
-     * refused bridge answer is the edge talking, not the request.
-     *
-     * Optimistic like [setLiked]: the button flips, and a refused write puts it back.
+     * Reposts a track, or takes the repost back. Optimistic like [setLiked]. The [caption] goes in a call of its
+     * own, because it belongs to a repost that has to exist first.
      */
     suspend fun setTrackReposted(
         track: Track,
@@ -423,11 +398,6 @@ class LibraryRepository @Inject constructor(
         append('"')
     }
 
-    /**
-     * Follow or unfollow, through the bridge for the same reason likes are: the edge refuses writes
-     * from a plain HTTP client. The path and the verb are the web player's — `POST` on
-     * `me/followings/{id}` creates a follow, `DELETE` on the same path removes it.
-     */
     suspend fun follow(targetUserId: Long, follow: Boolean): Boolean = withContext(Dispatchers.IO) {
         val me = session.userId ?: return@withContext false
         val method = if (follow) "POST" else "DELETE"
@@ -548,18 +518,8 @@ class LibraryRepository @Inject constructor(
         }
 
     /**
-     * A playlist call: the plain client first, the bridge second, and the edge's check when both are
-     * refused.
-     *
-     * The order is about cost, not about who is trusted: the plain call needs no page, and it is the one
-     * that carries the write whenever the session is clean. When it is refused, the bridge asks again
-     * from a real browser context — and if the answer is the edge's check, [WebBridge] puts it on screen,
-     * waits for it, and repeats the call with the cookie it earned. Playlist edits are the writes that
-     * need this most: they are a `PUT playlists/{id}` with the whole track list, the player's own route,
-     * and there is no GraphQL mutation for them to fall back on (checked in the player's own bundle: the
-     * playlist model saves through `playlistUpdate`/`playlistCreate`, both api-v2).
-     *
-     * A create answers with the new playlist, so the body is carried back either way.
+     * A playlist call: the plain client first, then the bridge, which shows the edge's check if there is one.
+     * There is no GraphQL mutation for playlists. A create answers with the new playlist, so the body is kept.
      */
     private suspend fun playlistRequest(method: String, path: String = "", payload: JSONObject? = null): BridgeResponse {
         val body = payload?.let { JSONObject().put("playlist", it).toString() }
@@ -588,11 +548,7 @@ class LibraryRepository @Inject constructor(
         return viaPlain
     }
 
-    /**
-     * The same call over OkHttp, with the same body — the web player wraps the playlist in
-     * `{"playlist": …}` and both routes send exactly that, so an answer here means what an answer
-     * from the bridge would mean.
-     */
+    /** The same call over OkHttp. Both routes send `{"playlist": …}`, as the web player does. */
     private suspend fun plainPlaylistRequest(method: String, path: String, body: String?): BridgeResponse =
         attempt {
             val id = path.trim('/').substringBefore('?').toLongOrNull()

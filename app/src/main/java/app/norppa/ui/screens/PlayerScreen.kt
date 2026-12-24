@@ -317,10 +317,8 @@ fun PlayerScreen(
         (shownPositionMs.toFloat() / duration).coerceIn(0f, 1f)
     } else 0f
 
-    // The player reports a position twice a second, so a fraction read straight off the state would
-    // step the thumb twice a second too. It is animated across one report instead — the same
-    // treatment the mini bar in the app already gets — and *snapped*, never slid, when the change is
-    // not a tick: a seek, a new track, a resume from the start. Only ticks are worth animating.
+    // The position arrives twice a second, so it is animated across one report. A seek, a new track or a resume is
+    // snapped.
     val smoothFraction = remember(track.id, state.index) { Animatable(targetFraction) }
     LaunchedEffect(targetFraction, drag != null, pendingSeekMs != null, state.isPlaying) {
         val jumpedMs = abs(targetFraction - smoothFraction.value) * duration

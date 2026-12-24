@@ -101,12 +101,8 @@ private const val MAX_LOOKAHEAD = 12
 private const val EXTEND_BACKOFF_MS = 30_000L
 
 /**
- * What the notification, the lock screen and a headset ask for.
- *
- * The media session drives the player that is actually playing, and that player only ever holds the
- * item that is playing (plus the one after it once it has been resolved). "Next" therefore cannot be
- * answered from the player's own playlist — the queue lives in [PlaybackConnection], which registers
- * itself here.
+ * What the notification, the lock screen and a headset ask for. The player only holds what is playing and the
+ * track after it, so "next" has to be answered from the queue in [PlaybackConnection].
  */
 @Singleton
 class QueueCommands @Inject constructor() {
@@ -117,14 +113,11 @@ class QueueCommands @Inject constructor() {
 }
 
 /**
- * The one place the UI talks to playback. Wraps a [MediaController] into Compose-friendly state and
- * owns the queue.
+ * The one place the UI talks to playback. Wraps a [MediaController] and owns the queue.
  *
- * SoundCloud hands out signed URLs that stop working after a few minutes, so a track cannot be
- * queued until it is about to play. The queue here is therefore the *listener's* queue — every
- * track from the one you pressed to the end of the list — while the player holds only what is
- * playing and, [PREFETCH_MS] before the end, the one after it. Resolving a window of tracks up
- * front is what put eight lookups on a single tap.
+ * Signed URLs stop working after a few minutes, so a track is only resolved when it is about to play: the
+ * queue here is the listener's whole list, while the player holds what is playing and, [PREFETCH_MS] before
+ * the end, the track after it.
  */
 @Singleton
 class PlaybackConnection @Inject constructor(
@@ -711,16 +704,11 @@ class PlaybackConnection @Inject constructor(
     }
 
     /**
-     * Start playing [tracks] at [startIndex]. One stream lookup happens here — for the track that is
-     * about to play — and nothing else until it is nearly over.
+     * Starts playing [tracks] at [startIndex].
      *
-     * [asStation] marks the lists that are not really a collection — a shelf, a page of search
-     * results, the feed. With the station setting on, such a tap queues only the track you pressed,
-     * followed by the tracks SoundCloud's Similar Sounds recommender puts after it, which is how the
-     * official player decides what comes next. Playlists, mixes and the liked list always queue as
-     * themselves. [endless] keeps the given list but lets it grow, which is what an artist station
-     * ("Discover with Stations") is. [forceStation] seeds a station from [tracks] regardless of the
-     * station setting, for the explicit "Start station" actions.
+     * [asStation] marks lists that are not a collection: a shelf, search results, the feed. With the station
+     * setting on, only the pressed track is queued, followed by similar ones. [endless] lets the given list grow.
+     * [forceStation] seeds a station whatever the setting is.
      */
     fun play(
         tracks: List<Track>,
@@ -790,10 +778,8 @@ class PlaybackConnection @Inject constructor(
             index = start.at
             source = from.takeIf { !station }
             sourceIds = if (source == null) emptySet() else list.mapTo(HashSet()) { it.id }
-            // Shuffle is a mode, not a one-shot: a queue started while it is on arrives shuffled
-            // past the playing track, so the button never reads "on" over a queue playing in list
-            // order. Everything up to and including the start stays put — "previous" keeps its
-            // meaning — and only the upcoming entries are reordered, as toggleShuffle does.
+            // Shuffle is a mode: a queue started while it is on arrives shuffled. Everything up to and including the start
+            // stays put, so "previous" keeps its meaning.
             if (shuffle && index < queue.lastIndex) {
                 queue = queue.take(index + 1) + queue.drop(index + 1).shuffled()
             }
@@ -1259,12 +1245,8 @@ class PlaybackConnection @Inject constructor(
     }
 
     /**
-     * Put [track] straight after the one playing, without disturbing the rest of the queue.
-     *
-     * `playAt` addresses a position in the queue that the listener can see, so the answer has to be the
-     * list itself: the new track is inserted, the player's window after the current item is dropped and
-     * resolved again, and the queue the player shows is the queue it plays. With nothing playing there is
-     * nothing to come after, so this is a plain play.
+     * Puts [track] straight after the one playing. The player's window after the current item is resolved again, so
+     * that the queue shown is the queue played. With nothing playing, this is a plain play.
      */
     fun playNext(track: Track) {
         val c = controller

@@ -39,11 +39,8 @@ interface SoundCloudApi {
     suspend fun me(@Header("Authorization") authorization: String? = null): User
 
     /**
-     * What a permalink names. Takes the address as a person would paste it — never an api-v2 URL —
-     * and answers with the object itself, or 404 for anything gone, private or never there.
-     *
-     * Left as a [JsonObject] because the answer is a track, a user or a playlist; the caller reads
-     * `kind` before choosing which of the models to decode it into.
+     * What a permalink names: a track, a user or a playlist, told apart by `kind`. Takes the address as a person
+     * would paste it, and answers 404 for anything gone, private or never there.
      */
     @GET("resolve")
     suspend fun resolve(@Query("url") url: String): JsonObject
@@ -105,12 +102,8 @@ interface SoundCloudApi {
     ): SelectionCollection
 
     /**
-     * The server's listening history, newest first: what [reportPlay] and the web player have recorded.
-     *
-     * The home feed's own `soundcloud:selections:recently-played` is not this — it is the list of
-     * *profiles* that were opened, the listener's own among them, so it can say nothing about what was
-     * played. This collection carries `played_at` and the whole track, which is what a "Recently played"
-     * shelf needs.
+     * The server's listening history, newest first. The home feed's `recently-played` is not this: it lists the
+     * profiles that were opened.
      */
     @GET("me/play-history/tracks")
     suspend fun playHistoryTracks(
@@ -138,11 +131,7 @@ interface SoundCloudApi {
      * graph.soundcloud.com instead — see [app.norppa.data.remote.CommentGraph].
      */
 
-    /**
-     * Removal only. Creating a comment over plain HTTP is refused by the edge wall with a captcha
-     * page — the create goes through [app.norppa.data.remote.WebBridge] instead — but a delete is
-     * answered with 204, so it is worth having when the WebView is not up yet.
-     */
+    /** Removal only: the edge refuses to create a comment over plain HTTP, see [WebBridge]. */
     @DELETE("comments/{id}")
     suspend fun deleteComment(@Path("id") id: Long): Response<Unit>
 
@@ -177,11 +166,7 @@ interface SoundCloudApi {
         @Query("offset") offset: Int = 0,
     ): Collection<Playlist>
 
-    /**
-     * Albums are playlists with `is_album`, and they have their own two tabs on a profile: `/albums`
-     * is what the site's Albums tab reads, `playlists_without_albums` is the Playlists one, so a
-     * release is never listed twice.
-     */
+    /** Albums are playlists with `is_album`. `playlists_without_albums` leaves them out, so none is listed twice. */
     @GET("users/{id}/albums")
     suspend fun userAlbums(
         @Path("id") id: Long,
@@ -196,18 +181,13 @@ interface SoundCloudApi {
         @Query("offset") offset: Int = 0,
     ): Collection<Playlist>
 
-    /**
-     * The links an account lists on its page. Keyed by **urn**, not by id: `users/1234/web-profiles`
-     * answers 400 with "Could not parse the 'user urn' param", while the encoded
-     * `soundcloud:users:1234` answers with `{url, network, title, username}`.
-     */
+    /** The links an account lists on its page. Keyed by urn: a bare id answers 400. */
     @GET("users/{urn}/web-profiles")
     suspend fun webProfiles(@Path("urn", encoded = true) urn: String): List<WebProfile>
 
     /**
-     * An account's activity stream: its uploads and its reposts, newest first, cursored by an opaque
-     * `next_href` (an offset shaped like a date, so it has to be followed verbatim). This is the only
-     * way to read what somebody reposted — `users/{id}/reposts` does not exist.
+     * An account's uploads and reposts, newest first. `next_href` has to be followed verbatim. There is no other
+     * way to read reposts: `users/{id}/reposts` does not exist.
      */
     @GET("stream/users/{id}")
     suspend fun userStream(
@@ -248,9 +228,8 @@ interface SoundCloudApi {
     suspend fun playlist(@Path("id") id: Long): Playlist
 
     /**
-     * Exchange a transcoding URL for a signed, directly playable URL. Returns the raw [Response]
-     * because a 429 here carries the stream quota headers (`X-Ratelimit-*`, `Retry-After`) that say
-     * how long to stay away — SoundCloud caps this endpoint at 1,500 requests per 24 h.
+     * Exchanges a transcoding URL for a signed, playable one. The raw [Response], because a 429 says in its
+     * headers how long to stay away.
      */
     @GET
     suspend fun streamUrl(
@@ -294,11 +273,7 @@ interface SoundCloudApi {
     @GET("me/system_playlist_likes/urns")
     suspend fun myLikedSystemPlaylistUrns(@Query("limit") limit: Int = 5000): UrnCollection
 
-    /**
-     * Follow and unfollow, on the paths the web player uses: `POST` creates, `DELETE` removes.
-     * The public API's `PUT /me/followings/{urn}` on api.soundcloud.com answers 403 to anything
-     * that is not a browser, which is what made every follow attempt fail silently.
-     */
+    /** Follow and unfollow, on the web player's paths: the public API's `PUT` answers 403 to anything but a browser. */
     @POST("me/followings/{id}")
     suspend fun follow(@Path("id") userId: Long): Response<Unit>
 
@@ -358,11 +333,7 @@ interface SoundCloudApi {
     @GET
     suspend fun nextIds(@Url url: String): IdCollection
 
-    /**
-     * Reports one play to the server's listening history (`me/play-history`), the endpoint the web
-     * player POSTs after a track has actually been heard. OAuth required; anonymous gets 401.
-     * Verified against the web bundle 2026-12-03, see `.vibe/plays-api.md`.
-     */
+    /** Reports one play to the server's listening history, as the web player does. Anonymous gets 401. */
     @POST("me/play-history")
     suspend fun reportPlay(@Body body: PlayHistoryEntry): Response<Unit>
 

@@ -104,10 +104,8 @@ class HomeViewModel @Inject constructor(
                         .filter { it.id != 0L || !it.urn.isNullOrEmpty() }
                         .map { it.asPlaylist() }
                         .distinctBy { it.routeKey }
-                    // The server's "Recently played" is an activity list, not a play list: it records the
-                    // pages that were opened, so it holds the listener's own profile and other people's
-                    // next to the tracks. A person is not a play, and a card of one on a music shelf says
-                    // nothing about what was played — so this shelf keeps only the music.
+                    // The server's "Recently played" lists the pages that were opened, people among them.
+                    // This shelf keeps the music.
                     val recents = selection.urn.startsWith(URN_RECENTS)
                     val artists = if (recents) {
                         emptyList()
@@ -159,10 +157,8 @@ class HomeViewModel @Inject constructor(
     /** Rebuild the shelf list from the server feed plus whichever recents source is selected. */
     private fun rebuild(loading: Boolean = _state.value.loading) {
         val useDevice = settings.deviceRecents.value
-        // The server's own list only holds plays it saw itself: it answers a client's report with 204
-        // and keeps nothing, so a play from this app is in this phone's history and nowhere else. The
-        // shelf merges the two, one row per track at the later of its plays, so a track played here
-        // appears at the top whether or not the server heard about it.
+        // The server's list only holds plays it saw itself, so this phone's history is merged in: one row per track, at
+        // the later of its plays.
         val recents = if (useDevice) localRecents else (serverRecents + localRecents)
             .sortedByDescending { it.playedAt }
             .distinctBy { it.track.id }

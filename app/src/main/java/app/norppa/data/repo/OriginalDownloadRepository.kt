@@ -48,17 +48,11 @@ sealed interface ExportResult {
 }
 
 /**
- * Downloads a track's original file — the one the artist uploaded — into a folder the user picks
- * for that download, as a plain file they own. Deliberately unrelated to the offline cache:
- * [app.norppa.playback.DownloadRepository] fills a Media3 cache for playing inside the app, while an
- * export is a single copy that leaves the app's world (it can be moved, shared, or played by any
- * other app). Nothing about it is stored in the database, so the files outlive the app and need no
- * bookkeeping.
+ * Downloads a track's original file, as the artist uploaded it, into a folder the user picks. Unrelated to the
+ * offline cache, and not in the database: the file is the user's own.
  *
- * Only tracks the artist marked downloadable carry one; the API answers
- * `GET tracks/{id}/download` with a signed S3 URL that expires in about two minutes, so the link is
- * resolved and consumed in one go. The file is streamed to the folder rather than buffered — these
- * are full-quality masters, a few minutes of audio can be a hundred megabytes.
+ * Only tracks marked downloadable have one. The signed URL expires in about two minutes, so it is used at once,
+ * and the file is streamed because it can be a hundred megabytes.
  */
 @Singleton
 class OriginalDownloadRepository @Inject constructor(
