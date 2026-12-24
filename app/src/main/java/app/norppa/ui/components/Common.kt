@@ -356,9 +356,13 @@ fun countLabel(count: Int, noun: String): String = if (count == 1) "1 $noun" els
 
 fun trackCountLabel(count: Int): String = countLabel(count, "track")
 
+/** A playlist its owner made seldom has a cover, so it borrows that of its first track. */
+val Playlist.coverUrl: String? get() = artwork_url ?: tracks?.firstNotNullOfOrNull { it.artwork_url }
+
 @Composable
 fun PlaylistRow(playlist: Playlist, modifier: Modifier = Modifier, showOwner: Boolean = true, onClick: () -> Unit) {
-    val link = rememberCoverLink(playlistCover(playlist.routeKey), playlist.artwork_url, Dimens.thumbnail, Dimens.thumbnailRadius)
+    val artwork = playlist.coverUrl
+    val link = rememberCoverLink(playlistCover(playlist.routeKey), artwork, Dimens.thumbnail, Dimens.thumbnailRadius)
     Row(
         modifier
             .then(link.touch)
@@ -368,7 +372,7 @@ fun PlaylistRow(playlist: Playlist, modifier: Modifier = Modifier, showOwner: Bo
             .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(playlist.artwork_url, Dimens.thumbnail, link.cover)
+        Artwork(artwork, Dimens.thumbnail, link.cover)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(playlist.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
