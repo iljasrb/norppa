@@ -90,7 +90,7 @@ class ClientIdProvider @Inject constructor(
         client.newCall(
             Request.Builder()
                 .url(url)
-                .header("User-Agent", BROWSER_USER_AGENT)
+                .header("User-Agent", DESKTOP_USER_AGENT)
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .build()
         ).execute().use { if (it.isSuccessful) it.body?.string() else null }
@@ -114,7 +114,8 @@ class ClientIdProvider @Inject constructor(
     }
 }
 
-internal const val BROWSER_USER_AGENT =
+/** Only for finding the `client_id`: a phone is sent to the mobile site, whose page does not carry it. */
+private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 /**

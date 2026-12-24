@@ -18,8 +18,8 @@ import kotlinx.serialization.json.jsonObject
 
 /**
  * Reading and writing the comments on a track, through [CommentGraph]: api-v2 carries no likes for them.
- * Writes the edge refuses go through [WebBridge]. A reply is a normal comment that opens with [replyPrefix] at
- * the moment of the one it answers; the server files it there.
+ * Writes go through [WebBridge], because the edge refuses them from a plain client. A reply is a normal
+ * comment that opens with [replyPrefix] at the moment of the one it answers; the server files it there.
  */
 @Singleton
 class CommentRepository @Inject constructor(
@@ -48,14 +48,15 @@ class CommentRepository @Inject constructor(
             val text = body.trim().take(MAX_BODY)
             if (text.isEmpty()) return@withContext null
             val timestamp = atMs?.takeIf { it > 0L }
-            // The player's own mutation: the plain client first, then the bridge, where the edge's check
-            // is shown. api-v2's `POST tracks/{id}/comments` answers 400 to every shape tried.
-            val payload = graph.postPayload(trackId, text, timestamp)
-            payload?.let { graph.send(it) }?.let { graph.commentFrom(it) }?.let { return@withContext it }
-            payload?.let { body ->
-                attempt { webBridge.request("POST", GRAPHQL_ENDPOINT, body) }
-                    ?.takeIf { it.ok }
-                    ?.let { graph.commentFrom(it.body) }
+            // The player's own mutation: api-v2's `POST tracks/{id}/comments` answers 400 to every shape tried.
+            val payload = graph.postPayload(trackId, text, timestamp) ?: return@withContext null
+            val answer = attempt { webBridge.request("POST", GRAPHQL_ENDPOINT, payload) }
+            when {
+                answer == null -> null
+                answer.ok -> graph.commentFrom(answer.body)
+                // See [sendWrite][app.norppa.data.remote.sendWrite].
+                answer.unsent -> graph.send(payload)?.let(graph::commentFrom)
+                else -> null
             }
         }
 

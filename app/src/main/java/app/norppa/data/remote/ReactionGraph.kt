@@ -19,8 +19,7 @@ import javax.inject.Singleton
 
 /**
  * Likes and reposts as the web player performs them: `ToggleTrackLike` and `ToggleTrackRepost` on
- * [GRAPHQL_ENDPOINT], keyed by the track's urn. The edge lets these through from a plain client, where it
- * often challenges the same writes on api-v2.
+ * [GRAPHQL_ENDPOINT], keyed by the track's urn.
  */
 @Singleton
 class ReactionGraph @Inject constructor(
@@ -29,10 +28,10 @@ class ReactionGraph @Inject constructor(
 ) {
 
     /**
-     * Like or unlike [trackId]. True only when the server answered with the mutation's own field —
-     * an envelope carrying `errors` is a refusal, and this is the write the button's state rests on.
+     * Like or unlike [trackId]. The answer is a status code: 200 only when the mutation's own field came back,
+     * [REFUSED] for a 200 that carries an error instead, 0 when there was no answer.
      */
-    suspend fun setLiked(trackId: Long, liked: Boolean): Boolean = send(
+    suspend fun setLiked(trackId: Long, liked: Boolean): Int = send(
         operation = "ToggleTrackLike",
         query = LIKE_QUERY,
         variables = LikeVariables(trackUrn = urn(trackId), like = liked),
@@ -45,7 +44,7 @@ class ReactionGraph @Inject constructor(
     )
 
     /** Repost [trackId] onto the signed-in account, or take it back. */
-    suspend fun setReposted(trackId: Long, reposted: Boolean): Boolean = send(
+    suspend fun setReposted(trackId: Long, reposted: Boolean): Int = send(
         operation = "ToggleTrackRepost",
         query = REPOST_QUERY,
         variables = RepostVariables(trackUrn = urn(trackId), repost = reposted),
@@ -64,7 +63,7 @@ class ReactionGraph @Inject constructor(
         variables: T,
         variablesSerializer: KSerializer<T>,
         expects: Expectation,
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Int = withContext(Dispatchers.IO) {
         try {
             val request = GraphRequest(operation, query, variables)
             val payload = json.encodeToString(GraphRequest.serializer(variablesSerializer), request)
@@ -76,21 +75,23 @@ class ReactionGraph @Inject constructor(
                     .header("Referer", "https://soundcloud.com/")
                     .header("Accept", "*/*")
                     .build(),
-            ).execute().use { answer -> if (answer.isSuccessful) answer.body?.string() else null }
-                ?: return@withContext false
+            ).execute().use { answer ->
+                if (!answer.isSuccessful) return@withContext answer.code
+                answer.body?.string().orEmpty()
+            }
             val envelope = runCatching { json.decodeFromString<Envelope>(answered) }.getOrNull()
-                ?: return@withContext false
+                ?: return@withContext REFUSED
             // An error still arrives as 200, so the mutation's own field is the only proof. `ResourceNotFound` is
             // what an unlike wanted and a like did not.
-            if (!envelope.errors.isNullOrEmpty()) return@withContext false
-            val node = envelope.data?.get(expects.field) as? JsonObject ?: return@withContext false
-            val typename = node["__typename"]?.jsonPrimitive?.contentOrNull ?: return@withContext false
-            typename == expects.typename ||
-                (expects.absentCountsAsDone && typename in ABSENT_TYPES)
+            if (!envelope.errors.isNullOrEmpty()) return@withContext REFUSED
+            val node = envelope.data?.get(expects.field) as? JsonObject ?: return@withContext REFUSED
+            val typename = node["__typename"]?.jsonPrimitive?.contentOrNull ?: return@withContext REFUSED
+            val done = typename == expects.typename || (expects.absentCountsAsDone && typename in ABSENT_TYPES)
+            if (done) 200 else REFUSED
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            false
+            0
         }
     }
 
@@ -135,6 +136,9 @@ class ReactionGraph @Inject constructor(
 
     private companion object {
         val JSON = "application/json".toMediaType()
+
+        /** Not a code the endpoint sends: it answers a refusal with 200. */
+        const val REFUSED = 422
 
         /** The endpoint's "there is no such row", which an unlike/unrepost may legitimately meet. */
         val ABSENT_TYPES = setOf("ResourceNotFound")
