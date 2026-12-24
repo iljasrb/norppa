@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -122,7 +121,8 @@ class LibraryViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            session.profile.collectLatest { sync(force = false) }
+            // Once: another account gets a Library of its own.
+            sync(force = false)
         }
         // The listening history lives on this device, so its card is filled without a network call.
         viewModelScope.launch {
