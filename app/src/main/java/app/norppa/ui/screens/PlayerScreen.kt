@@ -1,6 +1,9 @@
 package app.norppa.ui.screens
 
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.runtime.produceState
@@ -550,11 +553,14 @@ fun PlayerScreen(
                 val sectionGap = if (scrollControls) PlayerSectionGap else {
                     (maxHeight * 0.03f).coerceIn(PlayerSectionGap, 26.dp)
                 }
+                // The rows stand further from the edge than from each other. What the system keeps free counts.
+                val systemGap = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
+                val bottomGap = maxOf(sectionGap - PlayerSectionGap, sectionGap + PlayerSectionGap - systemGap)
                 val paneHeight = maxHeight
                 Column(
                     Modifier
                         .fillMaxSize()
-                        .padding(bottom = sectionGap - PlayerSectionGap)
+                        .padding(bottom = bottomGap)
                         .then(if (scrollTrack) Modifier.verticalScroll(rememberScrollState()) else Modifier),
                     verticalArrangement = Arrangement.spacedBy(sectionGap),
                 ) {
