@@ -7,6 +7,7 @@ record. A narrative of past passes is noise for a reader who needs to change the
 
 | file | what it covers |
 |---|---|
+| `auto-dj.md` | local transitions, timing, EQ, shuffle and handoff accounting |
 | `scrobbling.md` | how an upload title becomes a scrobble: the reading pipeline, the separator, group, version and ownership rules, scoring, the catalogue dialogue, the spelling memory, how the artist and the title are written, service payloads, counting, measurement |
 | `profiles.md` | what a profile page is made of, where each part comes from on api-v2, how reposts are read out of the activity stream and written to the account |
 | `third-party.md` | licences and data provenance: the trackparse taxonomy, the MusicBrainz dump, the SoundCloud corpus |
