@@ -261,7 +261,7 @@ fun AppRoot(
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(signInRequired, onSignInPage) {
-        if (!signInRequired || onSignInPage) return@LaunchedEffect
+        if (!signInRequired || onSignInPage || !session.claimSignInNotice()) return@LaunchedEffect
         snackbarHostState.currentSnackbarData?.dismiss()
         val result = snackbarHostState.showSnackbar(
             message = "Sign in to SoundCloud again.",

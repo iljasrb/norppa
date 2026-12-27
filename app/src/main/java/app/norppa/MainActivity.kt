@@ -23,6 +23,8 @@ import app.norppa.data.remote.ReadOnlyReason
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.Lifecycle
 import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.WebBridge
 import app.norppa.playback.PlaybackConnection
@@ -64,6 +66,16 @@ class MainActivity : ComponentActivity() {
         if (session.accessToken != null) lifecycleScope.launch { webBridge.attachAfterFirstFrame(this@MainActivity) }
         lifecycleScope.launch {
             session.loggedIn.drop(1).collect { if (it) webBridge.attach(this@MainActivity) }
+        }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    kotlinx.coroutines.delay(2_000)
+                    app.norppa.data.remote.attempt { webBridge.maintainSession() }
+                    kotlinx.coroutines.delay(5 * 60_000L)
+                }
+            }
         }
 
         // A restored activity is on the screen it was on when it died; opening its link again would

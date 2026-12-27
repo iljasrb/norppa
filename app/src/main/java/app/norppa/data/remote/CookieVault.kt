@@ -11,6 +11,7 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -19,7 +20,7 @@ import kotlinx.serialization.json.Json
  * accounts means putting one account's cookies away and laying out the other's.
  *
  * These include the token the site renews a session with, so the file stays out of device backups and
- * its contents go back to the WebView and nowhere else.
+ * only the dedicated renewal client may use a refresh cookie outside WebView.
  */
 @Singleton
 class CookieVault @Inject constructor(
@@ -28,31 +29,38 @@ class CookieVault @Inject constructor(
     private val session: SessionStore,
 ) {
     @Serializable
-    private data class Vault(val holder: Long, val jars: Map<Long, Map<String, String>> = emptyMap())
+    private data class Vault(
+        val holder: Long, val jars: Map<Long, Map<String, String>> = emptyMap(),
+        val pending: Map<Long, Grant.Rotated> = emptyMap(),
+    )
 
-    private val file = AtomicFile(File(context.noBackupFilesDir, "web_cookies.json"))
+    private val secure = SessionFile(context, "soundcloud.cookies.v1")
+    private val legacy = AtomicFile(File(context.noBackupFilesDir, "web_cookies.json"))
 
     // Read when first needed, and only touched on the main thread. Without a file the jar is from a
     // version that knew one account.
     private var vault: Vault? = null
 
+    private val storage = kotlinx.coroutines.sync.Mutex()
+
     private suspend fun vault(): Vault = vault ?: withContext(Dispatchers.IO) {
-        attempt { json.decodeFromString(Vault.serializer(), file.readFully().decodeToString()) }
+        storage.withLock {
+            val encrypted = secure.read()
+            val old = if (encrypted == null) attempt { legacy.readFully().decodeToString() } else null
+            val decoded = (encrypted ?: old)?.let { json.decodeFromString(Vault.serializer(), it) }
+            if (old != null) {
+                secure.write(old)
+                check(secure.read() == old)
+            }
+            if (decoded != null) legacy.delete()
+            decoded
+        }
     }.let { read -> vault ?: (read ?: Vault(session.profile.value)).also { vault = it } }
 
     private suspend fun save(new: Vault) {
         vault = new
-        withContext(Dispatchers.IO) {
-            attempt {
-                val out = file.startWrite()
-                try {
-                    out.write(json.encodeToString(Vault.serializer(), new).toByteArray())
-                    file.finishWrite(out)
-                } catch (failure: Exception) {
-                    file.failWrite(out)
-                    throw failure
-                }
-            }
+        storage.withLock {
+            withContext(Dispatchers.IO) { secure.write(json.encodeToString(Vault.serializer(), new)) }
         }
     }
 
@@ -61,9 +69,46 @@ class CookieVault @Inject constructor(
 
     suspend fun isHolding(profile: Long): Boolean = withContext(Dispatchers.Main) { vault().holder == profile }
 
+    internal suspend fun pending(profile: Long) = vault().pending[profile]
+
+    internal suspend fun stage(profile: Long, result: Grant.Rotated?) {
+        val current = vault()
+        val pending = if (result == null) current.pending - profile else current.pending + (profile to result)
+        if (pending != current.pending) save(current.copy(pending = pending))
+    }
+
+    /** Only the matching browser account may supply a refresh cookie. */
+    internal suspend fun refreshCookie(owner: Account): String? {
+        val current = vault()
+        if (current.holder != owner.id) return null
+        val live = snapshot()
+        val saved = current.jars[owner.id].orEmpty()
+        return pairedRefresh(live, owner.token) ?: pairedRefresh(saved, owner.token)
+    }
+
+    internal suspend fun install(owner: Account, grant: Grant.Rotated) {
+        if (!holds(owner.id) || !session.sessions.value.owns(owner)) return
+        val live = snapshot()
+        val jar = if (pairedRefresh(live, owner.token) != null) live
+            else vault().jars[owner.id].orEmpty()
+        val manager = CookieManager.getInstance()
+        val exchanged = pairedRefresh(jar, owner.token) ?: return
+        for ((origin, raw) in jar) {
+            for ((name, value) in listOf("oauth_token" to grant.access, "oauth_refresh_token" to grant.refresh)) {
+                val previous = cookieValue(raw, name)
+                if (previous != (if (name == "oauth_token") owner.token else exchanged)) continue
+                val domain = if (jar.values.all { cookieValue(it, name) == previous }) "; $EVERYWHERE" else ""
+                val cookie = if (value == null) "$name=; Path=/; Secure; Max-Age=0" else "$name=$value; $KEPT"
+                manager.setCookie(origin, "$cookie$domain; HttpOnly")
+            }
+        }
+        manager.flush()
+        keep()
+    }
+
     /** The jar now belongs to [profile], which just signed in there. */
     suspend fun adopt(profile: Long) = withContext(Dispatchers.Main) {
-        save(vault().copy(holder = profile))
+        save(vault().copy(holder = profile, pending = vault().pending - profile))
         keep()
     }
 
@@ -92,12 +137,23 @@ class CookieVault @Inject constructor(
 
     suspend fun forget(profile: Long) = withContext(Dispatchers.Main) {
         val now = vault()
-        save(now.copy(holder = if (now.holder == profile) GUEST else now.holder, jars = now.jars - profile))
+        save(now.copy(holder = if (now.holder == profile) GUEST else now.holder, jars = now.jars - profile, pending = now.pending - profile))
     }
 
     private fun snapshot(): Map<String, String> = WEB_ORIGINS.associateWith {
         CookieManager.getInstance().getCookie(it).orEmpty()
     }
+}
+
+/** Mobile and desktop cookies can have different scopes. Use a split pair
+ * only when every access cookie agrees and the refresh value is unambiguous. */
+internal fun pairedRefresh(jar: Map<String, String>, token: String): String? {
+    val matching = jar.values.filter { oauthTokenFromCookies(it) == token }
+    if (matching.isEmpty()) return null
+    val direct = matching.mapNotNull { cookieValue(it, "oauth_refresh_token") }.distinct()
+    if (direct.isNotEmpty()) return direct.singleOrNull()
+    if (jar.values.mapNotNull(::oauthTokenFromCookies).any { it != token }) return null
+    return jar.values.mapNotNull { cookieValue(it, "oauth_refresh_token") }.distinct().singleOrNull()
 }
 
 private const val EDGE_COOKIE = "datadome"
@@ -114,6 +170,7 @@ private fun cookiePairs(cookies: String): List<String> =
 internal fun cookiesToSet(jar: Map<String, String>): List<Pair<String, String>> {
     val perOrigin = jar.mapValues { (_, cookies) -> cookiePairs(cookies).filterNot { it.startsWith("$EDGE_COOKIE=") }.toSet() }
     val shared = perOrigin.values.reduceOrNull { all, next -> all intersect next }.orEmpty()
-    return shared.map { perOrigin.keys.first() to "$it; $EVERYWHERE; $KEPT" } +
-        perOrigin.flatMap { (origin, pairs) -> (pairs - shared).map { origin to "$it; $KEPT" } }
+    fun attributes(pair: String) = if (pair.startsWith("oauth_refresh_token=")) "$KEPT; HttpOnly" else KEPT
+    return shared.map { perOrigin.keys.first() to "$it; $EVERYWHERE; ${attributes(it)}" } +
+        perOrigin.flatMap { (origin, pairs) -> (pairs - shared).map { origin to "$it; ${attributes(it)}" } }
 }

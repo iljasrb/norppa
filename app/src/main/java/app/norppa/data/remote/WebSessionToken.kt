@@ -31,7 +31,7 @@ internal fun webSession(rejectedToken: String?, cookiesFor: (String) -> String?)
             ?.let { WebSession(it, withoutRefreshToken(cookies.orEmpty())) }
     }
 
-/** The refresh token belongs to the web page alone: only [CookieVault] keeps it, and only the page gets it back. */
+/** Only the browser and the dedicated renewal request need the refresh cookie. */
 private fun withoutRefreshToken(cookies: String): String = cookies
     .split(';')
     .map(String::trim)

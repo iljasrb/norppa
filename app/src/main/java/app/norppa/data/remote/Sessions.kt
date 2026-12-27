@@ -13,7 +13,10 @@ data class Account(
     val cookies: String? = null,
     val username: String? = null,
     val avatarUrl: String? = null,
-)
+    val expiryNotified: Boolean = false,
+) {
+    override fun toString() = "Account(id=$id)"
+}
 
 /** Every account on this phone, in the order they were added, and the profile in use. */
 @Serializable
@@ -50,3 +53,6 @@ data class Sessions(
 
     fun edited(id: Long, edit: (Account) -> Account) = copy(accounts = accounts.map { if (it.id == id) edit(it) else it })
 }
+
+
+internal fun Sessions.owns(owner: Account) = profile == owner.id && active?.token == owner.token
