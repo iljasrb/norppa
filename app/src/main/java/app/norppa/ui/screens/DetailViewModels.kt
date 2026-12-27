@@ -54,6 +54,7 @@ data class PlaylistUiState(
 @HiltViewModel
 class PlaylistViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
+    private val device: app.norppa.data.repo.DevicePlaylists,
     private val music: MusicRepository,
     private val library: LibraryRepository,
     private val session: SessionStore,
@@ -65,10 +66,21 @@ class PlaylistViewModel @Inject constructor(
             if ('%' !in key) return@let key
             runCatching { java.net.URLDecoder.decode(key, StandardCharsets.UTF_8.name()) }.getOrDefault(key)
         }
+    val onDevice = playlistKey.startsWith("device:")
     private val _state = MutableStateFlow(PlaylistUiState())
     val state: StateFlow<PlaylistUiState> = _state.asStateFlow()
 
     init {
+        if (onDevice) viewModelScope.launch {
+            device.playlists.collect { lists ->
+                val local = lists.firstOrNull { it.routeKey == playlistKey }
+                _state.update { it.copy(loading = false, playlist = local, tracks = local?.tracks.orEmpty(),
+                    owned = local != null, deleted = local == null) }
+            }
+        } else loadRemote()
+    }
+
+    private fun loadRemote() {
         viewModelScope.launch {
             val playlist = music.playlist(playlistKey)
             val tracks = playlist?.tracks.orEmpty()
@@ -77,7 +89,7 @@ class PlaylistViewModel @Inject constructor(
                 playlist = playlist,
                 tracks = tracks,
                 // Only your own playlists accept edits; system mixes and someone else's are read-only.
-                owned = playlist != null && playlist.user?.id == session.userId,
+                owned = playlist != null && session.userId != null && playlist.user?.id == session.userId,
                 reposted = playlist != null && library.isPlaylistReposted(playlist.id),
                 liked = playlist != null && playlist.likeKey in library.likedPlaylistKeys.value,
             )
@@ -93,6 +105,7 @@ class PlaylistViewModel @Inject constructor(
 
     /** The repository flips the heart at once, and back when SoundCloud refuses. */
     fun toggleLike() {
+        if (onDevice) return
         val playlist = _state.value.playlist ?: return
         if (_state.value.busy) return
         _state.update { it.copy(busy = true) }
@@ -102,12 +115,16 @@ class PlaylistViewModel @Inject constructor(
         }
     }
 
+    fun move(track: Track, by: Int) = write { onDevice && device.move(playlistKey, track.id, by) }
+
     fun rename(title: String) = write {
+        if (onDevice) return@write device.rename(playlistKey, title)
         library.updatePlaylist(playlistId, title = title)
             .also { ok -> if (ok) _state.update { it.copy(playlist = it.playlist?.copy(title = title.trim())) } }
     }
 
     fun setPrivate(isPrivate: Boolean) = write {
+        if (onDevice) return@write false
         library.updatePlaylist(playlistId, isPrivate = isPrivate)
             .also { ok ->
                 if (ok) {
@@ -119,12 +136,14 @@ class PlaylistViewModel @Inject constructor(
     }
 
     fun delete() = write {
+        if (onDevice) return@write device.delete(playlistKey)
         library.deletePlaylist(playlistId)
             .also { ok -> if (ok) _state.update { it.copy(deleted = true) } }
     }
 
     /** Optimistic: the row disappears at once and comes back if the write is refused. */
     fun removeTrack(track: Track) = write {
+        if (onDevice) return@write device.remove(playlistKey, track.id)
         val before = _state.value.tracks
         _state.update { it.copy(tracks = before.filter { t -> t.id != track.id }) }
         library.removeFromPlaylist(playlistId, track.id).also { ok ->
@@ -137,6 +156,7 @@ class PlaylistViewModel @Inject constructor(
      * flips back with a failure message if SoundCloud refuses it.
      */
     fun toggleRepost() {
+        if (onDevice) return
         val playlist = _state.value.playlist ?: return
         if (_state.value.busy) return
         val target = !_state.value.reposted

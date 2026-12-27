@@ -72,6 +72,7 @@ internal fun historyMillis(timestamp: Long): Long =
 @Singleton
 class MusicRepository @Inject constructor(
     private val api: SoundCloudApi,
+    private val device: DevicePlaylists,
     private val webBridge: WebBridge,
     private val json: Json,
     private val db: NorppaDb,
@@ -156,7 +157,9 @@ class MusicRepository @Inject constructor(
     }
 
     /** A playlist by numeric id, or by urn when it is one of the generated ones. */
-    suspend fun playlist(key: String): Playlist? = answers.get("playlist/$key", PAGE_TTL_MS) {
+    suspend fun playlist(key: String): Playlist? = if (key.startsWith("device:")) {
+        device.snapshot().firstOrNull { "device:${it.key}" == key }?.playlist()
+    } else answers.get("playlist/$key", PAGE_TTL_MS) {
         val playlist = when {
             key.startsWith("soundcloud:playlists:") -> api.playlist(key.substringAfterLast(':').toLong())
             key.startsWith("soundcloud:") -> api.systemPlaylist(key)
@@ -416,7 +419,11 @@ class MusicRepository @Inject constructor(
         }
         // Two callers can want the same track at the same moment (the queue window and the
         // recommender). One fetch, both waiting on it.
-        val mine = scope.async(start = CoroutineStart.LAZY) { fetchStream(track) }
+        val mine = scope.async(start = CoroutineStart.LAZY) {
+            // Device backups never carry media credentials. Resolve in the current session.
+            val source = if (track.kind == "device-track") attempt { api.track(track.id) } else track
+            source?.takeUnless { it.isGoPlusLocked }?.let { fetchStream(it) }
+        }
         val existing = resolving.putIfAbsent(track.id, mine)
         if (existing != null) {
             mine.cancel()
@@ -551,7 +558,10 @@ class MusicRepository @Inject constructor(
         }
         if (rows.isEmpty()) return@withContext
         db.insertTracks(rows)
+        // Portable metadata must never replace a complete SoundCloud record.
+        val portable = tracks.filter { it.kind == "device-track" }.mapTo(hashSetOf()) { it.id }
         rows.forEach { row ->
+            if (row.id in portable) return@forEach
             db.updateTrackMeta(row.id, row.title, row.artist, row.artworkUrl, row.duration, row.json)
         }
         // Everything cached here — a mix, a station's next tracks, the feed, a like — is also evidence

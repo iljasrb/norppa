@@ -1,9 +1,7 @@
 package app.norppa.ui.screens
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -20,9 +18,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,7 +28,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -43,13 +37,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import app.norppa.data.PlaylistSource
+import app.norppa.data.SettingsStore
 import app.norppa.data.model.Playlist
 import app.norppa.data.remote.attempt
 import app.norppa.data.repo.LibraryRepository
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.AppMenu
-import app.norppa.ui.components.ChoiceChips
+import app.norppa.ui.components.PlaylistTabs
+import app.norppa.ui.components.NewPlaylistDialog
 import app.norppa.ui.components.EmptyState
 import app.norppa.ui.components.PageHeader
 import app.norppa.ui.components.PlaylistRow
@@ -58,7 +55,6 @@ import app.norppa.ui.components.ShareButton
 import app.norppa.ui.components.SoundCloudPages
 import app.norppa.ui.components.TrackListSkeleton
 import app.norppa.ui.components.countLabel
-import app.norppa.ui.theme.Dimens
 import app.norppa.ui.theme.itemMotion
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -82,35 +78,44 @@ data class PlaylistsUiState(
 @HiltViewModel
 class PlaylistsViewModel @Inject constructor(
     private val library: LibraryRepository,
+    private val settings: SettingsStore,
+    private val device: app.norppa.data.repo.DevicePlaylists,
+    private val session: app.norppa.data.remote.SessionStore,
 ) : ViewModel() {
 
+    internal var lastTab: PlaylistSource
+        get() = settings.playlistTab(writable = false)
+        set(value) = settings.rememberPlaylistTab(value)
+
+    val local = device.playlists
     private val _state = MutableStateFlow(PlaylistsUiState())
     val state: StateFlow<PlaylistsUiState> = _state.asStateFlow()
 
     init {
-        load()
+        if (session.loggedIn.value) load()
         viewModelScope.launch {
             library.likedPlaylists.collect { liked -> _state.update { it.copy(liked = liked) } }
         }
         viewModelScope.launch {
             // Read before in this session: the sync would say it is too soon and change nothing.
-            attempt { library.syncLikes(force = library.likedPlaylists.value == null) }
+            if (session.loggedIn.value) attempt { library.syncLikes(force = library.likedPlaylists.value == null) }
             _state.update { it.copy(liked = it.liked ?: emptyList()) }
         }
     }
 
     fun load() {
+        if (!session.loggedIn.value) return
         viewModelScope.launch {
             val playlists = runCatching { library.myPlaylists() }.getOrDefault(emptyList())
             _state.update { it.copy(loading = false, playlists = playlists) }
         }
     }
 
-    fun create(title: String, isPrivate: Boolean) {
+    fun create(title: String, isPrivate: Boolean, onDevice: Boolean) {
         if (title.isBlank() || _state.value.creating) return
         _state.update { it.copy(creating = true, createFailed = false) }
         viewModelScope.launch {
-            val created = library.createPlaylist(title, emptyList(), isPrivate)
+            val created = if (onDevice) attempt { device.create(title) } else library.createPlaylist(title, emptyList(), isPrivate)
             _state.update {
                 it.copy(creating = false, createFailed = created == null, created = created)
             }
@@ -135,9 +140,13 @@ fun PlaylistsScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var sortByTitle by rememberSaveable { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
-    var showLiked by rememberSaveable { mutableStateOf(false) }
-    val all = if (showLiked) state.liked.orEmpty() else state.playlists
-    val loading = if (showLiked) state.liked == null else state.loading
+    val signedIn by app.norppa.ui.LocalSession.current.loggedIn.collectAsStateWithLifecycle()
+    val local by viewModel.local.collectAsStateWithLifecycle(emptyList())
+    var tab by rememberSaveable(signedIn) { mutableStateOf(if (signedIn) viewModel.lastTab else PlaylistSource.Local) }
+    val onDevice = !signedIn || tab == PlaylistSource.Local
+    val showLiked = signedIn && tab == PlaylistSource.Liked
+    val all = if (onDevice) local else if (showLiked) state.liked.orEmpty() else state.playlists
+    val loading = !onDevice && (if (showLiked) state.liked == null else state.loading)
     val playlists = remember(all, query, sortByTitle) {
         val filter = query.trim()
         val matches = if (filter.isEmpty()) all else all.filter {
@@ -172,11 +181,13 @@ fun PlaylistsScreen(
 
     if (creating) {
         NewPlaylistDialog(
+            onDevice = onDevice,
             busy = state.creating,
+            existing = if (onDevice) local.map { it.title } else emptyList(),
             onDismiss = { creating = false },
             onCreate = { title, isPrivate ->
                 creating = false
-                viewModel.create(title, isPrivate)
+                viewModel.create(title, isPrivate, onDevice)
             },
         )
     }
@@ -184,7 +195,7 @@ fun PlaylistsScreen(
         AlertDialog(
             onDismissRequest = { failure = false },
             title = { Text("Could not create the playlist") },
-            text = { Text("Try again.") },
+            text = { Text(if (onDevice) "Choose a unique name up to 160 characters." else "Try again.") },
             confirmButton = { TextButton(onClick = { failure = false }) { Text("OK") } },
         )
     }
@@ -197,8 +208,8 @@ fun PlaylistsScreen(
     ) {
         item {
             PageHeader(
-                title = "Playlists",
-                subtitle = countLabel(playlists.size, "playlist"),
+                title = if (signedIn) "Playlists" else "Local playlists",
+                subtitle = if (loading) null else countLabel(playlists.size, "playlist"),
                 onBack = onBack,
             ) {
                 Box {
@@ -228,81 +239,40 @@ fun PlaylistsScreen(
                         )
                     }
                 }
-                // The same list on the site, under your library — a link worth handing to another
-                // app, titled so it does not arrive indistinguishable from the likes link.
-                ShareButton(SoundCloudPages.LIBRARY, "Your playlists")
+                if (onDevice) DeviceBackupMenu(local.isNotEmpty())
+                else ShareButton(SoundCloudPages.LIBRARY, "Your playlists")
             }
         }
 
-        item {
-            ChoiceChips(
-                options = listOf(false, true),
-                selected = showLiked,
-                label = { liked -> if (liked) "Liked" else "Yours" },
-                onSelect = { showLiked = it },
-                modifier = Modifier.padding(bottom = 12.dp),
-            )
+        if (signedIn) item {
+            PlaylistTabs(tab, includeLiked = true) {
+                tab = it
+                viewModel.lastTab = it
+                query = ""
+            }
         }
-
-        item { SearchField(query, "Search playlists", onQueryChange = { query = it }) }
-
+        if (all.isNotEmpty()) item {
+            SearchField(query, "Search playlists", { query = it }, Modifier.padding(top = 12.dp))
+        }
         if (!showLiked) item {
             FilledTonalButton(
                 onClick = { creating = true },
-                modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
+                enabled = !state.creating,
+                modifier = Modifier.padding(horizontal = app.norppa.ui.theme.Dimens.screenPadding, vertical = 12.dp),
             ) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text("New playlist")
+                Text(if (onDevice) "New local playlist" else "New SoundCloud playlist")
             }
         }
 
         when {
             loading && all.isEmpty() -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
-            all.isEmpty() -> item { EmptyState(if (showLiked) "No liked playlists or albums" else "No playlists") }
+            all.isEmpty() -> item { EmptyState(if (showLiked) "No liked playlists or albums" else if (onDevice) "No local playlists" else "No SoundCloud playlists") }
             playlists.isEmpty() -> item { EmptyState("No playlists match your search") }
-            else -> items(playlists, key = { it.likeKey }) { playlist ->
+            else -> items(playlists, key = { it.routeKey }) { playlist ->
                 PlaylistRow(playlist, itemMotion(), showOwner = showLiked) { actions.openPlaylist(playlist.routeKey) }
             }
         }
     }
-}
-
-@Composable
-private fun NewPlaylistDialog(
-    busy: Boolean,
-    onDismiss: () -> Unit,
-    onCreate: (String, Boolean) -> Unit,
-) {
-    var title by remember { mutableStateOf("") }
-    var isPrivate by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("New playlist") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Name") },
-                    singleLine = true,
-                )
-                Row(
-                    Modifier.padding(top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Switch(checked = isPrivate, onCheckedChange = { isPrivate = it })
-                    Spacer(Modifier.width(12.dp))
-                    Text("Private", style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onCreate(title, isPrivate) },
-                enabled = title.isNotBlank() && !busy,
-            ) { Text(if (busy) "Creating…" else "Create") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
 }

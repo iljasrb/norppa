@@ -31,6 +31,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -249,7 +251,7 @@ fun TrackRow(
             if (byline) {
                 Text(
                     if (!plays || track.playback_count == null) track.artist
-                    else "${track.artist}  ·  ${formatCount(track.playback_count)}",
+                    else "${track.artist}, ${formatCount(track.playback_count)} plays",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -363,29 +365,35 @@ val Playlist.coverUrl: String? get() = artwork_url ?: tracks?.firstNotNullOfOrNu
 fun PlaylistRow(playlist: Playlist, modifier: Modifier = Modifier, showOwner: Boolean = true, onClick: () -> Unit) {
     val artwork = playlist.coverUrl
     val link = rememberCoverLink(playlistCover(playlist.routeKey), artwork, Dimens.thumbnail, Dimens.thumbnailRadius)
+    PlaylistRowContent(playlist, modifier.then(link.touch).clickable(onClick = onClick), showOwner, link.cover)
+}
+
+@Composable
+internal fun PlaylistRowContent(
+    playlist: Playlist,
+    modifier: Modifier,
+    showOwner: Boolean,
+    cover: Modifier = Modifier,
+    detail: String = trackCountLabel(playlist.track_count),
+    trailing: @Composable () -> Unit = {},
+) {
     Row(
-        modifier
-            .then(link.touch)
-            .fillMaxWidth()
-            .height(Dimens.listRowHeight)
-            .clickable(onClick = onClick)
-            .padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
+        modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(artwork, Dimens.thumbnail, link.cover)
+        Artwork(playlist.coverUrl, Dimens.thumbnail, cover, icon = Icons.AutoMirrored.Filled.QueueMusic)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(playlist.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                buildString {
-                    append(trackCountLabel(playlist.track_count))
-                    if (showOwner) playlist.user?.username?.let { append("  ·  ").append(it) }
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
+            Text(playlist.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (playlist.isPrivate) {
+                    Icon(Icons.Filled.Lock, "Private", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(4.dp))
+                }
+                CardByline(if (showOwner && !playlist.user?.username.isNullOrBlank()) "$detail, ${playlist.user.username}" else detail)
+            }
         }
+        trailing()
     }
 }
 
