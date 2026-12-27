@@ -136,10 +136,13 @@ class PlaybackConnection @Inject constructor(
     private val limit: RateLimit,
     private val blocked: BlockedArtists,
     private val sleep: SleepTimer,
+    private val dj: DjAnalysis,
     private val pathMonitor: AudioPathMonitor,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
+    val djProgress = dj.progress.asStateFlow()
+    val djStatus: StateFlow<String?> = dj.status
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
@@ -234,6 +237,9 @@ class PlaybackConnection @Inject constructor(
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (!localInCharge()) return
             val player = controller ?: return
+            val continuation = dj.continuation.getAndSet(null)?.takeIf {
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && it.first == mediaItem?.mediaId
+            }
             val logical = windowStart + player.currentMediaItemIndex
             if (logical in queue.indices) index = logical
             // The next track has been handed over but not been heard, so it does not count as played.
@@ -246,7 +252,13 @@ class PlaybackConnection @Inject constructor(
             // Scrobbling follows the queue, not the player's window: this is the one place a play
             // starts, and the ticker below is where its minutes are counted.
             scrobbler.onTrackChanged(track)
-            if (track != null) logPlay(track)
+            if (track != null) {
+                // A DJ handoff starts partway through the incoming track. Count the overlap
+                // once (on the outgoing play) and never credit the skipped intro.
+                val baseline = maxOf(continuation?.second ?: 0L, if (settings.autoDj.value.enabled) player.currentPosition else 0L)
+                if (baseline > 0) scrobbler.sample(track, false, baseline, player.duration)
+                logPlay(track, baseline)
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -400,7 +412,12 @@ class PlaybackConnection @Inject constructor(
                 // An unknown duration is C.TIME_UNSET (Long.MIN_VALUE + 1), and subtracting the
                 // position from it overflows. Answering that case first keeps the arithmetic below
                 // between two real numbers, so the comparison cannot be rescued by luck.
-                if (duration <= 0 || duration - position <= PREFETCH_MS) prepareNext()
+                // Stage the visible next track on the first tick, including when Auto DJ
+                // is enabled mid-song. The service waits until the cue to open the deck.
+                val mix = settings.autoDj.value.enabled && sleep.plan.value == null &&
+                    duration in 60_000L..1_200_000L &&
+                    c.currentMediaItem?.mediaMetadata?.extras?.getBoolean("skipDj") != true
+                if (mix || duration <= 0 || duration - position <= PREFETCH_MS) prepareNext()
             }
         }
     }
@@ -484,15 +501,15 @@ class PlaybackConnection @Inject constructor(
     val playNumber = _playNumber.asStateFlow()
 
     /** Keep playlist context only for tracks that came from the playlist itself. */
-    private fun logPlay(track: Track) {
+    private fun logPlay(track: Track, positionMs: Long = 0L) {
         _playNumber.value++
-        playLog.started(track, source.takeIf { track.id in sourceIds })
+        playLog.started(track, source.takeIf { track.id in sourceIds }, positionMs)
     }
 
     // ---- queue ----
 
     /**
-     * Exactly one lookup ahead: the track after the one playing, resolved [PREFETCH_MS] before it is
+     * Exactly one lookup ahead: the track after the one playing, normally resolved [PREFETCH_MS] before it is
      * needed so the transition has no gap. Everything else in the queue stays unresolved, which is
      * what keeps a single tap from spending eight stream quota units.
      */
@@ -530,7 +547,8 @@ class PlaybackConnection @Inject constructor(
                 nextAttemptAt = 0L
                 val currentItem = c.currentMediaItemIndex
                 val ended = c.playbackState == Player.STATE_ENDED
-                c.addMediaItem(next.track.toMediaItem(next.stream))
+                val album = source?.isAlbum == true && !shuffle && next.track.id in sourceIds
+                c.addMediaItem(next.track.toMediaItem(next.stream, album))
                 if (ended && c.playWhenReady) c.seekToDefaultPosition(currentItem + 1)
             } finally {
                 if (resolvingAheadFor == playingUnder) {
@@ -809,7 +827,7 @@ class PlaybackConnection @Inject constructor(
             // Shuffle is a mode: a queue started while it is on arrives shuffled. Everything up to and including the start
             // stays put, so "previous" keeps its meaning.
             if (shuffle && index < queue.lastIndex) {
-                queue = queue.take(index + 1) + queue.drop(index + 1).shuffled()
+                queue = shuffledQueue()
             }
             windowStart = index
             generation++
@@ -1208,10 +1226,12 @@ class PlaybackConnection @Inject constructor(
      * Turning it off keeps the order you have — there is no original order left to restore once
      * tracks have been played.
      */
+    private fun shuffledQueue(): List<Track> = queue.take(index + 1) + queue.drop(index + 1).shuffled()
+
     fun toggleShuffle() {
         val c = controller ?: return
         shuffle = !shuffle
-        val ordered = if (shuffle) queue.take(index + 1) + queue.drop(index + 1).shuffled() else queue
+        val ordered = if (shuffle) shuffledQueue() else queue
         replaceUpcoming(c, ordered)
     }
 
@@ -1352,7 +1372,7 @@ internal fun waitLabel(ms: Long): String {
     return if (seconds < 60) "$seconds s" else "${(seconds + 59) / 60} min"
 }
 
-fun Track.toMediaItem(stream: PlayableStream): MediaItem = MediaItem.Builder()
+fun Track.toMediaItem(stream: PlayableStream, album: Boolean = false): MediaItem = MediaItem.Builder()
     .setMediaId(id.toString())
     .setUri(stream.url)
     .setMimeType(if (stream.hls) MimeTypes.APPLICATION_M3U8 else MimeTypes.AUDIO_MPEG)
@@ -1370,6 +1390,12 @@ fun Track.toMediaItem(stream: PlayableStream): MediaItem = MediaItem.Builder()
     }
     .setMediaMetadata(
         MediaMetadata.Builder()
+            .setExtras(android.os.Bundle().apply {
+                putLong("sourceDuration", duration)
+                putBoolean("skipDj", album || duration in 1 until 60_000L || duration > 20 * 60_000 ||
+                    genre?.contains("podcast", true) == true || genre?.contains("spoken", true) == true ||
+                    app.norppa.data.tracklistOf(description, full_duration ?: duration).isNotEmpty())
+            })
             .setTitle(title)
             .setArtist(artist)
             .setAlbumTitle(genre)

@@ -65,7 +65,7 @@ class AudioPathMonitor @Inject constructor(@ApplicationContext private val conte
         }
     }
 
-    fun renderersFactory(): DefaultRenderersFactory = object : DefaultRenderersFactory(context) {
+    internal fun renderersFactory(bus: DjBus): DefaultRenderersFactory = object : DefaultRenderersFactory(context) {
         override fun buildAudioSink(
             context: Context,
             enableFloatOutput: Boolean,
@@ -79,6 +79,7 @@ class AudioPathMonitor @Inject constructor(@ApplicationContext private val conte
                         .also { audioTrack = WeakReference(it) }
                 }
                 .build(),
+            bus,
         )
     }
 
@@ -129,8 +130,51 @@ class AudioPathMonitor @Inject constructor(@ApplicationContext private val conte
         )
     }.getOrNull()
 
-    private inner class WatchedSink(sink: AudioSink) : ForwardingAudioSink(sink) {
+    private inner class WatchedSink(sink: AudioSink, private val bus: DjBus) : ForwardingAudioSink(sink) {
+        private var pcm: Format? = null
+        private var streamOffsetUs = 0L
+
+        override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
+            if (streamOffsetUs != outputStreamOffsetUs) bus.nextStream()
+            streamOffsetUs = outputStreamOffsetUs
+            super.setOutputStreamOffsetUs(outputStreamOffsetUs)
+        }
+
+        private var pendingTime = 0L
+        private var pending: java.nio.ByteBuffer? = null
+
+        override fun handleBuffer(buffer: java.nio.ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+            val format = pcm ?: return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+            // The sink requires the identical buffer on every retry, even if an EQ change
+            // arrived while a bypassed buffer was still being written.
+            if (pending == null) {
+                val time = presentationTimeUs - streamOffsetUs
+                val skip = bus.skipFrames(time, format.sampleRate, buffer.remaining() / (2 * format.channelCount))
+                if (skip > 0) buffer.position(buffer.position() + skip * 2 * format.channelCount)
+                if (!buffer.hasRemaining()) return true
+                pendingTime = presentationTimeUs + skip * 1000000L / format.sampleRate
+                if (bus.discontinuity) {
+                    super.handleDiscontinuity()
+                    bus.discontinuity = false
+                }
+                pending = bus.mixer?.render(buffer, format.sampleRate, format.channelCount,
+                    pendingTime - streamOffsetUs) ?: buffer
+            }
+            val processed = pending!!
+            val consumed = super.handleBuffer(processed, pendingTime, encodedAccessUnitCount)
+            pending = if (consumed) null else processed
+            if (consumed && processed !== buffer) buffer.position(buffer.limit())
+            return consumed
+        }
+
+        override fun flush() {
+            pending = null
+            bus.reset()
+            super.flush()
+        }
+
         override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+            pcm = inputFormat.takeIf { it.pcmEncoding == C.ENCODING_PCM_16BIT && it.channelCount in 1..2 && it.sampleRate > 0 }
             super.configure(inputFormat, specifiedBufferSize, outputChannels)
             // Follows the input format of the same stream, which reached the main thread first.
             main.post {

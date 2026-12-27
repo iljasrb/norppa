@@ -14,6 +14,17 @@ import javax.inject.Singleton
 
 internal enum class PlaylistSource { Local, SoundCloud, Liked }
 
+// Only the switch persists. Older records also contain manual mix overrides.
+internal val djJson = Json { ignoreUnknownKeys = true }
+
+@kotlinx.serialization.Serializable
+data class DjSettings(
+    val enabled: Boolean = false,
+    @kotlinx.serialization.Transient internal val tempoPercent: Int = 10,
+    @kotlinx.serialization.Transient internal val bars: Int = 0,
+    @kotlinx.serialization.Transient internal val trimSeconds: Int = 15,
+)
+
 /** Behaviour switches that decide how a tap turns into a queue, and how a play turns into a scrobble. */
 @Singleton
 class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
@@ -31,6 +42,17 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         val changes = prefs.edit().putString("playlist_tab", tab.name)
         if (tab != PlaylistSource.Liked) changes.putString("playlist_destination", tab.name)
         changes.apply()
+    }
+
+    private val _autoDj = MutableStateFlow(
+        runCatching { djJson.decodeFromString<DjSettings>(prefs.getString("auto_dj", null) ?: "{}") }
+            .getOrDefault(DjSettings()),
+    )
+    val autoDj = _autoDj.asStateFlow()
+
+    fun setAutoDj(value: DjSettings) {
+        prefs.edit().putString("auto_dj", Json.encodeToString(value)).apply()
+        _autoDj.value = value
     }
 
     private val _stationMode = MutableStateFlow(prefs.getBoolean(KEY_STATION, true))

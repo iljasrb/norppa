@@ -90,7 +90,11 @@ import app.norppa.ui.components.shareLink
 import app.norppa.ui.theme.Motion
 import kotlin.math.abs
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -113,11 +117,11 @@ fun PlayerScreen(
 ) {
     val playback = LocalPlayback.current
     val actions = LocalAppActions.current
-    // Behind the bar nothing here shows the position, so it does not have to follow it.
-    val state by remember(playback, open) {
-        if (open) playback.state
-        else playback.state.distinctUntilChanged { old, new -> old == new.copy(positionMs = old.positionMs) }
-    }.collectAsStateWithLifecycle(playback.state.value)
+    // Read the clock only in the seek, lyrics and timed-comment scopes.
+    val live = playback.state.collectAsStateWithLifecycle()
+    val state by remember(live) {
+        derivedStateOf(structuralEqualityPolicy()) { live.value.copy(positionMs = 0L) }
+    }
     val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
     val repostedIds by viewModel.repostedIds.collectAsStateWithLifecycle()
     val repostBusy by viewModel.repostBusy.collectAsStateWithLifecycle()
@@ -160,15 +164,12 @@ fun PlayerScreen(
             playback.seekTo(target)
         }
     }
-    LaunchedEffect(state.positionMs, pendingSeekMs) {
-        val target = pendingSeekMs ?: return@LaunchedEffect
-        if (abs(state.positionMs - target) <= PositionTickMs) pendingSeekMs = null
-    }
     LaunchedEffect(pendingSeekMs) {
-        if (pendingSeekMs != null) {
-            delay(2_000)
-            pendingSeekMs = null
+        val target = pendingSeekMs ?: return@LaunchedEffect
+        withTimeoutOrNull(2000) {
+            snapshotFlow { live.value.positionMs }.first { abs(it - target) <= PositionTickMs }
         }
+        pendingSeekMs = null
     }
     val commentsState by commentsViewModel.state.collectAsStateWithLifecycle()
     val exports by viewModel.exports.collectAsStateWithLifecycle()
@@ -191,7 +192,10 @@ fun PlayerScreen(
             val variants by produceState(emptyList<Pair<String, String>>(), source) {
                 value = extras.otherReadings(source)
             }
+            val djStatus by playback.djStatus.collectAsStateWithLifecycle()
             TrackInfoSheet(
+                djStatus = djStatus,
+                djProgress = playback.djProgress,
                 alternatives = variants,
                 track = track,
                 audioPath = audioPath,
@@ -218,7 +222,7 @@ fun PlayerScreen(
     if (showChapters && chapters.isNotEmpty()) {
         ChaptersSheet(
             chapters = chapters,
-            current = chapters.at(state.positionMs),
+            current = chapters.at(live.value.positionMs),
             onPick = {
                 showChapters = false
                 seekTo(it.startMs)
@@ -298,7 +302,7 @@ fun PlayerScreen(
             CommentsSheetContent(
                 state = commentsState,
                 onDraft = commentsViewModel::setDraft,
-                onPost = { commentsViewModel.post(state.positionMs) },
+                onPost = { commentsViewModel.post(playback.state.value.positionMs) },
                 onReply = commentsViewModel::startReply,
                 onCancelReply = commentsViewModel::cancelReply,
                 onDelete = commentsViewModel::delete,
@@ -326,26 +330,6 @@ fun PlayerScreen(
         return
     }
 
-    val drag = dragValue
-    val shownPositionMs = drag?.let { (it * duration).toLong() } ?: pendingSeekMs ?: state.positionMs
-    val targetFraction = if (duration > 0) {
-        (shownPositionMs.toFloat() / duration).coerceIn(0f, 1f)
-    } else 0f
-
-    // The position arrives twice a second, so it is animated across one report. A seek, a new track or a resume is
-    // snapped.
-    val smoothFraction = remember(track.id, state.index) { Animatable(targetFraction) }
-    LaunchedEffect(targetFraction, drag != null, pendingSeekMs != null, state.isPlaying) {
-        val jumpedMs = abs(targetFraction - smoothFraction.value) * duration
-        if (drag != null || pendingSeekMs != null || !state.isPlaying || jumpedMs > SmoothingSnapMs) {
-            smoothFraction.snapTo(targetFraction)
-        } else {
-            smoothFraction.animateTo(
-                targetValue = targetFraction,
-                animationSpec = tween(durationMillis = PositionTickMs, easing = LinearEasing),
-            )
-        }
-    }
     val queueState = rememberLazyListState()
     // Which pane the pill in the top bar is on. Without words to show there is no pane for them.
     var chosenPane by rememberSaveable { mutableStateOf(PlayerPane.TRACK) }
@@ -359,14 +343,38 @@ fun PlayerScreen(
 
     val playing = if (state.queue.isEmpty()) 0 else state.index.coerceIn(0, state.queue.lastIndex)
 
+    val chapterMarks = remember(chapters, duration) {
+        if (duration > 0) chapters.map { it.startMs.toFloat() / duration }.filter { it in 0.01f..0.99f }
+        else emptyList()
+    }
     val seekRow: @Composable () -> Unit = {
+        val drag = dragValue
+        val shownPositionMs = drag?.let { (it * duration).toLong() } ?: pendingSeekMs ?: if (open) live.value.positionMs else playback.state.value.positionMs
+        val targetFraction = if (duration > 0) {
+            (shownPositionMs.toFloat() / duration).coerceIn(0f, 1f)
+        } else 0f
+
+        // The position arrives twice a second, so it is animated across one report. A seek, a new track or a resume is
+        // snapped.
+        val smoothFraction = remember(track.id, state.index) { Animatable(targetFraction) }
+        LaunchedEffect(targetFraction, drag != null, pendingSeekMs != null, state.isPlaying) {
+            val jumpedMs = abs(targetFraction - smoothFraction.value) * duration
+            if (drag != null || pendingSeekMs != null || !state.isPlaying || jumpedMs > SmoothingSnapMs) {
+                smoothFraction.snapTo(targetFraction)
+            } else {
+                smoothFraction.animateTo(
+                    targetValue = targetFraction,
+                    animationSpec = tween(durationMillis = PositionTickMs, easing = LinearEasing),
+                )
+            }
+        }
         SeekBlock(
-            fraction = if (drag != null || pendingSeekMs != null) targetFraction else smoothFraction.value,
+            fraction = { if (drag != null || pendingSeekMs != null) targetFraction else smoothFraction.value },
             positionLabel = formatDuration(shownPositionMs),
-            durationLabel = if (duration > 0) formatDuration(duration) else "–:––",
+            durationLabel = remember(duration) { if (duration > 0) formatDuration(duration) else "–:––" },
             enabled = canSeek,
             playing = state.isPlaying,
-            marks = if (duration > 0) chapters.map { it.startMs.toFloat() / duration }.filter { it in 0.01f..0.99f } else emptyList(),
+            marks = chapterMarks,
             chapter = chapters.getOrNull(chapters.at(shownPositionMs))?.title,
             onChapters = { showChapters = true },
             onValueChange = { dragValue = it },
@@ -520,10 +528,13 @@ fun PlayerScreen(
         }
     }
     val bubble: @Composable (Modifier) -> Unit = { modifier ->
-        CommentBubbleRow(bubbles.at(state.positionMs), openComments, modifier.padding(horizontal = PlayerMargin))
+        CommentBubbleRow(bubbles.at(if (open) live.value.positionMs else playback.state.value.positionMs), openComments, modifier.padding(horizontal = PlayerMargin))
     }
     val queue: @Composable (Modifier) -> Unit = { modifier ->
+        val dj by viewModel.autoDj.collectAsStateWithLifecycle()
         QueuePane(
+            autoDj = dj.enabled,
+            onAutoDj = viewModel::setAutoDjEnabled,
             modifier = modifier,
             queue = state.queue,
             playing = playing,
@@ -536,7 +547,7 @@ fun PlayerScreen(
     }
     val lyricsPage: @Composable (Modifier) -> Unit = { modifier ->
         if (lyrics != null) Column(modifier) {
-            LyricsPane(lyrics, state.positionMs, state.isPlaying, seekTo, Modifier.weight(1f))
+            LyricsPane(lyrics, live.value.positionMs, state.isPlaying, seekTo, Modifier.weight(1f))
             LyricsSource(wordLyrics, wordsMissing, extras::setWordLyrics)
         }
     }

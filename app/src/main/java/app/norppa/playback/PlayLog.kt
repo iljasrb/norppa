@@ -36,9 +36,9 @@ class PlayLog @Inject constructor(
     private var current: Play? = null
 
     /** [from] is the playlist, album or mix the track was played from. */
-    fun started(track: Track, from: Playlist?) {
+    fun started(track: Track, from: Playlist?, positionMs: Long = 0L) {
         save()
-        val play = Play(track.id)
+        val play = Play(track.id).also { it.positionMs = positionMs }
         current = play
         lastPlayed.remember(track, from)
         scope.launch(Dispatchers.IO) {

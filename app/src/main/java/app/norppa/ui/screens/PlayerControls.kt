@@ -101,7 +101,7 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun SeekBlock(
-    fraction: Float,
+    fraction: () -> Float,
     positionLabel: String,
     durationLabel: String,
     enabled: Boolean,
@@ -139,7 +139,11 @@ internal fun SeekBlock(
         // The value belongs to the player; the slider only reports where the finger wants it.
         var lastDrag by remember { mutableStateOf(0f) }
         val slider = remember { SliderState() }
-        slider.value = fraction
+        // Animate the slider directly, without rebuilding labels every frame.
+        val currentFraction by rememberUpdatedState(fraction)
+        LaunchedEffect(slider) {
+            androidx.compose.runtime.snapshotFlow { currentFraction() }.collect { slider.value = it }
+        }
         Slider(
             state = slider,
             enabled = enabled,

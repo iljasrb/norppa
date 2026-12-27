@@ -38,6 +38,9 @@ class SettingsViewModel @Inject constructor(
     private val downloads: DownloadRepository,
     session: SessionStore,
 ) : ViewModel() {
+    val autoDj = settings.autoDj
+    fun setAutoDj(value: app.norppa.data.DjSettings) = settings.setAutoDj(value)
+
     val stationMode: StateFlow<Boolean> = settings.stationMode
     val continueAfterQueue: StateFlow<Boolean> = settings.continueAfterQueue
     val haptics = settings.haptics

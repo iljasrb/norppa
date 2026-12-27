@@ -7,6 +7,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,8 +23,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Text
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwipeToDismissBox
@@ -63,6 +67,8 @@ internal fun QueuePane(
     playing: Int,
     isPlaying: Boolean,
     listState: LazyListState,
+    autoDj: Boolean,
+    onAutoDj: (Boolean) -> Unit,
     onPlayAt: (Int) -> Unit,
     onMove: (Int, Int) -> Unit,
     onRemove: (Int) -> Unit,
@@ -109,7 +115,19 @@ internal fun QueuePane(
                 // as the up-next rows below, and reserves the same handle room on the right, so the
                 // two lists read as one column with even margins.
                 Column {
-                    SectionHeader("Now playing")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SectionHeader("Now playing", Modifier.weight(1f))
+                        FilterChip(
+                            selected = autoDj,
+                            onClick = {
+                                haptics(if (autoDj) Haptic.OFF else Haptic.ON)
+                                onAutoDj(!autoDj)
+                            },
+                            label = { Text("Auto DJ") },
+                            leadingIcon = { Icon(Icons.Filled.GraphicEq, null, Modifier.size(18.dp)) },
+                            modifier = Modifier.padding(end = Dimens.screenPadding),
+                        )
+                    }
                     AnimatedContent(
                         targetState = current,
                         contentKey = { Triple(it.id, it.title, it.artist) },

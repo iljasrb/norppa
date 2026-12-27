@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +87,7 @@ import app.norppa.ui.theme.Dimens
 fun SettingsScreen(
     onBack: () -> Unit,
     onScrobbling: () -> Unit,
+    onAutoDj: () -> Unit,
     onSignInAgain: (() -> Unit)? = null,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
@@ -113,6 +115,8 @@ fun SettingsScreen(
             }
         }
         SettingsGroup("Playback") {
+            val dj by viewModel.autoDj.collectAsStateWithLifecycle()
+            SettingLink("Auto DJ (Beta)", onAutoDj, if (dj.enabled) "On" else "Off", icon = Icons.Filled.GraphicEq)
             SettingSwitch(
                 title = "Autoplay similar tracks",
                 icon = Icons.Filled.Radio,
@@ -403,7 +407,7 @@ private fun AboutSection(viewModel: SettingsViewModel) {
                 Text(
                     buildString {
                         append("Version ").append(BuildConfig.VERSION_NAME)
-                        if (BuildConfig.DEBUG) append(" · Debug build ").append(BuildConfig.VERSION_CODE)
+                        if (BuildConfig.DEBUG) append(", Debug build ").append(BuildConfig.VERSION_CODE)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
