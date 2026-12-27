@@ -63,6 +63,7 @@ class WebBridge @Inject constructor(
     private val challenge: ChallengeGate,
     private val limit: RateLimit,
     private val vault: CookieVault,
+    private val renewal: SessionRenewal,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
@@ -76,7 +77,10 @@ class WebBridge @Inject constructor(
     private val callMutex = Mutex()
     private var nextCallId = 0
     private var lastSessionRefreshAt: Long? = null
+    private var lastCheckedAt = 0L
+    @Volatile private var lastCheckedToken: String? = null
     private var lastRejectedToken: String? = null
+    private var hydrated = false
     @Volatile private var sessionRefresh: CompletableDeferred<String>? = null
 
     @Volatile private var versionForGeneration = -1
@@ -159,7 +163,11 @@ class WebBridge @Inject constructor(
                     if (refresh != null && previous != null) {
                         view.evaluateJavascript(readSoundCloudPageToken) { raw ->
                             if (view === webView && refresh === sessionRefresh) {
-                                decodePageToken(raw)?.takeIf { it != previous }?.let(refresh::complete)
+                                val token = decodePageToken(raw)
+                                if (token != null && token != previous) refresh.complete(token)
+                                else view.evaluateJavascript("Array.isArray(window.__sc_hydration)") { ready ->
+                                    if (ready == "true" && refresh === sessionRefresh && view === webView) hydrated = true
+                                }
                             }
                         }
                     }
@@ -239,7 +247,7 @@ class WebBridge @Inject constructor(
         }
     }
 
-    suspend fun forgetSession(profile: Long) = vault.forget(profile)
+    suspend fun forgetSession(profile: Long) = callMutex.withLock { vault.forget(profile) }
 
     private fun loadBridgePage() {
         versionForGeneration = -1
@@ -262,57 +270,158 @@ class WebBridge @Inject constructor(
         pageGeneration++
     }
 
-    /** The site rotates `oauth_token` whenever it loads, which invalidates the one stored here. */
+    // Page loads can rotate a token independently of the HTTP client. An
+    // observed token is only a candidate until /me confirms the account.
     private fun syncSessionFromCookies() {
-        // Signing out clears cookies asynchronously; a page that finishes loading in between must
-        // not write a token back into a session the user just ended.
-        val previous = session.accessToken ?: return
-        if (!vault.holds(session.profile.value)) return
-        val jar = CookieManager.getInstance()
-        val web = webSession(lastRejectedToken) { jar.getCookie(it) }
-        val cookie = web?.cookies ?: jar.getCookie("https://soundcloud.com") ?: return
-        if (cookie.isBlank()) return
-        val token = web?.token
-        if (token != null && token != previous) {
-            sessionRefresh?.complete(token) ?: session.refreshToken(previous, token)
+        val owner = session.sessions.value.active ?: return
+        if (signingIn || !vault.holds(owner.id)) return
+        val web = webSession(lastRejectedToken) { CookieManager.getInstance().getCookie(it) }
+        val refresh = sessionRefresh
+        if (refresh != null) {
+            web?.token?.takeIf { it != owner.token }?.let(refresh::complete)
+            return
         }
-        if (cookie != session.cookies) session.setCookies(cookie)
-        scope.launch { vault.keep() }
+        scope.launch(Dispatchers.Main) {
+            callMutex.withLock {
+                if (!ownsJar(owner)) return@withLock
+                if (web != null && web.token != owner.token) {
+                    val id = clientIdProvider.get() ?: return@withLock
+                    if (renewal.verify(owner.id, web.token, id) == Identity.MATCH && ownsJar(owner)) {
+                        session.accept(owner, web.token, web.cookies)
+                        vault.stage(owner.id, null)
+                    } else return@withLock
+                } else if (web != null && web.cookies != owner.cookies) {
+                    session.setCookies(apiCookies(web.cookies, owner.token) ?: return@withLock)
+                }
+                vault.keep()
+            }
+        }
     }
 
-    /** A single page reload for concurrent 401s. The site can supply a token through a cookie or its own API calls. */
-    suspend fun recoverSession(rejectedToken: String): String? = callMutex.withLock {
-        recoverSessionLocked(rejectedToken)
+    private fun ownsJar(owner: Account) =
+        !signingIn && vault.holds(owner.id) && session.sessions.value.owns(owner)
+
+    /** Also runs on foreground entry and periodically while Norppa is visible. */
+    suspend fun maintainSession() {
+        val owner = session.sessions.value.active ?: return
+        val proactive = dueSoon(owner.token, System.currentTimeMillis() / 1000)
+        if (!proactive && lastCheckedToken == owner.token &&
+            SystemClock.elapsedRealtime() - lastCheckedAt < 15 * 60_000L) return
+        callMutex.withLock { recoverSessionLocked(owner.token, proactive) }
     }
 
-    private suspend fun recoverSessionLocked(rejectedToken: String): String? = withContext(Dispatchers.Main) {
-        session.accessToken?.takeIf { it != rejectedToken }?.let { return@withContext it }
-        // The first requests of a cold start can be refused before the bridge is there.
+    suspend fun recoverSession(rejectedToken: String): String? {
+        // Attachment takes callMutex itself. Never wait for it inside the lock.
         if (attaching) withTimeoutOrNull(ATTACH_WAIT_MS) { while (attaching) delay(20) }
-        val wv = webView ?: return@withContext null
-        if (wv.windowVisibility != View.VISIBLE || session.accessToken != rejectedToken) return@withContext null
+        return callMutex.withLock { recoverSessionLocked(rejectedToken) }
+    }
+
+    private suspend fun recoverSessionLocked(rejectedToken: String, proactive: Boolean = false): String? = withContext(Dispatchers.Main) {
+        val owner = session.sessions.value.active ?: return@withContext null
+        if (owner.token != rejectedToken || signingIn) return@withContext null
+        if (lastCheckedToken == owner.token && SystemClock.elapsedRealtime() - lastCheckedAt < 3000L) return@withContext null
         val now = SystemClock.elapsedRealtime()
         if (lastRejectedToken == rejectedToken && lastSessionRefreshAt?.let { now - it < SESSION_REFRESH_COOLDOWN_MS } == true) {
             return@withContext null
         }
-        lastRejectedToken = rejectedToken
+        if (!vault.isHolding(owner.id) || !ownsJar(owner)) return@withContext null
+        var id = clientIdProvider.get() ?: return@withContext null
+        var status = renewal.verify(owner.id, rejectedToken, id)
+        if (status == Identity.REJECTED) {
+            val newer = clientIdProvider.refresh(force = true)
+            if (newer != null && newer != id) {
+                id = newer
+                status = renewal.verify(owner.id, rejectedToken, id)
+            }
+        }
+        if (!ownsJar(owner)) return@withContext null
+        if (status == Identity.MATCH) {
+            lastCheckedToken = owner.token
+            lastCheckedAt = now
+            lastRejectedToken = null
+            session.accept(owner, owner.token, owner.cookies)
+            if (!proactive) return@withContext null
+        } else if (status != Identity.REJECTED) return@withContext null
+        if (status == Identity.REJECTED) lastRejectedToken = rejectedToken
         lastSessionRefreshAt = now
+
+        suspend fun accept(token: String, grant: Grant.Rotated? = null): Identity {
+            val identity = renewal.verify(owner.id, token, id)
+            if (!ownsJar(owner)) return Identity.UNKNOWN
+            if (identity == Identity.MATCH) {
+                if (grant != null) vault.install(owner, grant)
+                if (!ownsJar(owner)) return Identity.UNKNOWN
+                val cookies = WEB_ORIGINS.mapNotNull { CookieManager.getInstance().getCookie(it) }
+                    .firstOrNull { oauthTokenFromCookies(it) == token }
+                if (!session.accept(owner, token, cookies)) return Identity.UNKNOWN
+                vault.keep()
+                vault.stage(owner.id, null)
+                lastCheckedToken = token
+                lastCheckedAt = SystemClock.elapsedRealtime()
+                eventLog.diagnostic(DiagnosticEvent.BRIDGE_SESSION) { put("session_refreshed", true) }
+            }
+            return identity
+        }
+
+        // A single-use grant may have succeeded just before a network loss.
+        vault.pending(owner.id)?.let { pending ->
+            when (accept(pending.access, pending)) {
+                Identity.MATCH -> return@withContext pending.access
+                Identity.UNKNOWN -> return@withContext null
+                else -> vault.stage(owner.id, null)
+            }
+        }
+        val jar = CookieManager.getInstance()
+        if (status == Identity.REJECTED) for (candidate in WEB_ORIGINS.mapNotNull { oauthTokenFromCookies(jar.getCookie(it)) }.distinct()) {
+            if (candidate == rejectedToken) continue
+            when (accept(candidate)) {
+                Identity.MATCH -> return@withContext candidate
+                Identity.UNKNOWN -> return@withContext null
+                else -> Unit
+            }
+        }
+
+        val secret = vault.refreshCookie(owner)
+        var definitive = secret == null
+        if (secret != null && ownsJar(owner)) {
+            // Complete the bounded exchange and persist its result even if the
+            // requesting screen disappears during rotation.
+            val result = withContext(kotlinx.coroutines.NonCancellable) {
+                renewal.rotate(secret, tokenClientId(owner.token) ?: id).also {
+                    if (it is Grant.Rotated && session.sessions.value.owns(owner)) vault.stage(owner.id, it)
+                }
+            }
+            if (!ownsJar(owner)) return@withContext null
+            if (result is Grant.Rotated) {
+                return@withContext result.access.takeIf { accept(it, result) == Identity.MATCH }
+            }
+            definitive = result == Grant.Invalid
+        }
+
+        // Only a completed browser recovery can confirm that no session is
+        // available. Background, timeout, network or challenge failures are temporary.
+        if (status == Identity.MATCH) return@withContext null
+        val wv = webView ?: return@withContext null
+        if (wv.windowVisibility != View.VISIBLE || !ownsJar(owner)) return@withContext null
         val refresh = CompletableDeferred<String>()
+        hydrated = false
         sessionRefresh = refresh
         val token = try {
-            syncSessionFromCookies()
-            if (!refresh.isCompleted) {
-                pageUnhealthyUntil = 0L
-                pageGeneration++
-                wv.loadUrl(BRIDGE_PAGE)
-            }
+            pageUnhealthyUntil = 0L
+            loadBridgePage()
             withTimeoutOrNull(SESSION_REFRESH_WAIT_MS) { refresh.await() }
         } finally {
             sessionRefresh = null
         }
-        if (token != null && wv === webView) session.refreshToken(rejectedToken, token)
-        eventLog.diagnostic(DiagnosticEvent.BRIDGE_SESSION) { put("session_refreshed", token != null && wv === webView) }
-        session.accessToken?.takeIf { it != rejectedToken }
+        if (wv !== webView || !ownsJar(owner)) return@withContext null
+        if (!token.isNullOrEmpty() && token != rejectedToken) {
+            return@withContext token.takeIf { accept(it) == Identity.MATCH }
+        }
+        if (definitive && hydrated && renewal.verify(owner.id, rejectedToken, id) == Identity.REJECTED &&
+            ownsJar(owner) && wv === webView) {
+            session.requireSignIn(owner)
+        }
+        null
     }
 
     /**
@@ -477,14 +586,14 @@ class WebBridge @Inject constructor(
         }
         if (response.code == 401) {
             val rejected = token
-            val updated = rejected?.let { recoverSessionLocked(it) }
             val clientId = clientIdProvider.cached()
+            val updated = rejected?.let { recoverSessionLocked(it) }
             val changedId = updated == null && clientIdProvider.refresh(force = true) != clientId
-            if (updated != null || changedId) {
+            if (session.profile.value != profile) return@withLock BridgeResponse(0, "account_changed")
+            if (updated != null || changedId || session.accessToken != rejected) {
                 token = session.accessToken
                 response = executeOnce(method, url, jsonBody, timeoutMs, contentType, token)
             }
-            if (response.code == 401) token?.let(session::requireSignIn)
         }
         if (response.code == TOO_MANY) limit.hit(null)
         eventLog.diagnostic(

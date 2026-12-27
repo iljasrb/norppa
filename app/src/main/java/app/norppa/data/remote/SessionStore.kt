@@ -15,8 +15,7 @@ import kotlinx.serialization.json.Json
  * The accounts on this phone, and shortcuts to the one in use. Changing which one that is goes through
  * [app.norppa.data.Accounts], because more than this has to follow.
  *
- * Plain SharedPreferences: these are session credentials for a personal music client, not something
- * that can be meaningfully protected without pulling in a deprecated crypto library.
+ * Account credentials live in a device-bound, encrypted file.
  */
 @Singleton
 class SessionStore @Inject constructor(@ApplicationContext context: Context, private val json: Json) {
@@ -24,6 +23,7 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context, pri
     private val prefs: SharedPreferences =
         context.getSharedPreferences("norppa_session", Context.MODE_PRIVATE)
 
+    private val file = SessionFile(context, "soundcloud.sessions.v1")
     private val _sessions = MutableStateFlow(read(context))
     val sessions: StateFlow<Sessions> = _sessions.asStateFlow()
 
@@ -50,24 +50,41 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context, pri
     @Synchronized
     fun update(edit: (Sessions) -> Sessions) {
         val old = _sessions.value
-        val new = edit(old)
+        val edited = edit(old)
+        val new = edited.copy(accounts = edited.accounts.map { account ->
+            account.copy(cookies = apiCookies(account.cookies, account.token))
+        })
         if (new == old) return
-        prefs.edit { putString(KEY_SESSIONS, json.encodeToString(Sessions.serializer(), new)) }
+        file.write(json.encodeToString(Sessions.serializer(), new))
         _sessions.value = new
-        if (new.active?.token != old.active?.token) _signInRequired.value = false
+        if (new.profile != old.profile || new.active?.token != old.active?.token) _signInRequired.value = false
         _loggedIn.value = new.active != null
         _profile.value = new.profile
     }
 
-    /** The site replaced a token. The account it belonged to may no longer be the one in use. */
-    fun refreshToken(previous: String, replacement: String) = update { sessions ->
-        val owner = sessions.accounts.firstOrNull { it.token == previous } ?: return@update sessions
-        sessions.edited(owner.id) { it.copy(token = replacement) }
+    /** A late result must not change another account, or undo a newer rotation. */
+    @Synchronized
+    fun accept(owner: Account, verified: String, cookies: String?): Boolean {
+        if (!_sessions.value.owns(owner)) return false
+        update { all ->
+            all.edited(owner.id) { it.copy(token = verified, cookies = apiCookies(cookies ?: it.cookies, verified),
+                expiryNotified = if (verified == owner.token) it.expiryNotified else false) }
+        }
+        _signInRequired.value = false
+        return true
     }
 
     @Synchronized
-    fun requireSignIn(rejectedToken: String) {
-        if (accessToken == rejectedToken) _signInRequired.value = true
+    fun requireSignIn(owner: Account) {
+        if (_sessions.value.owns(owner)) _signInRequired.value = true
+    }
+
+    @Synchronized
+    fun claimSignInNotice(): Boolean {
+        val active = _sessions.value.active ?: return false
+        if (!_signInRequired.value || active.expiryNotified) return false
+        update { all -> all.edited(active.id) { it.copy(expiryNotified = true) } }
+        return true
     }
 
     fun setCookies(cookies: String) = update { it.edited(it.profile) { account -> account.copy(cookies = cookies) } }
@@ -76,6 +93,7 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context, pri
      * Swaps one `name=value` pair in the cookies of the account in use. The plain HTTP client sends that
      * string verbatim, so a cookie the WebView earns is invisible to it until it is written here.
      */
+    @Synchronized
     fun replaceCookie(pair: String) {
         val name = pair.substringBefore('=').trim()
         if (name.isEmpty()) return
@@ -85,10 +103,28 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context, pri
     }
 
     private fun read(context: Context): Sessions {
-        prefs.getString(KEY_SESSIONS, null)?.let { saved ->
-            attempt { json.decodeFromString(Sessions.serializer(), saved) }?.let { return it }
+        val saved = try { file.read() } catch (_: Exception) {
+            // Never use an older plaintext copy after a key or authentication failure.
+            return Sessions()
         }
-        return adoptSingleAccount(context)
+        if (saved != null) {
+            prefs.edit { remove(KEY_SESSIONS) }
+            return attempt { json.decodeFromString(Sessions.serializer(), saved) } ?: Sessions()
+        }
+        val legacy = prefs.getString(KEY_SESSIONS, null)?.let {
+            attempt { json.decodeFromString(Sessions.serializer(), it) } ?: return Sessions()
+        } ?: adoptSingleAccount(context)
+        val migrated = legacy.copy(accounts = legacy.accounts.map {
+            it.copy(cookies = apiCookies(it.cookies, it.token))
+        })
+        if (attempt {
+            val text = json.encodeToString(Sessions.serializer(), migrated)
+            file.write(text)
+            check(file.read() == text)
+        } != null) prefs.edit(commit = true) {
+            listOf(KEY_SESSIONS, "access_token", "web_cookies", "user_id", "username", "avatar_url", "guest").forEach(::remove)
+        }
+        return migrated
     }
 
     /** Earlier versions held one account, and kept searches and the last track for whoever used the app. */
@@ -111,10 +147,6 @@ class SessionStore @Inject constructor(@ApplicationContext context: Context, pri
             val old = context.getSharedPreferences(file, Context.MODE_PRIVATE)
             val value = old.getString(key, null) ?: continue
             old.edit { putString(profileKey(key, sessions.profile), value).remove(key) }
-        }
-        prefs.edit {
-            putString(KEY_SESSIONS, json.encodeToString(Sessions.serializer(), sessions))
-            listOf("access_token", "web_cookies", "user_id", "username", "avatar_url", "guest").forEach(::remove)
         }
         return sessions
     }

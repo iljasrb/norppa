@@ -128,10 +128,22 @@ object AppModule {
             .addInterceptor(RateLimitInterceptor(limit))
             .addInterceptor(ServerRetryInterceptor())
             .addInterceptor(auth)
+            // OkHttp can retain an explicitly supplied Cookie across redirects.
+            .addNetworkInterceptor { chain ->
+                val request = chain.request()
+                val url = request.url
+                if (url.port == 443 && app.norppa.data.remote.carriesWebSession(url.scheme, url.host)) {
+                    chain.proceed(request)
+                } else {
+                    chain.proceed(request.newBuilder().removeHeader("Authorization").removeHeader("Cookie").build())
+                }
+            }
             .apply {
                 if (app.norppa.BuildConfig.DEBUG || app.norppa.BuildConfig.LOG_HTTP) {
                     addInterceptor(
-                        HttpLoggingInterceptor().apply { level = HttpLoggingInterceptor.Level.BASIC }
+                        HttpLoggingInterceptor { message ->
+                            android.util.Log.i("NorppaHttp", message.substringBefore('?'))
+                        }.apply { level = HttpLoggingInterceptor.Level.BASIC }
                     )
                 }
             }

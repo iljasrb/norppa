@@ -25,7 +25,10 @@ class AuthInterceptor @Inject constructor(
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
-        if (!isSoundCloud(original.url.host)) return chain.proceed(original)
+        if (!carriesWebSession(original.url.scheme, original.url.host) || original.url.port != 443) {
+            return chain.proceed(original.newBuilder().removeHeader("Authorization").removeHeader("Cookie").build())
+        }
+        val owner = session.sessions.value.active
         val explicitToken = oauthTokenFromHeader(original.header("Authorization"))
 
         // Scraping the id is a page load plus a few bundles. Never let that wait be unbounded: this
@@ -50,8 +53,9 @@ class AuthInterceptor @Inject constructor(
                 .header("Referer", "https://soundcloud.com/")
                 .apply {
                     oauth?.let { header("Authorization", "OAuth $it") }
-                    if (withCookies) {
-                        session.cookies?.takeIf { it.isNotBlank() }?.let { header("Cookie", withoutEdgeToken(it)) }
+                    val current = session.sessions.value.active
+                    if (withCookies && explicitToken == null && current != null && current.id == owner?.id) {
+                        apiCookies(current.cookies, oauth ?: current.token)?.let { header("Cookie", withoutEdgeToken(it)) }
                     }
                 }
                 .build()
@@ -59,7 +63,7 @@ class AuthInterceptor @Inject constructor(
         // Stream lookups are a public read and a stale OAuth token turns each of them into two
         // requests (401, then the anonymous retry). Ask anonymously from the start; a private track
         // still gets its retry with the token below.
-        val savedToken = explicitToken ?: session.accessToken
+        val savedToken = explicitToken ?: owner?.token
         val serverSidePublic = original.url.encodedPath.startsWith("/media/")
         val publicRead = isPublicRead(original)
         var token = if (serverSidePublic) null else savedToken
@@ -68,17 +72,21 @@ class AuthInterceptor @Inject constructor(
 
         if (response.code == 401 && token != null && explicitToken == null && !original.body.isSingleSend()) {
             val rejected = token
-            val fresh = runBlocking {
-                withTimeoutOrNull(SESSION_WAIT_MS) { webBridge.recoverSession(rejected) }
+            runBlocking {
+                withTimeoutOrNull(SESSION_WAIT_MS) { attempt { webBridge.recoverSession(rejected) } }
             }
-            if (fresh != null) {
-                token = fresh
+            val current = session.sessions.value.active
+            if (current?.id != owner?.id) return response
+            val replacement = current?.token?.takeIf { it != rejected }
+            if (replacement != null) {
+                token = replacement
                 response.close()
                 response = chain.proceed(build(id, token))
             }
         }
         if ((response.code == 401 || response.code == 403 && publicRead) && !original.body.isSingleSend()) {
             val fresh = runBlocking { withTimeoutOrNull(CLIENT_ID_WAIT_MS) { clientIdProvider.refresh(force = true) } }
+            if (session.userId != owner?.id) return response
             if (fresh != null && fresh != id) {
                 id = fresh
                 response.close()
@@ -92,9 +100,7 @@ class AuthInterceptor @Inject constructor(
         if (response.code == 401 && serverSidePublic && savedToken != null) {
             // Private or Go+ track: this one does need the session it was asked for.
             response.close()
-            response = chain.proceed(build(id, session.accessToken))
-        } else if (response.code == 401 && explicitToken == null && !publicRead) {
-            token?.let(session::requireSignIn)
+            response = chain.proceed(build(id, savedToken, withCookies = false))
         }
         return response
     }
@@ -105,8 +111,6 @@ class AuthInterceptor @Inject constructor(
         .map { it.trim() }
         .filterNot { it.startsWith("datadome=") }
         .joinToString("; ")
-
-    private fun isSoundCloud(host: String) = host == "soundcloud.com" || host.endsWith(".soundcloud.com")
 
     /**
      * A read that is worth retrying without the session. Never a write: an anonymous one is answered with a
@@ -133,7 +137,7 @@ class AuthInterceptor @Inject constructor(
 
         /** How long a request may wait for a `client_id` before going out without one. */
         const val CLIENT_ID_WAIT_MS = 6_000L
-        const val SESSION_WAIT_MS = 5_000L
+        const val SESSION_WAIT_MS = 20_000L
     }
 }
 
