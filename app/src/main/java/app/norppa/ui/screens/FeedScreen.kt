@@ -168,7 +168,7 @@ private fun FeedRow(
                     listOfNotNull(
                         post.artist?.username,
                         playlist?.let { "${if (it.isAlbum) "Album" else "Playlist"}, ${trackCountLabel(it.track_count)}" },
-                    ).joinToString("  ·  "),
+                    ).joinToString(", "),
                     style = quiet,
                     color = colors.onSurfaceVariant,
                     maxLines = 1,

@@ -79,9 +79,9 @@ data class ScrobbledPlay(
     val rejected: Boolean
         get() = deliveries.any { it.status == ScrobbleStatus.REFUSED || it.status == ScrobbleStatus.IGNORED }
 
-    /** "Last.fm sent · ListenBrainz waiting: no connection" */
+    /** "Last.fm sent, ListenBrainz waiting: no connection" */
     val summary: String
-        get() = deliveries.joinToString("  ·  ") { delivery ->
+        get() = deliveries.joinToString(", ") { delivery ->
             val status = when (delivery.status) {
                 ScrobbleStatus.SENT -> "sent"
                 ScrobbleStatus.WAITING -> "waiting"

@@ -50,7 +50,7 @@ fun BarChart(title: String, bars: List<ChartBar>, modifier: Modifier = Modifier)
             Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             shown?.let { at ->
                 Text(
-                    "${bars[at].name}  ·  ${countLabel(bars[at].value, "play")}",
+                    "${bars[at].name}, ${countLabel(bars[at].value, "play")}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )

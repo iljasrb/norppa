@@ -14,7 +14,7 @@ data class Signal(val bits: String? = null, val rateHz: Int? = null, val channel
         bits?.let { "$it PCM" },
         rateHz?.let(::rateLabel),
         channels?.let(::channelLabel),
-    ).joinToString(" · ").ifEmpty { null }
+    ).joinToString(", ").ifEmpty { null }
 }
 
 data class TrackReading(
@@ -115,7 +115,7 @@ private fun sourceStep(stats: AudioStats?, reading: AudioPathReading?, downloade
     )
     return PathStep(
         "Source",
-        listOfNotNull(codec, kbps?.let { "$it kbps" }).joinToString(" · ").ifEmpty { "SoundCloud" },
+        listOfNotNull(codec, kbps?.let { "$it kbps" }).joinToString(", ").ifEmpty { "SoundCloud" },
         listOf(
             "Format" to signal.label(),
             "Delivery" to if (downloaded) "Downloaded" else stats?.protocol,
@@ -137,7 +137,7 @@ private fun processingStep(reading: AudioPathReading, decoded: Signal): PathStep
     )
     return PathStep(
         "Processing",
-        if (details.isEmpty()) "None" else details.joinToString(" · ") { it.first },
+        if (details.isEmpty()) "None" else details.joinToString(", ") { it.first },
         details,
     )
 }

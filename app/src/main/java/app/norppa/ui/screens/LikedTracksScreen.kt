@@ -143,7 +143,7 @@ fun LikedTracksScreen(
         item {
             PageHeader(
                 title = "Liked tracks",
-                subtitle = "${trackCountLabel(tracks.size)}  ·  ${state.sort.label}",
+                subtitle = trackCountLabel(tracks.size),
                 onBack = onBack,
             ) {
                 Box {

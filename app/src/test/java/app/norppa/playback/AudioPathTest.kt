@@ -46,9 +46,9 @@ class AudioPathTest {
             listOf("Source", "Decoder", "Processing", "Player output", "Android mixer", "Output"),
             path.map { it.stage },
         )
-        assertEquals("AAC-LC · 160 kbps", path.first().summary)
+        assertEquals("AAC-LC, 160 kbps", path.first().summary)
         assertEquals("HLS", path.first().detail("Delivery"))
-        assertEquals("16-bit PCM · 44.1 kHz · Stereo", path.stage("Decoder").summary)
+        assertEquals("16-bit PCM, 44.1 kHz, Stereo", path.stage("Decoder").summary)
         assertEquals("None", path.stage("Processing").summary)
         assertEquals("44.1 kHz to 48 kHz", path.stage("Android mixer").detail("Resampling"))
         assertEquals("Headphones", path.last().summary)
@@ -57,7 +57,7 @@ class AudioPathTest {
     @Test
     fun onlyProcessingThatHappensIsListed() {
         val step = localPath(null, reading.copy(trimStart = 1_024, volume = 0.5f), false).stage("Processing")
-        assertEquals("Gapless trim · Volume", step.summary)
+        assertEquals("Gapless trim, Volume", step.summary)
         assertEquals("1,024 + 0 samples", step.detail("Gapless trim"))
         assertEquals("50%", step.detail("Volume"))
     }

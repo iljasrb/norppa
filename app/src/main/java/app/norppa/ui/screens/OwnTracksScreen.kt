@@ -3,6 +3,7 @@ package app.norppa.ui.screens
 import app.norppa.ui.components.SearchField
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -85,7 +86,9 @@ class OwnTracksViewModel @Inject constructor(
 fun OwnTracksScreen(onBack: () -> Unit, viewModel: OwnTracksViewModel = hiltViewModel()) {
     var query by rememberSaveable { mutableStateOf("") }
     val loaded by viewModel.tracks.collectAsStateWithLifecycle()
-    val tracks = loaded.orEmpty().filter { it.matchesSearch(query) }
+    val tracks = remember(loaded, query) {
+        if (query.isBlank()) loaded.orEmpty() else loaded.orEmpty().filter { it.matchesSearch(query) }
+    }
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
     val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
@@ -98,10 +101,7 @@ fun OwnTracksScreen(onBack: () -> Unit, viewModel: OwnTracksViewModel = hiltView
         item {
             PageHeader(
                 title = viewModel.mix?.title ?: tag?.let { "#$it" },
-                subtitle = listOfNotNull(
-                    loaded?.let { trackCountLabel(it.size) },
-                    viewModel.mix.let { if (it == null) "Liked or played by you" else it.description },
-                ).joinToString("  ·  "),
+                subtitle = loaded?.let { trackCountLabel(it.size) },
                 onBack = onBack,
             ) {
                 if (tag != null) {
