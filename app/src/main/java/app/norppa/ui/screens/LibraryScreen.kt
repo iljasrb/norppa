@@ -73,6 +73,7 @@ import app.norppa.ui.theme.Dimens
 @Composable
 fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val local by viewModel.devicePlaylists.collectAsStateWithLifecycle(emptyList())
     val downloads by viewModel.downloadCovers.collectAsStateWithLifecycle()
     val mixes by viewModel.mixes.collectAsStateWithLifecycle()
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
@@ -185,8 +186,8 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
             CollectionGrid {
                 tile(
                     title = "Playlists",
-                    count = state.playlistCount.takeIf { state.signedIn },
-                    covers = state.playlistCovers,
+                    count = if (state.signedIn) state.playlistCount?.plus(local.size) else local.size,
+                    covers = (state.playlistCovers + local.mapNotNull { it.artwork_url }).take(4),
                     icon = Icons.AutoMirrored.Filled.QueueMusic,
                     onClick = actions.openPlaylists,
                 )

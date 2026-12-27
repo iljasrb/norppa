@@ -5,11 +5,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Album
-import androidx.compose.ui.semantics.contentDescription
 import app.norppa.ui.components.CollapsingHead
 import app.norppa.ui.components.isWide
 import app.norppa.ui.components.playlistCover
 import app.norppa.ui.components.rememberHeadState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,6 +84,8 @@ fun PlaylistScreen(
     val signedIn by LocalSession.current.loggedIn.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
     val playlist = state.playlist
+    val onDevice = viewModel.onDevice
+    val export = if (onDevice) rememberPlaylistExport(viewModel.playlistKey, playlist?.title.orEmpty()) else null
     var editMenu by remember { mutableStateOf(false) }
     var repostMenu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
@@ -107,7 +109,7 @@ fun PlaylistScreen(
         AlertDialog(
             onDismissRequest = { confirmingDelete = false },
             title = { Text("Delete this playlist?") },
-            text = { Text("It is removed from your SoundCloud account. The tracks themselves stay.") },
+            text = { Text(if (onDevice) "This removes the playlist for everyone using Norppa on this device. The tracks stay." else "It is removed from your SoundCloud account. The tracks themselves stay.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -122,7 +124,7 @@ fun PlaylistScreen(
     if (state.failed) {
         AlertDialog(
             onDismissRequest = { viewModel.dismissFailure() },
-            title = { Text("SoundCloud refused that change") },
+            title = { Text(if (onDevice) "Could not save changes" else "SoundCloud refused that change") },
             text = { Text("Try again.") },
             confirmButton = {
                 TextButton(onClick = { viewModel.dismissFailure() }) { Text("OK") }
@@ -132,7 +134,9 @@ fun PlaylistScreen(
 
     val list = rememberLazyListState()
     // Many playlists have no cover of their own and go by their first track's.
-    val visible = state.tracks.filter { it.matchesSearch(query) }
+    val visible = remember(state.tracks, query) {
+        if (query.isBlank()) state.tracks else state.tracks.filter { it.matchesSearch(query) }
+    }
     val cover = playlist?.artwork_url ?: state.tracks.firstOrNull()?.artwork_url
     fun play(tracks: List<Track>, index: Int = 0) {
         if (playlist != null) actions.playFrom(playlist, tracks, index)
@@ -141,6 +145,11 @@ fun PlaylistScreen(
     val coverSize = if (wide) Dimens.pageCoverWide else Dimens.pageCover
     val head = rememberHeadState(list, coverSize)
     val album = playlist?.isAlbum == true
+    val places = remember(album, state.tracks, query.isBlank()) {
+        if (album && query.isNotBlank()) state.tracks.withIndex().associate { it.value.id to it.index + 1 }
+        else emptyMap()
+    }
+    val length = remember(state.tracks) { state.tracks.sumOf { it.duration } }
     // Your own playlist is read from the list you can edit, so a removal shows up
     // immediately instead of leaving the fetched count stale.
     val count = if (state.owned) state.tracks.size
@@ -157,6 +166,16 @@ fun PlaylistScreen(
             )
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 36.dp)) {
                 val by = playlist?.user?.takeIf { it.username.isNotBlank() }
+                if (onDevice || playlist?.isPrivate == true) {
+                    Text(
+                        if (onDevice) "Local" else "Private",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
                 if (by != null) {
                     Text(
                         by.username,
@@ -168,18 +187,16 @@ fun PlaylistScreen(
                             .weight(1f, fill = false)
                             .clip(CircleShape)
                             .clickable(enabled = by.id > 0, onClickLabel = "Open profile") { actions.openArtist(by.id) }
-                            .padding(horizontal = if (wide) 0.dp else 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                     )
                 }
-                val length = state.tracks.sumOf { it.duration }
                 if (playlist != null) {
                     Text(
-                        (if (by != null && wide) "  ·  " else "") +
-                            if (length >= 60_000) formatListened(length) else trackCountLabel(count),
+                        if (length >= 60_000) "${trackCountLabel(count)}, ${formatListened(length)}" else trackCountLabel(count),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        modifier = Modifier.semantics { contentDescription = "${trackCountLabel(count)}, ${formatListened(length)}" },
+                        modifier = Modifier.padding(start = 8.dp),
                     )
                 }
             }
@@ -213,7 +230,7 @@ fun PlaylistScreen(
                 ) { words(Alignment.CenterHorizontally) }
             }
         }
-        item(key = "search") { SearchField(query, "Search tracks", { query = it }) }
+        if (state.tracks.isNotEmpty()) item(key = "search") { SearchField(query, "Search tracks", { query = it }) }
         when {
             state.loading -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
             state.tracks.isEmpty() -> item { EmptyState(if (playlist == null) "This playlist could not be loaded" else "This playlist is empty") }
@@ -226,11 +243,17 @@ fun PlaylistScreen(
                     isPlaying = playbackState.isPlaying,
                     onClick = { play(visible, index) },
                     plays = false,
-                    place = if (album) state.tracks.indexOf(track) + 1 else null,
+                    place = if (album) places[track.id] ?: (index + 1) else null,
                     // An album's own act is named once, at the top.
                     byline = !album || track.user?.id != playlist?.user?.id,
                     trailing = if (state.owned) {
-                        { RowMenu(onRemove = { viewModel.removeTrack(track) }) }
+                        {
+                            RowMenu(
+                                onRemove = { viewModel.removeTrack(track) },
+                                up = if (onDevice && query.isBlank() && index > 0) ({ viewModel.move(track, -1) }) else null,
+                                down = if (onDevice && query.isBlank() && index < visible.lastIndex) ({ viewModel.move(track, 1) }) else null,
+                            )
+                        }
                     } else {
                         null
                     },
@@ -267,7 +290,7 @@ fun PlaylistScreen(
             // Reposting is not editing: the menu is offered for any playlist or album this page
             // can show, while rename/private/delete stay with the owner's own list. Guests get
             // no repost button — the write needs an account, so it is not drawn at all.
-            if (signedIn) {
+            if (signedIn && !onDevice) {
                 Box {
                     IconButton(onClick = { repostMenu = true }) {
                         Icon(Icons.Filled.Repeat, contentDescription = "Repost")
@@ -298,7 +321,10 @@ fun PlaylistScreen(
                                 renaming = true
                             },
                         )
-                        DropdownMenuItem(
+                        if (export != null) DropdownMenuItem(
+                            text = { Text("Export this playlist") },
+                            onClick = { editMenu = false; export() },
+                        ) else DropdownMenuItem(
                             text = { Text(if (playlist?.isPrivate == true) "Make public" else "Make private") },
                             onClick = {
                                 editMenu = false
@@ -318,9 +344,8 @@ fun PlaylistScreen(
     }
 }
 
-/** The per-row menu of an owned playlist: one action, but it needs a confirmable place to live. */
 @Composable
-private fun RowMenu(onRemove: () -> Unit) {
+private fun RowMenu(onRemove: () -> Unit, up: (() -> Unit)?, down: (() -> Unit)?) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
@@ -331,6 +356,8 @@ private fun RowMenu(onRemove: () -> Unit) {
             )
         }
         AppMenu(expanded = open, onDismiss = { open = false }) {
+            if (up != null) DropdownMenuItem(text = { Text("Move up") }, onClick = { open = false; up() })
+            if (down != null) DropdownMenuItem(text = { Text("Move down") }, onClick = { open = false; down() })
             DropdownMenuItem(
                 text = { Text("Remove from playlist") },
                 onClick = {

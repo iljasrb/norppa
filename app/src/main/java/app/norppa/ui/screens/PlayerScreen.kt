@@ -76,7 +76,7 @@ import app.norppa.data.model.TrackLinks
 import app.norppa.ui.LocalAppActions
 import app.norppa.ui.LocalPlayback
 import app.norppa.ui.LocalSession
-import app.norppa.ui.components.AddToPlaylistDialog
+import app.norppa.ui.components.AddToPlaylistSheet
 import app.norppa.ui.components.BackdropAnchor
 import app.norppa.ui.components.CastDeviceDialog
 import app.norppa.ui.components.CoverBackdrop
@@ -123,7 +123,6 @@ fun PlayerScreen(
     val repostBusy by viewModel.repostBusy.collectAsStateWithLifecycle()
     val coverBackdrop by viewModel.coverBackdrop.collectAsStateWithLifecycle()
     val signedIn by LocalSession.current.loggedIn.collectAsStateWithLifecycle()
-    val myPlaylists by viewModel.playlists.collectAsStateWithLifecycle()
     val downloadStatuses by viewModel.downloadStatuses.collectAsStateWithLifecycle()
     val pendingDownloads by viewModel.pendingDownloads.collectAsStateWithLifecycle()
     val castState by viewModel.castState.collectAsStateWithLifecycle()
@@ -268,19 +267,7 @@ fun PlayerScreen(
     }
 
     playlistTrack?.let { target ->
-        LaunchedEffect(target.id) { viewModel.loadPlaylists() }
-        AddToPlaylistDialog(
-            playlists = myPlaylists,
-            onDismiss = { playlistTrack = null },
-            onPick = { playlist ->
-                playlistTrack = null
-                viewModel.addToPlaylist(playlist.id, playlist.title, target)
-            },
-            onCreate = { title ->
-                playlistTrack = null
-                viewModel.createPlaylistWith(title, target)
-            },
-        )
+        AddToPlaylistSheet(target, onDismiss = { playlistTrack = null })
     }
 
     // A download leaves the app's world, so where it lands is asked per download: the picker opens
@@ -475,7 +462,7 @@ fun PlayerScreen(
             onShuffle = playback::toggleShuffle,
             repeatAll = state.repeatAll,
             onRepeat = playback::toggleRepeat,
-            onAddToPlaylist = if (signedIn) ({ playlistTrack = track }) else null,
+            onAddToPlaylist = { playlistTrack = track },
             onComments = { openComments(null) },
             commentCount = commentCount ?: 0L,
             download = downloadStatuses[track.id],

@@ -62,6 +62,7 @@ data class ShownMix(val mix: SmartMix, val tracks: Int, val covers: List<String?
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
+    device: app.norppa.data.repo.DevicePlaylists,
     private val library: LibraryRepository,
     private val music: MusicRepository,
     private val session: SessionStore,
@@ -70,6 +71,7 @@ class LibraryViewModel @Inject constructor(
     private val db: NorppaDb,
 ) : ViewModel() {
 
+    val devicePlaylists = device.playlists
     private val _state = MutableStateFlow(
         LibraryUiState(
             signedIn = session.accessToken != null,

@@ -51,7 +51,7 @@ fun PlaylistGrid(playlists: List<Playlist>, empty: String, bottom: Dp, onOpen: (
                 )
                 Text(
                     listOfNotNull(playlist.user?.username, trackCountLabel(playlist.track_count))
-                        .joinToString("  ·  "),
+                        .joinToString(", "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

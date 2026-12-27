@@ -73,7 +73,7 @@ import app.norppa.data.remote.SessionStore
 import app.norppa.data.repo.LinkTarget
 import app.norppa.data.stats.SmartMix
 import app.norppa.playback.PlaybackConnection
-import app.norppa.ui.components.AddToPlaylistDialog
+import app.norppa.ui.components.AddToPlaylistSheet
 import app.norppa.ui.components.BottomSheet
 import app.norppa.ui.components.BottomSheetState
 import app.norppa.ui.components.COLLAPSED_ANCHOR
@@ -194,7 +194,6 @@ fun AppRoot(
     var menuTrack by remember { mutableStateOf<Track?>(null) }
     var menuPlaylistTrack by remember { mutableStateOf<Track?>(null) }
     val menuViewModel: TrackMenuViewModel = hiltViewModel()
-    val menuPlaylists by menuViewModel.playlists.collectAsStateWithLifecycle()
     val menuLikedIds by menuViewModel.likedIds.collectAsStateWithLifecycle()
     val menuRepostedIds by menuViewModel.repostedIds.collectAsStateWithLifecycle()
     val menuBlockedIds by menuViewModel.blockedIds.collectAsStateWithLifecycle()
@@ -224,7 +223,7 @@ fun AppRoot(
             openProfileSection = { id, section -> nav.navigate("profile/$id/${section.route}") },
             openLiked = { openCollection("liked") },
             openHistory = { nav.navigate("history") },
-            openPlaylists = { openCollection("playlists") },
+            openPlaylists = { nav.navigate("playlists") { launchSingleTop = true } },
             openDownloads = { nav.navigate("downloads") },
             openFollowing = { openCollection("following") },
             openStats = { nav.navigate("stats") },
@@ -621,7 +620,7 @@ fun AppRoot(
                         menuTrack = null
                         playback.startTrackStation(target)
                     },
-                    // Write actions are hidden for guests, the same gate add-to-playlist uses;
+                    // Only account actions require sign-in.
                     // download and share are local or read-only, so they stay for everyone.
                     onLike = if (session.loggedIn.value) {
                         { menuTrack = null; menuViewModel.toggleLike(target) }
@@ -647,14 +646,9 @@ fun AppRoot(
                     onShare = TrackLinks.permalink(target)?.let { url ->
                         { menuTrack = null; shareLink(context, url, target.title) }
                     },
-                    onAddToPlaylist = if (session.loggedIn.value) {
-                        {
-                            menuTrack = null
-                            menuPlaylistTrack = target
-                            menuViewModel.loadPlaylists()
-                        }
-                    } else {
-                        null
+                    onAddToPlaylist = {
+                        menuTrack = null
+                        menuPlaylistTrack = target
                     },
                     onOpenArtist = target.user?.id?.takeIf { it != 0L }?.let { id ->
                         {
@@ -674,18 +668,7 @@ fun AppRoot(
             }
 
             menuPlaylistTrack?.let { target ->
-                AddToPlaylistDialog(
-                    playlists = menuPlaylists,
-                    onDismiss = { menuPlaylistTrack = null },
-                    onPick = { playlist ->
-                        menuPlaylistTrack = null
-                        menuViewModel.addToPlaylist(playlist, target)
-                    },
-                    onCreate = { title ->
-                        menuPlaylistTrack = null
-                        menuViewModel.createPlaylistWith(title, target)
-                    },
-                )
+                AddToPlaylistSheet(target, onDismiss = { menuPlaylistTrack = null })
             }
         }
         }

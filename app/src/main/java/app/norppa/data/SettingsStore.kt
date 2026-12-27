@@ -12,11 +12,26 @@ import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal enum class PlaylistSource { Local, SoundCloud, Liked }
+
 /** Behaviour switches that decide how a tap turns into a queue, and how a play turns into a scrobble. */
 @Singleton
 class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
 
     private val prefs = context.getSharedPreferences("norppa_settings", Context.MODE_PRIVATE)
+
+    internal fun playlistTab(writable: Boolean): PlaylistSource {
+        val saved = prefs.getString(if (writable) "playlist_destination" else "playlist_tab", null)
+        return PlaylistSource.entries.firstOrNull {
+            it.name == saved && (!writable || it != PlaylistSource.Liked)
+        } ?: PlaylistSource.Local
+    }
+
+    internal fun rememberPlaylistTab(tab: PlaylistSource) {
+        val changes = prefs.edit().putString("playlist_tab", tab.name)
+        if (tab != PlaylistSource.Liked) changes.putString("playlist_destination", tab.name)
+        changes.apply()
+    }
 
     private val _stationMode = MutableStateFlow(prefs.getBoolean(KEY_STATION, true))
 
