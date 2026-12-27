@@ -5,6 +5,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalContext
+import app.norppa.ui.components.openExternal
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -138,7 +142,7 @@ private fun Quiet(text: String) = Text(
 
 private enum class Mark { DECIDED, SOURCE, STEP, ASKING }
 
-private data class Stop(val mark: Mark, val label: String, val value: String)
+private data class Stop(val mark: Mark, val label: String, val value: String, val url: String? = null)
 
 /** The upload title, every piece of it in the order it was typed, and then the catalogue. */
 private fun stopsOf(trace: ScrobbleTrace): List<Stop> = buildList {
@@ -189,6 +193,7 @@ private fun stopsOf(trace: ScrobbleTrace): List<Stop> = buildList {
                 trace.wantsCatalogue -> "Not checked yet"
                 else -> "Not needed"
             },
+            url = verdict?.recordingUrl,
         ),
     )
 }
@@ -209,11 +214,18 @@ private fun Timeline(trace: ScrobbleTrace) {
 
 @Composable
 private fun TimelineRow(stop: Stop, first: Boolean, last: Boolean) {
+    val context = LocalContext.current
+    val link = stop.url?.let { url ->
+        Modifier.clickable(onClickLabel = "Open recording on MusicBrainz") {
+            if (!openExternal(context, url)) Toast.makeText(context, "Could not open browser", Toast.LENGTH_SHORT).show()
+        }.padding(vertical = 12.dp)
+    } ?: Modifier
     val rail = MaterialTheme.colorScheme.outlineVariant
     val accent = MaterialTheme.colorScheme.primary
     Row(
         Modifier
             .fillMaxWidth()
+            .then(link)
             .drawBehind {
                 val x = RailWidth.toPx() / 2
                 val centre = MarkCentre.toPx()
@@ -241,9 +253,9 @@ private fun TimelineRow(stop: Stop, first: Boolean, last: Boolean) {
         )
         Spacer(Modifier.width(12.dp))
         Text(
-            stop.value,
+            if (stop.url != null) "${stop.value} ↗" else stop.value,
             style = MaterialTheme.typography.bodyMedium,
-            color = if (stop.mark == Mark.STEP) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (stop.url != null) accent else if (stop.mark == Mark.STEP) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
