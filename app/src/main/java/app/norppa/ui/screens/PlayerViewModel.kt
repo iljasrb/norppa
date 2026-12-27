@@ -62,6 +62,9 @@ class PlayerViewModel @Inject constructor(
 
     val castState: StateFlow<CastState> = cast.state
 
+    val autoDj = settings.autoDj
+    fun setAutoDjEnabled(enabled: Boolean) = settings.setAutoDj(autoDj.value.copy(enabled = enabled))
+
     val coverBackdrop: StateFlow<Boolean> = settings.coverBackdrop
 
     /** The settings toggle; off hides the cast button and stops discovery. */

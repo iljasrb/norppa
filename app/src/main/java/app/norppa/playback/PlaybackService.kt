@@ -32,6 +32,10 @@ class PlaybackService : MediaSessionService() {
     @Inject lateinit var cast: CastManager
     @Inject lateinit var audioPath: AudioPathMonitor
 
+    @Inject lateinit var analysis: DjAnalysis
+    @Inject lateinit var settings: app.norppa.data.SettingsStore
+    @Inject lateinit var sleep: SleepTimer
+
     private var mediaSession: MediaSession? = null
     private var localPlayer: Player? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -39,14 +43,14 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         android.util.Log.i("NorppaPlayback", "service onCreate")
-        val player = ExoPlayer.Builder(this, audioPath.renderersFactory())
-            .setMediaSourceFactory(mediaSourceFactory)
+        val bus = DjBus { id, position -> analysis.continuation.set(id to position) }
+        val player = ExoPlayer.Builder(this, audioPath.renderersFactory(bus))
+            .setMediaSourceFactory(DjSourceFactory(mediaSourceFactory, bus))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                     .setUsage(C.USAGE_MEDIA)
-                    .build(),
-                /* handleAudioFocus = */ true,
+                    .build(), true,
             )
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -70,12 +74,16 @@ class PlaybackService : MediaSessionService() {
             .build()
         mediaSession = session
 
+        val casting = kotlinx.coroutines.flow.MutableStateFlow(cast.state.value.isConnected)
+        AutoDj(analysis, player, bus).start(scope, settings, sleep, casting)
+
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build())
 
         // The session fronts whichever player is making the sound. A first connection keeps the
         // local one until the receiver is up; moving between receivers keeps the remote one.
         scope.launch {
             cast.state.map { it.status }.distinctUntilChanged().collect { status ->
+                casting.value = status != CastConnectionStatus.DISCONNECTED
                 when (status) {
                     CastConnectionStatus.CONNECTED -> session.player = remote
                     CastConnectionStatus.DISCONNECTED -> session.player = local

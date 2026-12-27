@@ -437,9 +437,13 @@ fun AppRoot(
                 page("history") { HistoryScreen(onBack = { nav.popBackStack() }) }
                 page("playlists") { PlaylistsScreen(onBack = { nav.popBackStack() }) }
                 page("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
+                page("settings/dj") {
+                    app.norppa.ui.screens.AutoDjScreen(onBack = { nav.popBackStack() })
+                }
                 page("settings") {
                     SettingsScreen(
                         onBack = { nav.popBackStack() },
+                        onAutoDj = { nav.navigate("settings/dj") },
                         onScrobbling = { nav.navigate("scrobbling") },
                         onSignInAgain = if (signInRequired) {
                             { nav.navigate("reauth") { launchSingleTop = true } }

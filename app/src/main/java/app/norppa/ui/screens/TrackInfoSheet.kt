@@ -11,11 +11,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -42,6 +45,8 @@ internal fun TrackInfoSheet(
     track: Track,
     audioPath: List<PathStep>,
     audioLoading: Boolean,
+    djStatus: String?,
+    djProgress: StateFlow<Float?>,
     commentCount: Long?,
     scrobble: ScrobblePreview?,
     alternatives: List<Pair<String, String>>,
@@ -144,6 +149,16 @@ internal fun TrackInfoSheet(
                     },
                 ),
             )
+        }
+
+        if (djStatus != null) {
+            InfoSection("Auto DJ (Beta)") {
+                Text(djStatus, style = MaterialTheme.typography.bodyMedium)
+                val progress = djProgress.collectAsStateWithLifecycle()
+                if (progress.value != null) {
+                    LinearProgressIndicator(progress = { progress.value ?: 1f }, modifier = Modifier.fillMaxWidth())
+                }
+            }
         }
 
         val credits = listOf(
