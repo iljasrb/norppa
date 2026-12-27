@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Repeat
@@ -96,6 +97,7 @@ private fun TrackOptionsMenu(
     options: TrackOptions,
     /** Null while Track info has its own button. */
     onDetails: (() -> Unit)?,
+    onAdd: (() -> Unit)?,
 ) {
     @Composable
     fun Option(text: String, icon: ImageVector, enabled: Boolean = true, action: () -> Unit) = DropdownMenuItem(
@@ -120,6 +122,7 @@ private fun TrackOptionsMenu(
         options.onBlock?.let {
             Option(if (options.blocked) "Allow this artist again" else "Don’t play this artist", Icons.Filled.Block, action = it)
         }
+        onAdd?.let { Option("Add to playlist", Icons.AutoMirrored.Filled.PlaylistAdd, action = it) }
         onDetails?.let { Option("Track info", Icons.Filled.Info, action = it) }
     }
 }
@@ -145,6 +148,7 @@ internal fun TrackActions(
     onRemoveDownload: () -> Unit,
     onExportOriginal: () -> Unit,
     onDetails: () -> Unit,
+    onReview: (() -> Unit)?,
     options: TrackOptions,
 ) {
     val downloading = pendingDownload || download?.isActive == true
@@ -154,7 +158,9 @@ internal fun TrackActions(
 
     BoxWithConstraints(modifier.fillMaxWidth()) {
         // On a narrow screen Track info moves into the menu.
-        val showInfo = maxWidth >= ActionHeight * if (onAddToPlaylist != null) 7 else 6
+        val roomy = maxWidth >= ActionHeight * (if (onAddToPlaylist != null) 7 else 6)
+        val showInfo = roomy && onReview == null
+        val moveAdd = !roomy && onReview != null
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
@@ -247,13 +253,22 @@ internal fun TrackActions(
                 }
             }
 
-            onAddToPlaylist?.let { addToPlaylist ->
+            onAddToPlaylist?.takeUnless { moveAdd }?.let { addToPlaylist ->
                 ActionButton(label = "Add to playlist", onClick = addToPlaylist) {
                     Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(20.dp))
                 }
             }
 
-            if (showInfo) {
+            if (onReview != null) {
+                ActionButton(
+                    label = "Check artist or title",
+                    onClick = onReview,
+                    selected = true,
+                    widthShare = 1.25f,
+                ) {
+                    Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(26.dp))
+                }
+            } else if (showInfo) {
                 ActionButton(label = "Track info", onClick = onDetails) {
                     Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(20.dp))
                 }
@@ -264,7 +279,12 @@ internal fun TrackActions(
                 onClick = { moreMenu = true },
                 selected = options.sleep != null,
                 shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                menu = { TrackOptionsMenu(moreMenu, { moreMenu = false }, options, onDetails.takeUnless { showInfo }) },
+                menu = {
+                    TrackOptionsMenu(
+                        moreMenu, { moreMenu = false }, options,
+                        onDetails.takeUnless { showInfo }, onAddToPlaylist.takeIf { moveAdd },
+                    )
+                },
             ) {
                 if (options.repostBusy) {
                     BusyIndicator(20.dp)
@@ -335,6 +355,7 @@ private fun RowScope.ActionButton(
     shapes: ToggleButtonShapes = ButtonGroupDefaults.connectedMiddleButtonShapes(),
     selected: Boolean = false,
     toggles: Boolean = false,
+    widthShare: Float = 1f,
     haptic: Haptic = Haptic.PRESS,
     enabled: Boolean = true,
     menu: @Composable () -> Unit = {},
@@ -343,7 +364,7 @@ private fun RowScope.ActionButton(
     val haptics = rememberHaptics()
     val interaction = remember { MutableInteractionSource() }
     val held by interaction.collectIsHeldAsState()
-    val share by animateFloatAsState(if (held) 1.35f else 1f, Motion.fastSpatial(), label = "Action width")
+    val share by animateFloatAsState(if (held) 1.35f else widthShare, Motion.fastSpatial(), label = "Action width")
     Box(Modifier.weight(share)) {
         FilledTonalIconToggleButton(
             checked = selected,

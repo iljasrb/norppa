@@ -331,6 +331,11 @@ services store the same track at the same second once. The app keeps the newest 
 
 ## The player's info sheet
 
+When smart scrobbling changes the artist name, tapping it offers a People search and a link to the
+original uploader. An uncertain reading replaces the info button with an alert that opens the
+correction dialog. Track info remains in the More menu. Both paths offer alternate readings from
+`TrackNormalizer.alternatives`. Choosing a reading fills the fields and Save confirms the edit.
+
 The sheet shows the artist, the title and the version that a scrobble carries, and a button that opens the
 correction dialog. Below them is a timeline: the upload title, one step for each piece of it that the parser
 used (`ParseResult.chunks`), where the artist came from when the title did not name one, and MusicBrainz.

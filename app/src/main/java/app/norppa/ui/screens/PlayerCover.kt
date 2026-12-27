@@ -1,6 +1,5 @@
 package app.norppa.ui.screens
 
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.ui.unit.Dp
 import app.norppa.data.at
 import app.norppa.data.repo.at
@@ -34,7 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,7 +50,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -177,18 +176,16 @@ private fun HeartBurst(count: Int, modifier: Modifier) {
 /**
  * Title and artist: as smart scrobbling reads them if it is on, with what the upload says below.
  *
- * The change is one movement: the uploaded names shrink down into the small line and the read ones
- * come up where they were. Both lie in the same room, so nothing around them moves.
+ * Both credits share a fixed space while they slide and crossfade.
  */
 @Composable
 internal fun TrackMetadata(
     track: Track,
     smartNames: SmartNames?,
+    onSearchArtist: (String) -> Unit,
     onOpenArtist: (() -> Unit)?,
     /** For where there is little height: one line of title, and smaller. */
     small: Boolean,
-    /** Set when the names are a guess worth a look. */
-    onReview: (() -> Unit)?,
 ) {
     val uploaded = track.title to track.artist
     val read = smartNames?.let { it.title to it.artist }?.takeIf { it != uploaded }
@@ -215,11 +212,8 @@ internal fun TrackMetadata(
                 small,
                 onOpenArtist,
                 Modifier.graphicsLayer {
-                    alpha = (1f - change.value / 0.5f).coerceIn(0f, 1f)
-                    val scale = 1f - 0.4f * change.value
-                    scaleX = scale
-                    scaleY = scale
-                    transformOrigin = TransformOrigin(0.5f, 1f)
+                    alpha = 1f - change.value
+                    translationY = -change.value * 16.dp.toPx()
                 },
             )
         }
@@ -230,16 +224,41 @@ internal fun TrackMetadata(
                 AnimatedContent(
                     names,
                     modifier = Modifier.graphicsLayer {
-                        val shown = ((change.value - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                        val shown = change.value
                         alpha = shown
-                        translationY = (1f - shown) * -8.dp.toPx()
+                        translationY = (1f - shown) * 16.dp.toPx()
                     },
                     transitionSpec = {
                         ContentTransform(fadeIn(Motion.effects()), fadeOut(Motion.fastEffects()), sizeTransform = null)
                     },
                     contentAlignment = Alignment.BottomCenter,
                     label = "Reading",
-                ) { Names(it, small, onOpenArtist) }
+                ) { (title, artist) ->
+                    if (artist.equals(track.artist, ignoreCase = true)) {
+                        Names(title to artist, small, onOpenArtist)
+                    } else {
+                        var expanded by remember(artist) { mutableStateOf(false) }
+                        Box {
+                            Names(title to artist, small, { expanded = true }, actionLabel = "Artist options")
+                            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                                if (onOpenArtist != null) DropdownMenuItem(
+                                    text = { Text("Open ${track.artist}") },
+                                    onClick = {
+                                        expanded = false
+                                        onOpenArtist()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Search for $artist") },
+                                    onClick = {
+                                        expanded = false
+                                        onSearchArtist(artist)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
                 Text(
                     "${track.title} · ${track.artist}",
                     modifier = Modifier
@@ -247,10 +266,7 @@ internal fun TrackMetadata(
                         .padding(top = 2.dp)
                         .graphicsLayer {
                             alpha = ((change.value - 0.3f) / 0.5f).coerceIn(0f, 1f)
-                            val scale = 1f + 0.4f * (1f - change.value)
-                            scaleX = scale
-                            scaleY = scale
-                            transformOrigin = TransformOrigin(0.5f, 1f)
+                            translationY = (1f - change.value) * 8.dp.toPx()
                         }
                         .semantics { contentDescription = "Uploaded as ${track.title}, ${track.artist}" },
                     style = MaterialTheme.typography.labelMedium,
@@ -258,16 +274,6 @@ internal fun TrackMetadata(
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (onReview != null) {
-            IconButton(onClick = onReview, modifier = Modifier.align(Alignment.BottomEnd)) {
-                Icon(
-                    Icons.AutoMirrored.Filled.HelpOutline,
-                    contentDescription = "Unsure about artist or title. Check them",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -281,10 +287,11 @@ private fun Names(
     small: Boolean,
     onOpenArtist: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    actionLabel: String = "Open artist profile",
 ) {
     val (title, artist) = names
     val artistLink = if (onOpenArtist != null) {
-        Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Open artist profile", onClick = onOpenArtist)
+        Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = actionLabel, onClick = onOpenArtist)
     } else {
         Modifier
     }

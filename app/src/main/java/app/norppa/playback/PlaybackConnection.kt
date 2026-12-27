@@ -480,8 +480,14 @@ class PlaybackConnection @Inject constructor(
         }
     }
 
-    /** What the recommender or the listener added to a playlist's queue was not played from the playlist. */
-    private fun logPlay(track: Track) = playLog.started(track, source.takeIf { track.id in sourceIds })
+    private val _playNumber = MutableStateFlow(0L)
+    val playNumber = _playNumber.asStateFlow()
+
+    /** Keep playlist context only for tracks that came from the playlist itself. */
+    private fun logPlay(track: Track) {
+        _playNumber.value++
+        playLog.started(track, source.takeIf { track.id in sourceIds })
+    }
 
     // ---- queue ----
 
@@ -1169,10 +1175,10 @@ class PlaybackConnection @Inject constructor(
     fun canSkipToPrevious(): Boolean = queue.isNotEmpty() && (index > 0 || repeatAll)
 
     /** Back to the start of this track, or to the one before when it has only just begun. */
-    fun previous() {
+    fun previous(onSkip: () -> Unit = ::skipToPrevious) {
         val casting = cast.state.value
         val position = if (casting.isConnected) casting.positionMs else controller?.currentPosition ?: return
-        if (position > 3_000) seekTo(0) else skipToPrevious()
+        if (position > 3_000) seekTo(0) else onSkip()
     }
 
     /** The track before this one, however far into this one playback is. */

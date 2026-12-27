@@ -1,18 +1,12 @@
 package app.norppa.ui.theme
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import app.norppa.ui.components.rememberBlurredCover
 import kotlin.math.PI
@@ -21,7 +15,6 @@ import kotlin.math.cbrt
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.pow
-import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -117,19 +110,7 @@ internal fun ColorScheme.tinted(seed: CoverSeed, dark: Boolean): ColorScheme {
     )
 }
 
-private fun ColorScheme.towards(to: ColorScheme, share: Float) = to.copy(
-    primary = lerp(primary, to.primary, share), onPrimary = lerp(onPrimary, to.onPrimary, share),
-    primaryContainer = lerp(primaryContainer, to.primaryContainer, share),
-    onPrimaryContainer = lerp(onPrimaryContainer, to.onPrimaryContainer, share),
-    secondary = lerp(secondary, to.secondary, share), onSecondary = lerp(onSecondary, to.onSecondary, share),
-    secondaryContainer = lerp(secondaryContainer, to.secondaryContainer, share),
-    onSecondaryContainer = lerp(onSecondaryContainer, to.onSecondaryContainer, share),
-)
-
-/** Every step redraws whatever stands in the theme, and nobody can tell twelve from sixty. */
-private const val STEPS = 12
-
-/** Puts [content] in the colours of the cover at [url], and moves on to the next cover's softly. */
+/** Publish the theme once per cover. The controls animate their own accent colours locally. */
 @Composable
 fun CoverTheme(url: String?, enabled: Boolean, content: @Composable () -> Unit) {
     val base = MaterialTheme.colorScheme
@@ -146,20 +127,8 @@ fun CoverTheme(url: String?, enabled: Boolean, content: @Composable () -> Unit) 
     val target = remember(base, seed) {
         seed?.let { base.tinted(it, dark = base.surface.luminance() < 0.5f) } ?: base
     }
-    var from by remember { mutableStateOf(target) }
-    var to by remember { mutableStateOf(target) }
-    val share = remember { Animatable(1f) }
-    val step by remember { derivedStateOf { (share.value * STEPS).roundToInt() } }
-    LaunchedEffect(target) {
-        if (target === to) return@LaunchedEffect
-        from = from.towards(to, share.value)
-        share.snapTo(0f)
-        to = target
-        share.animateTo(1f, Motion.slowEffects())
-    }
-    val scheme = remember(from, to, step) { if (step >= STEPS) to else from.towards(to, step.toFloat() / STEPS) }
     MaterialTheme(
-        colorScheme = scheme,
+        colorScheme = target,
         typography = MaterialTheme.typography,
         shapes = MaterialTheme.shapes,
         motionScheme = MaterialTheme.motionScheme,

@@ -56,7 +56,7 @@ object Motion {
     /** Words change by rising into place. */
     fun words(): ContentTransform = ContentTransform(
         targetContentEnter = fadeIn(effects()) + slideInVertically(spatial()) { it / 3 },
-        initialContentExit = fadeOut(fastEffects()) + slideOutVertically(spatial()) { -it / 4 },
+        initialContentExit = fadeOut(effects()) + slideOutVertically(spatial()) { -it / 3 },
         sizeTransform = SizeTransform(clip = false),
     )
 

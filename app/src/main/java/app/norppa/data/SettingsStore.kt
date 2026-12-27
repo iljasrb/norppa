@@ -31,6 +31,14 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
     /** On (default): a playlist or the liked list keeps playing into similar sounds when it runs out. */
     val continueAfterQueue: StateFlow<Boolean> = _continueAfterQueue.asStateFlow()
 
+    private val _haptics = MutableStateFlow(prefs.getBoolean(KEY_HAPTICS, true))
+    val haptics = _haptics.asStateFlow()
+
+    fun setHaptics(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HAPTICS, enabled).apply()
+        _haptics.value = enabled
+    }
+
     private val _deviceRecents = MutableStateFlow(prefs.getBoolean(KEY_DEVICE_RECENTS, true))
 
     /**
@@ -264,6 +272,7 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         const val KEY_DEVICE_RECENTS = "device_recents"
         const val KEY_SEPARATE_DOWNLOADS = "separate_downloads"
         const val KEY_SCROBBLING = "scrobbling_enabled"
+        const val KEY_HAPTICS = "haptics"
         const val KEY_NOW_PLAYING = "scrobble_now_playing"
         const val KEY_SCROBBLE_PERCENT = "scrobble_percent"
         const val KEY_SCROBBLE_CAP = "scrobble_cap_minutes"

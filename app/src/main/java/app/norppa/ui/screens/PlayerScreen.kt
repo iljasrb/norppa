@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.unit.Dp
 import app.norppa.data.at
 import app.norppa.data.repo.at
@@ -15,6 +16,10 @@ import app.norppa.ui.components.isWide
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -87,6 +92,8 @@ import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -181,7 +188,12 @@ fun PlayerScreen(
         val audioPath by remember(track.id) { viewModel.audioPath(track.id) }
             .collectAsStateWithLifecycle(emptyList())
         ModalBottomSheet(onDismissRequest = { showDetails = false }, sheetState = detailsState) {
+            val source = part?.first ?: track
+            val variants by produceState(emptyList<Pair<String, String>>(), source) {
+                value = extras.otherReadings(source)
+            }
             TrackInfoSheet(
+                alternatives = variants,
                 track = track,
                 audioPath = audioPath,
                 audioLoading = state.preparing || state.buffering,
@@ -216,6 +228,17 @@ fun PlayerScreen(
         )
     }
     val reading = scrobblePreview?.takeIf { it.first == track?.id }?.second
+    val needsReview = reading?.doubtful == true && reading.connected
+    val playNumber by playback.playNumber.collectAsStateWithLifecycle()
+    var alerted by rememberSaveable { mutableStateOf(-1L) }
+    val alertHaptics = rememberHaptics()
+    LaunchedEffect(open, needsReview, playNumber) {
+        if (open && needsReview && playNumber > 0 && alerted != playNumber) {
+            kotlinx.coroutines.delay(240)
+            alerted = playNumber
+            alertHaptics(Haptic.UNSURE)
+        }
+    }
     if (reviewing && track != null && reading != null) {
         val others by produceState(emptyList<Pair<String, String>>(), track.id) { value = extras.otherReadings(track) }
         FixDialog(
@@ -367,15 +390,33 @@ fun PlayerScreen(
             },
         )
     }
+    val tracks = state.neighbours() ?: Neighbours(null, track, null)
+    val strip = rememberTrackStripState()
+    val skipScope = rememberCoroutineScope()
+    val skipLock = remember { Mutex() }
+    fun skipWithCover(direction: Int, action: () -> Unit) {
+        skipScope.launch {
+            // Rapid taps advance in order, using the neighbours after each completed switch.
+            skipLock.withLock {
+                val current = playback.state.value.neighbours() ?: return@withLock
+                val neighbour = if (direction > 0) current.previous else current.next
+                if (pane != PlayerPane.TRACK || neighbour == null || neighbour.id == current.current.id) {
+                    action()
+                } else {
+                    strip.slide(current.current.id, direction, skip = action)
+                }
+            }
+        }
+    }
     val transportRow: @Composable () -> Unit = {
         TransportGroup(
             playWhenReady = state.playWhenReady,
             buffering = state.buffering || state.preparing,
             liked = track.id in likedIds,
-            onPrevious = playback::previous,
+            onPrevious = { playback.previous { skipWithCover(1, playback::skipToPrevious) } },
             onToggle = playback::togglePlayPause,
             onLike = { viewModel.toggleLike(track) },
-            onNext = playback::next,
+            onNext = { skipWithCover(-1, playback::next) },
             showLike = signedIn,
             modifier = Modifier.risesWithSheet(56.dp).fillMaxWidth().padding(horizontal = PlayerMargin),
         )
@@ -403,7 +444,13 @@ fun PlayerScreen(
         onBlock = track.user?.id?.takeIf { it != 0L }?.let { { menuViewModel.toggleBlocked(track) } },
     )
     val backdropAnchor = remember { BackdropAnchor() }
-    if (coverBackdrop) CoverBackdrop(track.artwork_url, backdropAnchor, dimmed = pane != PlayerPane.TRACK || isWide())
+    if (coverBackdrop) {
+        CoverBackdrop(
+            strip.facing(tracks).artwork_url, backdropAnchor,
+            dimmed = pane != PlayerPane.TRACK || isWide(),
+            next = tracks.next?.artwork_url,
+        )
+    }
 
     val openComments: (Comment?) -> Unit = { focus ->
         showComments = true
@@ -439,11 +486,10 @@ fun PlayerScreen(
             onRemoveDownload = { viewModel.removeDownload(track.id) },
             onExportOriginal = { viewModel.exportOriginal(track) },
             onDetails = { showDetails = true },
+            onReview = if (needsReview) ({ reviewing = true }) else null,
             options = options,
         )
     }
-    val tracks = state.neighbours() ?: Neighbours(null, track, null)
-    val strip = rememberTrackStripState()
     val cover: @Composable (Modifier, Boolean, Dp) -> Unit = { modifier, onBackdrop, height ->
         CoverStage(
             modifier = modifier,
@@ -461,21 +507,28 @@ fun PlayerScreen(
             onNext = playback::next,
         )
     }
+    val facing = strip.facing(tracks)
     val words: @Composable (Boolean) -> Unit = { small ->
         // Switches while the cover is still held, at the point where letting go would change the track.
         AnimatedContent(
-            targetState = strip.facing(tracks),
+            targetState = facing,
             contentKey = { Triple(it.id, it.title, it.artist) },
             modifier = Modifier.risesWithSheet(28.dp).fillMaxWidth().padding(horizontal = PlayerMargin),
-            transitionSpec = { Motion.words() },
+            contentAlignment = Alignment.BottomCenter,
+            transitionSpec = {
+                ContentTransform(fadeIn(tween(190)), fadeOut(tween(190)), sizeTransform = null)
+            },
             label = "title",
         ) { shown ->
             TrackMetadata(
                 track = shown,
                 smartNames = smartNames?.takeIf { it.trackId == shown.id },
+                onSearchArtist = { name ->
+                    actions.search(SearchRequest(name, SearchCategory.PEOPLE))
+                    onBack()
+                },
                 onOpenArtist = options.onOpenArtist.takeIf { shown.id == track.id },
                 small = small,
-                onReview = if (reading?.doubtful == true && reading.connected && shown.id == track.id) ({ reviewing = true }) else null,
             )
         }
     }
@@ -504,8 +557,7 @@ fun PlayerScreen(
     val paneChange: AnimatedContentTransitionScope<PlayerPane>.() -> ContentTransform = {
         Motion.pane(if (targetState > initialState) paneDirection else -paneDirection)
     }
-    // Only where it can be needed: a track without comments keeps the room for its cover.
-    val roomForComments = timedComments && (track.comment_count ?: 0L) > 0L
+    val roomForComments = timedComments && (facing.comment_count ?: 0L) > 0L
 
     BoxWithConstraints(
         Modifier
@@ -582,8 +634,24 @@ fun PlayerScreen(
                                 // Only for a pane that scrolls; otherwise the cover takes all the room the rest leaves.
                                 val cap = if (scrollTrack) LocalConfiguration.current.screenHeightDp.dp * 0.42f else CoverSizeMax
                                 cover(Modifier.fillMaxWidth().then(if (scrollTrack) Modifier else Modifier.weight(1f)), true, cap)
-                                words(false)
-                                if (roomForComments) bubble(Modifier)
+                                // Keep the cover constraints steady. Move only the title layer,
+                                // starting as soon as the strip faces the next track.
+                                val slot = if (timedComments) CommentBubbleHeight + PlayerSectionGap else 0.dp
+                                val shift = animateFloatAsState(
+                                    if (roomForComments) 0f else 1f,
+                                    tween(190),
+                                    label = "Title position",
+                                )
+                                Box(Modifier.fillMaxWidth()) {
+                                    Box(Modifier.padding(bottom = slot).graphicsLayer {
+                                        translationY = slot.toPx() * shift.value
+                                    }) { words(false) }
+                                    if (roomForComments && facing.id == track.id) {
+                                        bubble(Modifier.align(Alignment.BottomCenter).graphicsLayer {
+                                            alpha = 1f - shift.value
+                                        })
+                                    }
+                                }
                             }
                         }
                     }
@@ -636,6 +704,7 @@ internal val CoverCorner = 24.dp
 private val PlayerSectionGap = 12.dp
 internal val PlayerMargin = 16.dp
 internal val SeekGap = 16.dp
+internal val CommentBubbleHeight = 36.dp
 
 /** What the middle of the player shows. */
 internal enum class PlayerPane(val label: String, val icon: ImageVector) {

@@ -1,6 +1,7 @@
 package app.norppa.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -66,12 +67,47 @@ class TrackStripState internal constructor() {
     /** Which way letting go now would change the track: 1 back, -1 forward, 0 not at all. */
     internal var aim by mutableIntStateOf(0)
 
-    /** The track a drag has got to, before it is the one playing. */
-    fun facing(tracks: Neighbours): Track = when (aim) {
-        1 -> tracks.previous
-        -1 -> tracks.next
-        else -> null
-    } ?: tracks.current
+    internal var origin by mutableStateOf<Long?>(null)
+
+    /** Finish moving the already composed covers before playback publishes a new queue position. */
+    internal suspend fun slide(before: Long, direction: Int, velocity: Float? = null, skip: () -> Unit) {
+        if (leaving) return
+        leaving = true
+        origin = before
+        aim = direction
+        val target = direction * width.toFloat()
+        if (velocity == null) {
+            offset.animateTo(target, tween(220))
+        } else {
+            offset.animateTo(target, Motion.fastEffects(), velocity)
+        }
+        // Let Compose draw the last frame before committing the player change.
+        androidx.compose.runtime.withFrameNanos { }
+        if (!leaving || origin != before) return
+        skip()
+        // The new track clears leaving. If the stream fails to resolve, return to the old cover.
+        val landed = withTimeoutOrNull(6_000) {
+            snapshotFlow { leaving }.first { !it }
+            true
+        }
+        if (landed == null) {
+            if (origin == before) {
+                leaving = false
+                aim = 0
+                offset.animateTo(0f, Motion.spatial())
+            }
+        }
+    }
+
+    /** The swipe belongs to the old queue position until the strip catches up. */
+    fun facing(tracks: Neighbours): Track {
+        if (origin != tracks.current.id) return tracks.current
+        return when (aim) {
+            1 -> tracks.previous
+            -1 -> tracks.next
+            else -> null
+        } ?: tracks.current
+    }
 }
 
 @Composable
@@ -114,7 +150,7 @@ fun TrackStrip(
                 else -> 0f
             }
             // The swipe has already brought a known neighbour to the middle.
-            val arrived = state.leaving && (before.next?.id == currentId || before.previous?.id == currentId)
+            val arrived = state.leaving && state.facing(before).id == currentId
             state.landing = if (arrived) 0f else direction
             state.aim = 0
         }
@@ -135,6 +171,7 @@ fun TrackStrip(
         val line = state.width * FAR
         // Felt on the way over the line, where letting go starts to change the track.
         if (allowed && abs(to) > line && abs(from) <= line) haptics(Haptic.ARMED)
+        state.origin = now.current.id
         state.aim = if (allowed && abs(to) > line) sign(to).toInt() else 0
         scope.launch { state.offset.snapTo(to) }
     }
@@ -150,18 +187,9 @@ fun TrackStrip(
             state.offset.animateTo(0f, Motion.spatial(), velocity)
             return@launch
         }
-        val before = now.current.id
-        state.leaving = true
-        state.aim = direction
-        haptics(if (direction > 0) Haptic.PREVIOUS else Haptic.NEXT)
-        state.offset.animateTo(direction * state.width.toFloat(), Motion.fastEffects(), velocity)
-        if (direction > 0) previous() else next()
-        // Resolving a stream can take a while; if nothing comes of it, go back to what is playing.
-        val changed = withTimeoutOrNull(6_000) { snapshotFlow { now.current.id }.first { it != before } }
-        if (changed == null) {
-            state.leaving = false
-            state.aim = 0
-            state.offset.animateTo(0f, Motion.spatial())
+        haptics(if (direction > 0) Haptic.SWIPE_PREVIOUS else Haptic.SWIPE_NEXT)
+        state.slide(now.current.id, direction, velocity) {
+            if (direction > 0) previous() else next()
         }
     }
 

@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Collections
 import java.util.LinkedHashSet
 import javax.inject.Inject
@@ -191,9 +192,13 @@ class Scrobbler @Inject constructor(
      * scrobbled at all (no usable artist or title) answers null, and the sheet then says nothing.
      */
     suspend fun preview(track: Track): ScrobblePreview? {
-        val audio = composer.compose(track, startedAt = 0, allowNetwork = false) ?: return null
         val smart = settings.smartScrobble.value && settings.scrobblingEnabled.value
-        val trace = if (smart) smartScrobble.trace(track) else null
+        val (audio, trace, parts) = withContext(Dispatchers.Default) {
+            val audio = composer.compose(track, startedAt = 0, allowNetwork = false) ?: return@withContext null
+            val trace = if (smart) smartScrobble.trace(track) else null
+            val parts = if (settings.scrobbleChapters.value) chapterTracks(track).count { it.second != null } else 0
+            Triple(audio, trace, parts)
+        } ?: return null
         val asking = trace != null && askQuietly(track, trace)
         val asks = trace?.wantsCatalogue == true
         return ScrobblePreview(
@@ -208,7 +213,7 @@ class Scrobbler @Inject constructor(
             connected = accounts.accounts.value.any { it.enabled && it.connected },
             leadArtist = audio.leadArtist,
             doubtful = smart && audio.doubtful && trace?.corrected != true,
-            chapters = if (settings.scrobbleChapters.value) chapterTracks(track).count { it.second != null } else 0,
+            chapters = parts,
         )
     }
 

@@ -27,6 +27,8 @@ import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.WebBridge
 import app.norppa.playback.PlaybackConnection
 import app.norppa.ui.AppRoot
+import app.norppa.data.SettingsStore
+import app.norppa.ui.components.LocalHapticsEnabled
 import app.norppa.data.remote.ChallengeGate
 import app.norppa.ui.ChallengeSheet
 import app.norppa.ui.LocalPlayback
@@ -41,6 +43,7 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+    @Inject lateinit var settings: SettingsStore
     @Inject lateinit var playback: PlaybackConnection
     @Inject lateinit var webBridge: WebBridge
     @Inject lateinit var session: SessionStore
@@ -87,6 +90,7 @@ class MainActivity : ComponentActivity() {
             // said once, in one line, instead of a button that silently does nothing.
             val writeState by challengeGate.readOnly.collectAsStateWithLifecycle()
             CompositionLocalProvider(
+                LocalHapticsEnabled provides settings.haptics,
                 LocalPlayback provides playback,
                 LocalSession provides session,
             ) {

@@ -44,6 +44,7 @@ internal fun TrackInfoSheet(
     audioLoading: Boolean,
     commentCount: Long?,
     scrobble: ScrobblePreview?,
+    alternatives: List<Pair<String, String>>,
     onCorrect: (Track, String, String) -> Unit,
     onForget: (Long) -> Unit,
 ) {
@@ -112,6 +113,7 @@ internal fun TrackInfoSheet(
             if (scrobble != null) {
                 ScrobbleInfo(
                     preview = scrobble,
+                    alternatives = alternatives,
                     onCorrect = { artist, title -> onCorrect(track, artist, title) },
                     onForget = { onForget(track.id) },
                 )

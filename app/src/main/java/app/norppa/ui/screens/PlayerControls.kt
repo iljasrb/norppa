@@ -137,6 +137,7 @@ internal fun SeekBlock(
     ) {
         val haptics = rememberHaptics()
         // The value belongs to the player; the slider only reports where the finger wants it.
+        var lastDrag by remember { mutableStateOf(0f) }
         val slider = remember { SliderState() }
         slider.value = fraction
         Slider(
@@ -147,7 +148,10 @@ internal fun SeekBlock(
                 if (!seeking) {
                     seeking = true
                     haptics(Haptic.LIFT)
+                } else if (marks.any { (lastDrag < it) != (value < it) }) {
+                    haptics(Haptic.STEP)
                 }
+                lastDrag = value
                 onValueChange(value)
             },
             onValueChangeFinished = {
@@ -166,6 +170,7 @@ internal fun SeekBlock(
                     LinearWavyProgressIndicator(
                         progress = { (slider.value - halfGap).coerceAtLeast(0f) },
                         modifier = Modifier.fillMaxWidth().then(if (marks.isEmpty()) Modifier else Modifier.cutAt(marks)),
+                        color = animateColorAsState(MaterialTheme.colorScheme.primary, Motion.slowEffects()).value,
                         trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f),
                         gapSize = SeekGap,
                         amplitude = { if (playing && !seeking) 1f else 0f },
@@ -220,8 +225,8 @@ private val PaneColors: ToggleButtonColors
     @Composable get() = ToggleButtonDefaults.colors(
         containerColor = OverCover,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        checkedContainerColor = MaterialTheme.colorScheme.primary,
-        checkedContentColor = MaterialTheme.colorScheme.onPrimary,
+        checkedContainerColor = animateColorAsState(MaterialTheme.colorScheme.primary, Motion.slowEffects()).value,
+        checkedContentColor = animateColorAsState(MaterialTheme.colorScheme.onPrimary, Motion.slowEffects()).value,
     )
 
 // ---------------------------------------------------------------------------------------------
@@ -471,6 +476,10 @@ internal fun TransportGroup(
                     },
                     interactionSource = play,
                     modifier = Modifier.fillMaxSize().semantics { contentDescription = playLabel },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = animateColorAsState(MaterialTheme.colorScheme.primary, Motion.slowEffects()).value,
+                        contentColor = animateColorAsState(MaterialTheme.colorScheme.onPrimary, Motion.slowEffects()).value,
+                    ),
                     shape = RoundedCornerShape(centerCorner),
                     contentPadding = PaddingValues(horizontal = 4.dp),
                 ) {

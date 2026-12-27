@@ -1,6 +1,12 @@
 package app.norppa.ui.components
 
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.VibrationAttributes
+import android.os.Vibrator
+import android.provider.Settings
+import androidx.compose.runtime.staticCompositionLocalOf
+import kotlinx.coroutines.flow.StateFlow
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -34,8 +40,10 @@ enum class Haptic(private vararg val beats: Any) {
 
     PLAY(Tap.LIGHT, 65, Tap.FIRM),
     PAUSE(Tap.FIRM, 110, Tap.FAINT),
-    NEXT(Tap.FAINT, 55, Tap.LIGHT, 55, Tap.FIRM),
-    PREVIOUS(Tap.FIRM, 105, Tap.LIGHT, 55, Tap.FAINT),
+    NEXT(Tap.LIGHT, 75, Tap.FIRM),
+    PREVIOUS(Tap.FIRM, 110, Tap.LIGHT),
+    SWIPE_NEXT(Tap.FAINT, 55, Tap.LIGHT, 55, Tap.FIRM),
+    SWIPE_PREVIOUS(Tap.FIRM, 105, Tap.LIGHT, 55, Tap.FAINT),
 
     ON(Tap.LIGHT, 85, Tap.FIRM),
     OFF(Tap.FIRM, 110, Tap.LIGHT),
@@ -46,6 +54,7 @@ enum class Haptic(private vararg val beats: Any) {
 
     /** An ordinary button. */
     PRESS(Tap.LIGHT),
+    UNSURE(Tap.LIGHT, 110, Tap.LIGHT),
     /** One step of many: a tab, a stepper, a row passed while dragging. */
     STEP(Tap.FAINT),
 
@@ -56,14 +65,19 @@ enum class Haptic(private vararg val beats: Any) {
     REMOVED(Tap.LIGHT, 55, Tap.FAINT, 85, Tap.HEAVY),
     ;
 
-    internal suspend fun play(view: View, tapped: (length: Long) -> Unit) {
+    internal suspend fun play(tap: (constant: Int, scale: Float, length: Long) -> Unit) {
         // Written as tap, pause, tap, pause, tap.
         for (beat in beats) {
             when (beat) {
                 is Int -> delay(beat.toLong())
                 is Tap -> {
-                    view.performHapticFeedback(beat.constant)
-                    tapped(beat.length)
+                    val scale = when (beat) {
+                        Tap.FAINT -> 0.18f
+                        Tap.LIGHT -> 0.35f
+                        Tap.FIRM -> 0.65f
+                        Tap.HEAVY -> 1f
+                    }
+                    tap(beat.constant, scale, beat.length)
                 }
             }
         }
@@ -71,7 +85,39 @@ enum class Haptic(private vararg val beats: Any) {
 }
 
 /** Plays one [Haptic] at a time: a new one cuts off the end of the last, but not in the middle of a tap. */
-class Haptics internal constructor(private val view: View, private val scope: CoroutineScope) {
+class Haptics internal constructor(
+    private val view: View,
+    private val scope: CoroutineScope,
+    private val enabled: StateFlow<Boolean>?,
+) {
+    private val motor by lazy {
+        if (Build.VERSION.SDK_INT >= 31) {
+            view.context.getSystemService(Vibrator::class.java)?.takeIf {
+                it.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)
+            }
+        } else null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun tap(constant: Int, scale: Float) {
+        if (enabled?.value == false || !view.isShown || !view.isHapticFeedbackEnabled) return
+        val vibrator = motor
+        if (Build.VERSION.SDK_INT < 31 || vibrator == null) {
+            view.performHapticFeedback(constant)
+            return
+        }
+        if (Settings.System.getInt(view.context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) return
+        val effect = VibrationEffect.startComposition()
+            .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, scale)
+            .compose()
+        if (Build.VERSION.SDK_INT >= 33) {
+            vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+        } else {
+            vibrator.vibrate(effect, android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build())
+        }
+    }
+
     private var playing: Job? = null
     private var quietAt = 0L
 
@@ -79,15 +125,20 @@ class Haptics internal constructor(private val view: View, private val scope: Co
         playing?.cancel()
         playing = scope.launch {
             delay(quietAt - SystemClock.uptimeMillis())
-            haptic.play(view) { length -> quietAt = SystemClock.uptimeMillis() + length }
+            haptic.play { constant, scale, length ->
+                tap(constant, scale)
+                quietAt = SystemClock.uptimeMillis() + length
+            }
         }
     }
 }
 
-/** Goes through the system's touch feedback, so the phone's own setting for it applies. */
+internal val LocalHapticsEnabled = staticCompositionLocalOf<StateFlow<Boolean>?> { null }
+
 @Composable
 fun rememberHaptics(): Haptics {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
-    return remember(view, scope) { Haptics(view, scope) }
+    val enabled = LocalHapticsEnabled.current
+    return remember(view, scope, enabled) { Haptics(view, scope, enabled) }
 }

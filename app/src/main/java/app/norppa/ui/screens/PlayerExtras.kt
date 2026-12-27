@@ -513,7 +513,7 @@ internal fun LyricsSource(byWord: Boolean, missing: Boolean, onPick: (Boolean) -
 internal fun CommentBubbleRow(comment: Comment?, onOpen: (Comment) -> Unit, modifier: Modifier = Modifier) {
     AnimatedContent(
         comment,
-        modifier = modifier.fillMaxWidth().height(36.dp),
+        modifier = modifier.fillMaxWidth().height(CommentBubbleHeight),
         contentAlignment = Alignment.Center,
         contentKey = { it?.id },
         transitionSpec = { Motion.words() },

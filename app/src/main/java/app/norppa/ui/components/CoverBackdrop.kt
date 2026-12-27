@@ -6,7 +6,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.ExitTransition
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -67,8 +68,15 @@ class BackdropAnchor {
  * ready, and then fades into it.
  */
 @Composable
-fun CoverBackdrop(url: String?, anchor: BackdropAnchor, dimmed: Boolean, modifier: Modifier = Modifier) {
-    val blurred = rememberBlurredCover(url)
+fun CoverBackdrop(url: String?, anchor: BackdropAnchor, dimmed: Boolean, next: String?, modifier: Modifier = Modifier) {
+    // Prepare the small background while the next sharp cover loads in the strip.
+    val upcoming = rememberBlurredCover(next, retainPrevious = false)
+    var prepared by remember { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
+    LaunchedEffect(next, upcoming) {
+        if (next != null && upcoming != null) prepared = next to upcoming
+    }
+    val ready = remember(url) { prepared?.takeIf { it.first == url }?.second }
+    val blurred = rememberBlurredCover(url, ready = ready)
     val surface = MaterialTheme.colorScheme.surface
     // Text in the queue sits on the bright part, so it is dimmed for as long as the queue is up.
     val dim = animateFloatAsState(if (dimmed) 0.62f else 0f, Motion.effects(), label = "Backdrop dim")
@@ -91,12 +99,12 @@ fun CoverBackdrop(url: String?, anchor: BackdropAnchor, dimmed: Boolean, modifie
             )
         },
         transitionSpec = {
-            ContentTransform(fadeIn(Motion.slowEffects()), fadeOut(Motion.slowEffects()), sizeTransform = null)
+            ContentTransform(fadeIn(Motion.slowEffects()), ExitTransition.KeepUntilTransitionsFinished, sizeTransform = null)
         },
         label = "Backdrop",
     ) { image ->
         Box(
-            Modifier.fillMaxSize().drawWithCache {
+            Modifier.fillMaxSize().background(surface).drawWithCache {
                 val shader = image?.let { ImageShader(it, TileMode.Clamp, TileMode.Mirror) }
                 val place = Matrix()
                 onDrawBehind {
@@ -114,10 +122,18 @@ fun CoverBackdrop(url: String?, anchor: BackdropAnchor, dimmed: Boolean, modifie
 
 /** The cover at [url], blurred. Keeps the last one until the next is ready. */
 @Composable
-internal fun rememberBlurredCover(url: String?): ImageBitmap? {
+internal fun rememberBlurredCover(
+    url: String?,
+    retainPrevious: Boolean = true,
+    ready: ImageBitmap? = null,
+): ImageBitmap? {
     val context = LocalContext.current
-    var blurred by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(url) {
+    var blurred by remember(if (retainPrevious) null else url) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(url, ready) {
+        if (ready != null) {
+            blurred = ready
+            return@LaunchedEffect
+        }
         val model = ArtworkUrls.at(url, 100)
         blurred = if (model == null) null else {
             val request = ImageRequest.Builder(context).data(model).size(SIDE).allowHardware(false).build()

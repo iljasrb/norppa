@@ -40,6 +40,9 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
     val stationMode: StateFlow<Boolean> = settings.stationMode
     val continueAfterQueue: StateFlow<Boolean> = settings.continueAfterQueue
+    val haptics = settings.haptics
+    fun setHaptics(enabled: Boolean) = settings.setHaptics(enabled)
+
     val deviceRecents: StateFlow<Boolean> = settings.deviceRecents
     val castEnabled: StateFlow<Boolean> = settings.castEnabled
     val coverBackdrop: StateFlow<Boolean> = settings.coverBackdrop

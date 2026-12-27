@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
@@ -133,6 +134,14 @@ fun SettingsScreen(
             )
         }
         SettingsGroup("Player") {
+            val feedback by viewModel.haptics.collectAsStateWithLifecycle()
+            SettingSwitch(
+                title = "Haptic feedback",
+                description = "Vary touch feedback by action on supported phones.",
+                icon = Icons.Filled.Vibration,
+                checked = feedback,
+                onCheckedChange = viewModel::setHaptics,
+            )
             SettingSwitch(
                 title = "Colours from the cover",
                 icon = Icons.Filled.Palette,
@@ -178,6 +187,7 @@ fun SettingsScreen(
             SettingSwitch(
                 title = "History from this device only",
                 icon = Icons.Filled.History,
+                description = "Turn off to load SoundCloud history and report new plays while signed in.",
                 checked = deviceRecents,
                 onCheckedChange = viewModel::setDeviceRecents,
             )

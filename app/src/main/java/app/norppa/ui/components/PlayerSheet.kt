@@ -425,6 +425,22 @@ fun BottomSheet(
         } else {
             null
         }
+    val haptics = rememberHaptics()
+    LaunchedEffect(state) {
+        var last: Boolean? = null
+        androidx.compose.runtime.snapshotFlow {
+            when {
+                state.isSettledExpanded -> true
+                state.isSettledCollapsed -> false
+                else -> null
+            }
+        }.collect { expanded ->
+            if (expanded != null) {
+                if (last != null && last != expanded) haptics(Haptic.STEP)
+                last = expanded
+            }
+        }
+    }
     LaunchedEffect(state.isExpanded) {
         if (state.isExpanded) {
             focusManager.clearFocus(force = true)
@@ -685,6 +701,7 @@ class BottomSheetState(
     private var onDismissComplete: (() -> Unit)? = null
     internal var isDragging by mutableStateOf(false)
 
+    val isSettledCollapsed by derivedStateOf { isCollapsed && !isDragging && !animatable.isRunning }
     val isSettledExpanded by derivedStateOf { value == expandedBound && !isDragging && !animatable.isRunning }
 
     private fun completeDismissal() {

@@ -61,6 +61,7 @@ import kotlin.math.sin
 @Composable
 internal fun ScrobbleInfo(
     preview: ScrobblePreview,
+    alternatives: List<Pair<String, String>>,
     onCorrect: (String, String) -> Unit,
     onForget: () -> Unit,
 ) {
@@ -68,6 +69,7 @@ internal fun ScrobbleInfo(
     var fixing by remember { mutableStateOf(false) }
     if (fixing) {
         FixDialog(
+            alternatives = alternatives,
             artist = preview.artist,
             title = preview.title,
             onDismiss = { fixing = false },
