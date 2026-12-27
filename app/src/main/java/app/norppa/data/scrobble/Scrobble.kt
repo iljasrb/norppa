@@ -212,7 +212,12 @@ enum class Decider { TITLE, CATALOGUE, LISTENER }
 enum class ArtistOrigin { RELEASE_INFO, UPLOADER, VERSION_MAKER }
 
 /** @param recording the catalogue named this very recording, not only the act and the song. */
-data class CatalogueVerdict(val artist: String, val title: String, val recording: Boolean)
+data class CatalogueVerdict(val artist: String, val title: String, val recordingId: String?) {
+    val recordingUrl = recordingId?.takeIf(recordingIdPattern::matches)?.let { "https://musicbrainz.org/recording/$it" }
+    val recording get() = recordingUrl != null
+}
+
+private val recordingIdPattern = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", RegexOption.IGNORE_CASE)
 
 /** One piece of evidence: what was noticed, and how much it weighed. */
 data class TraceRow(val label: String, val weight: Double)

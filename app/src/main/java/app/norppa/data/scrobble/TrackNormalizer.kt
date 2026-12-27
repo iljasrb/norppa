@@ -285,7 +285,7 @@ class TrackNormalizer @Inject constructor(
             clues = if (best != null && rival != null) cluesBetween(best, rival, track.isChapter) else emptyList(),
             rival = rival?.let { it.artistRaw.trim() to it.titleRaw.trim() },
             undecided = ambiguous && cachedHit == null,
-            verdict = cachedHit?.identity?.let { CatalogueVerdict(it.artist, it.title, it.mbid != null) },
+            verdict = cachedHit?.identity?.let { CatalogueVerdict(it.artist, it.title, it.mbid) },
             // An answer is on file — the verdict, or a concluded "nothing under this name" — so the
             // scrobble will not ask again and neither should the sheet.
             onFile = onFile != Cached.Absent,
