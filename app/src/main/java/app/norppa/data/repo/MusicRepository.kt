@@ -18,6 +18,7 @@ import app.norppa.data.model.User
 import app.norppa.data.model.WebProfile
 import app.norppa.data.model.asPosts
 import app.norppa.data.remote.Answers
+import app.norppa.data.remote.WebBridge
 import app.norppa.data.remote.PlayHistoryEntry
 import app.norppa.data.remote.SoundCloudApi
 import app.norppa.data.remote.attempt
@@ -57,10 +58,13 @@ data class PlayableStream(
 
 /** One play: the track, and when it was played. Two sources of them are merged for Home's shelf. */
 data class PlayedTrack(val track: Track, val playedAt: Long)
+data class HistoryPage(val plays: List<PlayedTrack>, val next: String?)
+
+internal fun historyMillis(timestamp: Long): Long =
+    if (timestamp in 1L..9_999_999_999L) timestamp * 1000 else timestamp
 
 /**
- * Everything read-only: browsing, searching, and turning a track into a playable URL.
- * Writes live in [LibraryRepository] because they need the WebView bridge.
+ * Browsing, searching, resolving streams and recording plays. Library edits live in [LibraryRepository].
  *
  * One for the whole app: the player, the downloads and the pages share what it knows about streams,
  * the stream limit and what is on disk.
@@ -68,6 +72,7 @@ data class PlayedTrack(val track: Track, val playedAt: Long)
 @Singleton
 class MusicRepository @Inject constructor(
     private val api: SoundCloudApi,
+    private val webBridge: WebBridge,
     private val json: Json,
     private val db: NorppaDb,
     private val session: SessionStore,
@@ -201,18 +206,23 @@ class MusicRepository @Inject constructor(
         emptyList()
     }
 
-    /**
-     * What the account has played, newest first, as far as the server knows. Rows are plays, so they are folded by
-     * track, keeping the newest.
-     */
     suspend fun serverRecentTracks(limit: Int = RECENTS_LIMIT): List<PlayedTrack> =
-        // Home asks when it opens and again when its shelves are in: once is enough.
-        answers.get("recents/$limit", RECENTS_TTL_MS) {
-            val played = api.playHistoryTracks(limit).collection
-                .mapNotNull { row -> row.track?.let { PlayedTrack(it, row.played_at) } }
-            if (played.isNotEmpty()) cacheTracks(played.map { it.track })
-            played
+        answers.get("recents/${session.profile.value}/$limit", RECENTS_TTL_MS) {
+            historyPage(limit = limit).plays
         }.orEmpty()
+
+    /** Explicit History refreshes always ask the server, even if Home has a cached shelf. */
+    suspend fun historyPage(cursor: String? = null, limit: Int = RECENTS_LIMIT): HistoryPage {
+        val page = if (cursor == null) api.playHistoryTracks(limit) else {
+            require(cursor.startsWith("https://api-v2.soundcloud.com/me/play-history/tracks?"))
+            api.nextHistory(cursor)
+        }
+        val played = page.collection.mapNotNull { row ->
+            row.track?.let { PlayedTrack(it, historyMillis(row.played_at)) }
+        }
+        if (played.isNotEmpty()) cacheTracks(played.map { it.track })
+        return HistoryPage(played, page.next_href?.takeUnless { it.isBlank() || it == cursor })
+    }
 
     suspend fun searchTracks(query: String, offset: Int = 0, limit: Int = 20): List<Track> =
         withContext(Dispatchers.IO) {
@@ -572,29 +582,35 @@ class MusicRepository @Inject constructor(
     }
 
     /** Files a play and returns its row, for [setListened] to say later how much of it was heard. */
-    suspend fun markPlayed(track: Track): Long = withContext(Dispatchers.IO) {
+    suspend fun markPlayed(track: Track, from: Playlist?): Long = withContext(Dispatchers.IO) {
         val owner = session.profile.value
         cacheTracks(listOf(track))
         val row = db.insertPlay(
             HistoryEntity(owner = owner, trackId = track.id, playedAt = System.currentTimeMillis(), listenedMs = 0L),
         )
         db.pruneHistory(owner, HISTORY_KEEP)
-        // Server-history mode ("Local history" off): reports the play as the web player does. The service answers 204
-        // whether or not it keeps the play, so the answer goes in the troubleshooting log.
-        if (!settings.deviceRecents.value && session.accessToken != null) {
+        if (!settings.deviceRecents.value && session.accessToken != null && session.profile.value == owner) {
+            val entry = PlayHistoryEntry(
+                track_urn = "soundcloud:tracks:${track.id}",
+                context_urn = from?.likeKey?.takeIf { it.isNotBlank() },
+            )
             val startedAt = System.currentTimeMillis()
-            runCatching { api.reportPlay(PlayHistoryEntry(track_urn = "soundcloud:tracks:${track.id}")) }
-                .onSuccess { answer ->
-                    eventLog.diagnostic(
-                        DiagnosticEvent.PLAY_REPORTED,
-                        code = answer.code(),
-                        elapsedMs = System.currentTimeMillis() - startedAt,
-                    )
-                }
-                .onFailure { failure ->
-                    android.util.Log.w("NorppaHome", "play report failed", failure)
-                    eventLog.diagnostic(DiagnosticEvent.PLAY_REPORTED, code = 0)
-                }
+            val code = attempt {
+                val answer = webBridge.request(
+                    "POST", "https://api-v2.soundcloud.com/me/play-history",
+                    json.encodeToString(PlayHistoryEntry.serializer(), entry),
+                    solveChallenge = false,
+                )
+                // Never repeat a POST whose delivery is uncertain.
+                if (answer.unsent && owner == session.profile.value && !settings.deviceRecents.value) {
+                    api.reportPlay(entry).code()
+                } else answer.code
+            } ?: 0
+            answers.forget("recents/$owner/")
+            eventLog.diagnostic(
+                DiagnosticEvent.PLAY_REPORTED, code = code,
+                elapsedMs = System.currentTimeMillis() - startedAt,
+            )
         }
         row
     }

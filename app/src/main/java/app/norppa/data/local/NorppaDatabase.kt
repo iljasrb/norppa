@@ -335,10 +335,11 @@ interface NorppaDb {
     fun likedButNeverPlayed(): Flow<List<MixRow>>
 
     @Query(
-        "SELECT MAX(h.playedAt) AS playedAt, t.* FROM $PLAYED GROUP BY t.id " +
+        "SELECT MAX(h.playedAt) AS playedAt, t.* FROM $PLAYED " +
+            "WHERE :query = '' OR instr(lower(t.title || ' ' || t.artist), lower(:query)) > 0 GROUP BY t.id " +
             "ORDER BY MAX(h.playedAt) DESC, MAX(h.rowId) DESC LIMIT :limit"
     )
-    fun recentHistory(limit: Int): Flow<List<HistoryEntry>>
+    fun recentHistory(limit: Int, query: String = ""): Flow<List<HistoryEntry>>
 
     @Query("SELECT COUNT(*) FROM play_history WHERE owner = $ACTIVE")
     fun historyCount(): Flow<Int>

@@ -1,5 +1,7 @@
 package app.norppa.ui.screens
 
+import app.norppa.ui.components.SearchField
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Album
@@ -74,6 +76,7 @@ fun PlaylistScreen(
     onBack: () -> Unit,
     viewModel: PlaylistViewModel = hiltViewModel(),
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
@@ -129,6 +132,7 @@ fun PlaylistScreen(
 
     val list = rememberLazyListState()
     // Many playlists have no cover of their own and go by their first track's.
+    val visible = state.tracks.filter { it.matchesSearch(query) }
     val cover = playlist?.artwork_url ?: state.tracks.firstOrNull()?.artwork_url
     fun play(tracks: List<Track>, index: Int = 0) {
         if (playlist != null) actions.playFrom(playlist, tracks, index)
@@ -179,7 +183,7 @@ fun PlaylistScreen(
                     )
                 }
             }
-            PlayButtons(state.tracks, Modifier.padding(top = 12.dp)) { play(it) }
+            PlayButtons(visible, Modifier.padding(top = 12.dp)) { play(it) }
         }
     }
     HeroBackdrop(cover, list)
@@ -209,18 +213,20 @@ fun PlaylistScreen(
                 ) { words(Alignment.CenterHorizontally) }
             }
         }
+        item(key = "search") { SearchField(query, "Search tracks", { query = it }) }
         when {
             state.loading -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
             state.tracks.isEmpty() -> item { EmptyState(if (playlist == null) "This playlist could not be loaded" else "This playlist is empty") }
-            else -> itemsIndexed(state.tracks, key = { _, track -> track.id }) { index, track ->
+            visible.isEmpty() -> item { EmptyState("No matches") }
+            else -> itemsIndexed(visible, key = { _, track -> track.id }) { index, track ->
                 TrackRow(
                     track = track,
                     modifier = itemMotion(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,
-                    onClick = { play(state.tracks, index) },
+                    onClick = { play(visible, index) },
                     plays = false,
-                    place = if (album) index + 1 else null,
+                    place = if (album) state.tracks.indexOf(track) + 1 else null,
                     // An album's own act is named once, at the top.
                     byline = !album || track.user?.id != playlist?.user?.id,
                     trailing = if (state.owned) {
@@ -241,7 +247,7 @@ fun PlaylistScreen(
         corner = 24.dp,
         icon = Icons.Filled.Album,
         onBack = onBack,
-        onPlay = state.tracks.takeIf { it.isNotEmpty() }?.let { tracks -> { play(tracks) } },
+        onPlay = visible.takeIf { it.isNotEmpty() }?.let { tracks -> { play(tracks) } },
     ) {
             // A playlist or album is a page on the site, so it can be shared.
             // A generated mix has no permalink and the button disappears with it.

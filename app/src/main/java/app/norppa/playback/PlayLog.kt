@@ -42,7 +42,7 @@ class PlayLog @Inject constructor(
         current = play
         lastPlayed.remember(track, from)
         scope.launch(Dispatchers.IO) {
-            val row = attempt { music.markPlayed(track) }
+            val row = attempt { music.markPlayed(track, from) }
             if (row == null) Log.w("NorppaPlays", "play of ${track.id} was not filed")
             play.row.complete(row)
         }

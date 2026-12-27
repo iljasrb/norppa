@@ -41,6 +41,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -103,6 +104,7 @@ import app.norppa.ui.screens.ProfileSection
 import app.norppa.ui.screens.ScrobbleHistoryScreen
 import app.norppa.ui.screens.ScrobblingScreen
 import app.norppa.ui.screens.SearchScreen
+import app.norppa.ui.screens.SearchRequest
 import app.norppa.ui.screens.SettingsScreen
 import app.norppa.ui.screens.StatsScreen
 import app.norppa.ui.screens.TrackMenuViewModel
@@ -136,7 +138,7 @@ class AppActions(
     /** The listener's own tracks with a tag. */
     val openTag: (String) -> Unit,
     /** Look something up on SoundCloud, in the Search tab. */
-    val search: (String) -> Unit,
+    val search: (SearchRequest) -> Unit,
     val openSettings: () -> Unit,
     /** Start an endless station from one of SoundCloud's "Discover with Stations" playlists. */
     val openStation: (String) -> Unit,
@@ -182,7 +184,8 @@ fun AppRoot(
     // the sign-in flow is chromeless.
     val onSignInPage = route == "login" || route == "reauth" || route == "addAccount"
     val showTabs = route != null && !onSignInPage
-    val showingPlayer = !onSignInPage && playbackState.current != null
+    val hasTrack by remember { derivedStateOf { playbackState.current != null } }
+    val showingPlayer = !onSignInPage && hasTrack
     // The player is an overlay rather than a destination, so pulling it down reveals the screen underneath. The state
     // is created further down, where the window's height is known.
     var sheetState by remember { mutableStateOf<BottomSheetState?>(null) }
@@ -197,7 +200,7 @@ fun AppRoot(
     val menuBlockedIds by menuViewModel.blockedIds.collectAsStateWithLifecycle()
     val menuDownloadStatuses by menuViewModel.downloadStatuses.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var searchFor by remember { mutableStateOf<String?>(null) }
+    var searchFor by remember { mutableStateOf<SearchRequest?>(null) }
     var afterSignIn by rememberSaveable { mutableStateOf<String?>(null) }
     val session = LocalSession.current
     val signInRequired by session.signInRequired.collectAsStateWithLifecycle()
@@ -308,7 +311,7 @@ fun AppRoot(
         deepLinks.consumeTarget()
     }
 
-    LaunchedEffect(sheetState, playbackState.current?.id, playerLinkId) {
+    LaunchedEffect(sheetState, if (playerLinkId != null) playbackState.current?.id else null, playerLinkId) {
         val linkId = playerLinkId ?: return@LaunchedEffect
         val player = sheetState
         if (player != null && playbackState.current?.id == linkId) {
@@ -474,7 +477,12 @@ fun AppRoot(
             }
 
             val openTab: (String) -> Unit = { target ->
-            if (tabs.none { it.route == route }) {
+            if (target == "home") {
+                // A saved stack starting above Home may restore Library over it.
+                if (nav.currentDestination?.route != "home" && !nav.popBackStack("home", false, saveState = true)) {
+                    nav.openAsRoot("home")
+                }
+            } else if (tabs.none { it.route == route }) {
                 // Return to the requested tab's existing entry when it opened this detail.
                 if (!nav.popBackStack(target, inclusive = false)) {
                     if (!nav.popBackStack("home", inclusive = false)) nav.openAsRoot("home")
@@ -520,7 +528,8 @@ fun AppRoot(
             // The surface itself: the bar when collapsed, the player when open, one tree either way.
             if (state != null) {
                 val coverColour by menuViewModel.coverColour.collectAsStateWithLifecycle()
-                CoverTheme(playbackState.current?.artwork_url, coverColour) {
+                val artwork by remember { derivedStateOf { playbackState.current?.artwork_url } }
+                CoverTheme(artwork, coverColour) {
                 BottomSheet(
                     state = state,
                     modifier = Modifier.fillMaxSize(),

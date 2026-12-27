@@ -1,5 +1,9 @@
 package app.norppa.ui.screens
 
+import app.norppa.ui.components.SearchField
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -57,6 +61,7 @@ fun DownloadsScreen(
     onBack: () -> Unit,
     viewModel: DownloadsViewModel = hiltViewModel(),
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
@@ -65,7 +70,10 @@ fun DownloadsScreen(
     val done = state.items.count { it.download.state == Download.STATE_COMPLETED }
     // Only what is actually on disk can be played from here; a half-finished download has nothing
     // to read yet. The list doubles as the queue, in the order the rows are drawn.
-    val playable = state.items.filter { it.download.state == Download.STATE_COMPLETED && it.track != null }
+    val visible = state.items.filter {
+        it.track?.matchesSearch(query) ?: "Track ${it.download.request.id}".contains(query.trim(), true)
+    }
+    val playable = visible.filter { it.download.state == Download.STATE_COMPLETED && it.track != null }
 
     LazyColumn(
         modifier = Modifier
@@ -86,14 +94,15 @@ fun DownloadsScreen(
                 onBack = onBack,
             )
         }
-        if (state.items.isEmpty()) {
-            item { EmptyState("No downloads") }
+        item(key = "search") { SearchField(query, "Search downloads", { query = it }) }
+        if (visible.isEmpty()) {
+            item { EmptyState(if (query.isBlank()) "No downloads" else "No matches") }
         } else {
             item {
                 PlayButtons(playable.mapNotNull { it.track }, Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp)) { actions.play(it, 0, false) }
             }
         }
-        items(state.items, key = { it.download.request.id }) { item ->
+        items(visible, key = { it.download.request.id }) { item ->
             val index = playable.indexOfFirst { it.download.request.id == item.download.request.id }
             DownloadRow(
                 item = item,

@@ -89,11 +89,11 @@ class SearchViewModel @Inject constructor(
     }
 
     /** Enter on the keyboard, or a row in the history: search now and remember it. */
-    fun submit(query: String = _state.value.query) {
+    fun submit(query: String = _state.value.query, category: SearchCategory = _state.value.category) {
         val clean = query.trim()
         if (clean.isBlank()) return
         if (clean != _state.value.query.trim()) onQueryChange(clean)
-        _state.update { it.copy(query = clean) }
+        _state.update { it.copy(query = clean, category = category) }
         history.record(clean)
         search(clean, _state.value.category)
     }

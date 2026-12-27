@@ -8,7 +8,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
+import app.norppa.ui.components.SearchField
+import app.norppa.data.remote.attempt
+import kotlinx.coroutines.Job
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,6 +61,10 @@ data class HistoryUiState(
     val loading: Boolean = true,
     val items: List<HistoryItem> = emptyList(),
     val total: Int = 0,
+    val cloud: Boolean = false,
+    val syncing: Boolean = false,
+    val failed: Boolean = false,
+    val next: String? = null,
     val hasMore: Boolean = false,
 )
 
@@ -74,51 +82,66 @@ class HistoryViewModel @Inject constructor(
 
     private val visibleLimit = MutableStateFlow(PAGE)
 
-    /** The account's SoundCloud history, loaded when the device-history setting is off. */
+    val query = MutableStateFlow("")
     private val serverRecents = MutableStateFlow<List<PlayedTrack>>(emptyList())
+    private var request: Job? = null
 
     init {
         viewModelScope.launch {
             db.historyCount().collect { total -> _state.update { it.copy(total = total) } }
         }
         viewModelScope.launch {
-            settings.deviceRecents.collect { useDevice ->
-                if (!useDevice && session.accessToken != null) {
-                    serverRecents.value =
-                        runCatching { music.serverRecentTracks() }.getOrDefault(emptyList())
+            combine(settings.deviceRecents, session.profile) { local, owner -> local to owner }
+                .collect { (local, _) ->
+                    request?.cancel()
+                    serverRecents.value = emptyList()
+                    val cloud = !local && session.accessToken != null
+                    _state.update { it.copy(cloud = cloud, failed = false, syncing = false, next = null) }
+                    if (cloud) refresh()
                 }
-            }
         }
         viewModelScope.launch {
-            combine(visibleLimit, settings.deviceRecents, serverRecents) { limit, useDevice, server ->
-                Triple(limit, useDevice, server)
-            }.flatMapLatest { (limit, useDevice, server) ->
-                db.recentHistory(limit + 1).mapLatest { rows ->
-                    val local = withContext(Dispatchers.Default) {
-                        rows.take(limit).mapNotNull { row ->
+            combine(visibleLimit, query, serverRecents) { limit, text, server ->
+                db.recentHistory(limit + 1, text.trim()).mapLatest { rows ->
+                    withContext(Dispatchers.Default) {
+                        val local = rows.mapNotNull { row ->
                             music.decodeCached(row.track)?.let { HistoryItem(it, row.playedAt) }
                         }
-                    }
-                    if (useDevice) {
-                        local to (rows.size > limit)
-                    } else {
-                        // The same merge the Home shelf uses: one row per track at the later of its
-                        // plays, so a track played here appears whether or not the server heard it.
-                        val merged = (server.map { HistoryItem(it.track, it.playedAt) } + local)
-                            .sortedByDescending { item -> item.playedAt }
-                            .distinctBy { item -> item.track.id }
+                        val remote = server.filter { it.track.matchesSearch(text) }
+                            .map { HistoryItem(it.track, it.playedAt) }
+                        val merged = mergeHistory(remote, local)
                         merged.take(limit) to (merged.size > limit)
                     }
                 }
-            }.collect { (items, hasMore) ->
+            }.flatMapLatest { it }.collect { (items, hasMore) ->
                 _state.update { it.copy(loading = false, items = items, hasMore = hasMore) }
             }
         }
     }
 
+    fun refresh(cursor: String? = null) {
+        if (!_state.value.cloud || _state.value.syncing) return
+        val owner = session.profile.value
+        _state.update { it.copy(syncing = true, failed = false) }
+        request = viewModelScope.launch {
+            val page = attempt { music.historyPage(cursor) }
+            if (owner != session.profile.value || settings.deviceRecents.value) return@launch
+            if (page != null) {
+                val previous = if (cursor == null) emptyList() else serverRecents.value
+                serverRecents.value = previous + page.plays
+            }
+            _state.update {
+                it.copy(syncing = false, failed = page == null, next = if (page == null) it.next else page.next)
+            }
+        }
+    }
+
+    fun search(text: String) {
+        visibleLimit.value = PAGE
+        query.value = text
+    }
+
     fun loadMore() {
-        if (!_state.value.hasMore || _state.value.loading) return
-        _state.update { it.copy(loading = true) }
         visibleLimit.update { it + PAGE }
     }
 
@@ -127,13 +150,17 @@ class HistoryViewModel @Inject constructor(
     }
 }
 
-/** One row per track, ordered by when this device last played it. */
+internal fun mergeHistory(server: List<HistoryItem>, local: List<HistoryItem>): List<HistoryItem> =
+    (server + local).sortedByDescending { it.playedAt }.distinctBy { it.track.id }
+
+
 @Composable
 fun HistoryScreen(
     onBack: () -> Unit,
     viewModel: HistoryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val query by viewModel.query.collectAsStateWithLifecycle()
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
     val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
@@ -148,14 +175,23 @@ fun HistoryScreen(
         item {
             PageHeader(
                 title = "History",
-                subtitle = if (state.total == 0) "On this device" else "${countLabel(state.total, "play")} on this device",
+                subtitle = when {
+                    state.syncing -> "Loading SoundCloud history…"
+                    state.failed -> "Couldn’t load SoundCloud history"
+                    state.cloud -> "This device and SoundCloud"
+                    else -> "${countLabel(state.total, "play")} on this device"
+                },
                 onBack = onBack,
-            )
+            ) {
+                if (state.cloud) TextButton(onClick = { viewModel.refresh() }, enabled = !state.syncing) {
+                    Text(if (state.failed) "Retry" else "Refresh")
+                }
+            }
         }
-
+        item { SearchField(query, "Search history", viewModel::search) }
         when {
-            state.loading && state.items.isEmpty() -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
-            state.items.isEmpty() -> item { EmptyState("No playback history") }
+            (state.loading || state.syncing) && state.items.isEmpty() -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
+            state.items.isEmpty() -> item { EmptyState(if (query.isBlank()) "No playback history" else "No matches") }
             else -> {
                 item {
                     PlayButtons(state.items.map { it.track }, Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp)) { actions.play(it, 0, false) }
@@ -189,6 +225,13 @@ fun HistoryScreen(
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                     }
+                }
+            }
+        }
+        if (state.next != null && !state.hasMore && !state.syncing) {
+            item {
+                TextButton(onClick = { viewModel.refresh(state.next) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Load older SoundCloud plays")
                 }
             }
         }

@@ -1,5 +1,9 @@
 package app.norppa.ui.screens
 
+import app.norppa.ui.components.SearchField
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -79,8 +83,9 @@ class OwnTracksViewModel @Inject constructor(
 
 @Composable
 fun OwnTracksScreen(onBack: () -> Unit, viewModel: OwnTracksViewModel = hiltViewModel()) {
+    var query by rememberSaveable { mutableStateOf("") }
     val loaded by viewModel.tracks.collectAsStateWithLifecycle()
-    val tracks = loaded.orEmpty()
+    val tracks = loaded.orEmpty().filter { it.matchesSearch(query) }
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
     val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
@@ -100,15 +105,16 @@ fun OwnTracksScreen(onBack: () -> Unit, viewModel: OwnTracksViewModel = hiltView
                 onBack = onBack,
             ) {
                 if (tag != null) {
-                    IconButton(onClick = { actions.search(tag) }) {
+                    IconButton(onClick = { actions.search(SearchRequest(tag, SearchCategory.TRACKS)) }) {
                         Icon(Icons.Filled.Search, contentDescription = "Search SoundCloud for $tag")
                     }
                 }
             }
         }
+        item(key = "search") { SearchField(query, "Search tracks", { query = it }) }
         when {
             loaded == null -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
-            tracks.isEmpty() -> item { EmptyState("No tracks") }
+            tracks.isEmpty() -> item { EmptyState(if (query.isBlank()) "No tracks" else "No matches") }
             else -> {
                 item {
                     PlayButtons(tracks, Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp)) {

@@ -53,10 +53,12 @@ import app.norppa.ui.theme.Dimens
 import app.norppa.ui.theme.Motion
 import app.norppa.ui.theme.itemMotion
 
+data class SearchRequest(val query: String, val category: SearchCategory)
+
 @Composable
 fun SearchScreen(
     /** Something to look for right away, from elsewhere in the app. */
-    request: String? = null,
+    request: SearchRequest? = null,
     onRequestTaken: () -> Unit = {},
     viewModel: SearchViewModel = hiltViewModel(),
 ) {
@@ -69,7 +71,7 @@ fun SearchScreen(
 
     LaunchedEffect(request) {
         if (request == null) return@LaunchedEffect
-        viewModel.submit(request)
+        viewModel.submit(request.query, request.category)
         onRequestTaken()
     }
 

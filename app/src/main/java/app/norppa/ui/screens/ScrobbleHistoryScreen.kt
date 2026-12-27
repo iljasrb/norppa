@@ -1,5 +1,6 @@
 package app.norppa.ui.screens
 
+import app.norppa.ui.components.SearchField
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -164,15 +165,18 @@ fun ScrobbleHistoryScreen(
     onBack: () -> Unit,
     viewModel: ScrobbleHistoryViewModel = hiltViewModel(),
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
     val loaded by viewModel.plays.collectAsStateWithLifecycle()
-    val plays = loaded
-    val waiting = plays.orEmpty().count { it.waiting }
+    val waiting = loaded.orEmpty().count { it.waiting }
     var fixing by remember { mutableStateOf<ScrobbledPlay?>(null) }
 
     val unsure by viewModel.unsure.collectAsStateWithLifecycle()
     var reviewing by rememberSaveable { mutableStateOf(false) }
     val review = reviewing && unsure.isNotEmpty()
 
+    val plays = (if (review) unsure else loaded)?.filter {
+        "${it.artist} ${it.title}".contains(query.trim(), ignoreCase = true)
+    }
     fixing?.let { play ->
         val alternatives by produceState(emptyList<Pair<String, String>>(), play) { value = viewModel.alternatives(play) }
         FixDialog(
@@ -214,12 +218,10 @@ fun ScrobbleHistoryScreen(
                 )
             }
         }
+        item(key = "search") { SearchField(query, "Search scrobbles", { query = it }) }
         when {
-            review -> items(unsure, key = { "${it.trackId}:${it.startedAt}" }) { play ->
-                PlayRow(play, itemMotion()) { fixing = play }
-            }
             plays == null -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
-            plays.isEmpty() -> item { EmptyState("Nothing scrobbled yet") }
+            plays.isEmpty() -> item { EmptyState(if (query.isBlank()) "Nothing scrobbled yet" else "No matches") }
             else -> items(plays, key = { "${it.trackId}:${it.startedAt}" }) { play ->
                 PlayRow(play, itemMotion()) { fixing = play }
             }

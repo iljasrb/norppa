@@ -12,6 +12,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import app.norppa.ui.components.SearchField
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -40,7 +44,17 @@ fun ProfileListScreen(
     onBack: () -> Unit,
     viewModel: ProfileListViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
+    val loaded by viewModel.state.collectAsStateWithLifecycle()
+    var query by rememberSaveable { mutableStateOf("") }
+    val term = query.trim()
+    val state = if (term.isEmpty()) loaded else loaded.copy(
+        entries = loaded.entries.filter {
+            it.track?.matchesSearch(term) == true || it.playlist?.title?.contains(term, true) == true
+        },
+        tracks = loaded.tracks.filter { it.matchesSearch(term) },
+        playlists = loaded.playlists.filter { it.title.contains(term, true) },
+        empty = "No matches",
+    )
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
     val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
@@ -60,6 +74,7 @@ fun ProfileListScreen(
             }
         }
 
+        item(key = "search") { SearchField(query, "Search ${state.section.title.lowercase()}", { query = it }) }
         if (state.loading) {
             item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
         }
@@ -127,7 +142,13 @@ fun ProfileListScreen(
         // The next page is asked for when the last row is composed, which is one screen ahead of the
         // thumb — a list that waits for a tap on a button ends with a button nobody presses. Keyed on
         // every list's size, so the section on screen is the one whose growth asks for more.
-        if (!state.exhausted) {
+        if (!state.exhausted && term.isNotEmpty()) {
+            item {
+                androidx.compose.material3.TextButton(onClick = viewModel::loadMore, enabled = !state.loadingMore) {
+                    androidx.compose.material3.Text("Search more results")
+                }
+            }
+        } else if (!state.exhausted) {
             item {
                 LaunchedEffect(
                     state.tracks.size,

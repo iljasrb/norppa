@@ -239,6 +239,9 @@ interface SoundCloudApi {
 
     // ---- cursor pagination (every `next_href` is a full URL) ----
     @GET
+    suspend fun nextHistory(@Url url: String): PlayHistoryCollection
+
+    @GET
     suspend fun nextLikes(@Url url: String): Collection<LikeItem>
 
     // ---- writes (DataDome blocks some of these from plain HTTP; see WebBridge) ----
