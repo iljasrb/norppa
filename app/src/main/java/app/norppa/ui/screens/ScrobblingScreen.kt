@@ -168,7 +168,7 @@ private fun accountStatus(account: ScrobbleAccount): String? {
     account.error?.let { return it }
     if (!account.connected) return null
     val connected = account.username?.let { "Connected as $it" } ?: "Connected"
-    return if (account.enabled) connected else "$connected · Paused"
+    return if (account.enabled) connected else "$connected (paused)"
 }
 
 /**

@@ -3,6 +3,7 @@ package app.norppa.ui.screens
 import app.norppa.ui.components.SearchField
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -67,29 +68,31 @@ fun DownloadsScreen(
     val playback = LocalPlayback.current
     val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
-    val done = state.items.count { it.download.state == Download.STATE_COMPLETED }
-    // Only what is actually on disk can be played from here; a half-finished download has nothing
-    // to read yet. The list doubles as the queue, in the order the rows are drawn.
-    val visible = state.items.filter {
-        it.track?.matchesSearch(query) ?: "Track ${it.download.request.id}".contains(query.trim(), true)
+    val completed = remember(state.items) { state.items.filter { it.download.state == Download.STATE_COMPLETED } }
+    val done = completed.size
+    val bytes = remember(completed) { completed.sumOf { it.download.contentLength.coerceAtLeast(0L) } }
+    val visible = remember(state.items, query) {
+        val term = query.trim()
+        if (term.isEmpty()) state.items else state.items.filter {
+            it.track?.matchesSearch(term) ?: "Track ${it.download.request.id}".contains(term, true)
+        }
     }
-    val playable = visible.filter { it.download.state == Download.STATE_COMPLETED && it.track != null }
+    val playable = remember(visible) {
+        visible.filter { it.download.state == Download.STATE_COMPLETED && it.track != null }
+    }
+    val tracks = remember(playable) { playable.mapNotNull { it.track } }
+    val positions = remember(playable) { playable.withIndex().associate { it.value.download.request.id to it.index } }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(bottom = bottom + 24.dp),
     ) {
         item {
-            val bytes = state.items
-                .filter { it.download.state == Download.STATE_COMPLETED }
-                .sumOf { it.download.contentLength.coerceAtLeast(0L) }
             PageHeader(
                 title = "Downloads",
                 subtitle = if (state.items.isEmpty()) null else buildString {
                     append(done).append(" of ").append(state.items.size).append(" ready")
-                    if (bytes > 0) append("  ·  ").append(megabytes(bytes)).append(" MB")
+                    if (bytes > 0) append(", ").append(megabytes(bytes)).append(" MB")
                 },
                 onBack = onBack,
             )
@@ -99,18 +102,18 @@ fun DownloadsScreen(
             item { EmptyState(if (query.isBlank()) "No downloads" else "No matches") }
         } else {
             item {
-                PlayButtons(playable.mapNotNull { it.track }, Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp)) { actions.play(it, 0, false) }
+                PlayButtons(tracks, Modifier.padding(horizontal = Dimens.screenPadding, vertical = 12.dp)) { actions.play(it, 0, false) }
             }
         }
         items(visible, key = { it.download.request.id }) { item ->
-            val index = playable.indexOfFirst { it.download.request.id == item.download.request.id }
+            val index = positions[item.download.request.id] ?: -1
             DownloadRow(
                 item = item,
                 modifier = itemMotion(),
                 isCurrent = playbackState.current?.id == item.track?.id,
                 isPlaying = playbackState.isPlaying,
                 onPlay = if (index >= 0) {
-                    { actions.play(playable.mapNotNull { it.track }, index, false) }
+                    { actions.play(tracks, index, false) }
                 } else {
                     null
                 },
@@ -168,7 +171,7 @@ private fun DownloadRow(
                 )
                 Text(
                     buildString {
-                        track?.artist?.takeIf { it.isNotBlank() }?.let { append(it).append("  ·  ") }
+                        track?.artist?.takeIf { it.isNotBlank() }?.let { append(it).append(", ") }
                         append(
                             when (download.state) {
                                 Download.STATE_COMPLETED -> track?.duration?.takeIf { it > 0 }

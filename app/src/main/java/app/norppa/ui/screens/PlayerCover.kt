@@ -260,7 +260,7 @@ internal fun TrackMetadata(
                     }
                 }
                 Text(
-                    "${track.title} · ${track.artist}",
+                    "${track.title} by ${track.artist}",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 2.dp)

@@ -108,7 +108,7 @@ fun StatsScreen(onBack: () -> Unit, viewModel: StatsViewModel = hiltViewModel())
         contentPadding = PaddingValues(bottom = bottom + 24.dp),
         verticalArrangement = Arrangement.spacedBy(CardGap),
     ) {
-        item { PageHeader("Your listening", onBack, subtitle = "From the history on this device") }
+        item { PageHeader("Your listening", onBack) }
         if (state.loading || activity == null) {
             item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
             return@LazyColumn

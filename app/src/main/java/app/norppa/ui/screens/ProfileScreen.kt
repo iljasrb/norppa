@@ -301,7 +301,7 @@ private fun ProfileHeader(
         val account = user?.username?.takeIf { it.isNotBlank() && it != user.displayName }
         listOfNotNull(account, user?.place).takeIf { it.isNotEmpty() }?.let { about ->
             Text(
-                about.joinToString("  ·  "),
+                about.joinToString(", "),
                 style = MaterialTheme.typography.bodyMedium,
                 color = quiet,
                 maxLines = 1,
