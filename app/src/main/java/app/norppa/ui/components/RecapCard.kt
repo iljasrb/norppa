@@ -14,10 +14,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -131,18 +132,28 @@ private fun MonthGrid(recap: Recap, weekStart: DayOfWeek) {
     val weeks = (lead + recap.days.size + 6) / 7
     val cell = 17.dp
     val gap = 4.dp
-    Spacer(
-        Modifier.size(cell * 7 + gap * 6, cell * weeks + gap * (weeks - 1)).drawBehind {
-            val side = cell.toPx()
-            recap.days.forEachIndexed { day, plays ->
-                val at = lead + day
-                drawRoundRect(
-                    ink.copy(alpha = if (plays == 0) 0.1f else 0.3f + 0.6f * plays / most),
-                    Offset((at % 7) * (cell + gap).toPx(), (at / 7) * (cell + gap).toPx()),
-                    Size(side, side),
-                    CornerRadius(5.dp.toPx()),
-                )
+    val paper = MaterialTheme.colorScheme.primaryContainer
+    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+        repeat(weeks) { week ->
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                repeat(7) { weekday ->
+                    val day = week * 7 + weekday - lead
+                    val plays = recap.days.getOrNull(day)
+                    if (plays == null) {
+                        Spacer(Modifier.size(cell))
+                    } else {
+                        val alpha = if (plays == 0) 0.1f else 0.3f + 0.6f * plays / most
+                        val fill = ink.copy(alpha = alpha).compositeOver(paper)
+                        Box(Modifier.size(cell).background(fill, RoundedCornerShape(5.dp)), Alignment.Center) {
+                            Text(
+                                (day + 1).toString(), fontSize = 10.sp, lineHeight = 12.sp,
+                                color = if (fill.luminance() > 0.18f) androidx.compose.ui.graphics.Color.Black
+                                    else androidx.compose.ui.graphics.Color.White,
+                            )
+                        }
+                    }
+                }
             }
-        },
-    )
+        }
+    }
 }
