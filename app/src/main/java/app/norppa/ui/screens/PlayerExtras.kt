@@ -173,10 +173,10 @@ class PlayerExtrasViewModel @Inject constructor(
             // The words on the page stay until those of the other source are there.
             val known = kept?.takeIf { it.lyrics.trackId == track.id }
             emit(known?.lyrics)
-            if (known?.byWord != byWord) {
+            if (known?.byWord != byWord || (byWord && !known.lyrics.value.byWord)) {
                 if (!open) return@transformLatest
                 if (known == null) delay(SETTLED_MS)
-                val found = findLyrics(track, byWord)?.let { ForTrack(track.id, it) }
+                val found = findLyrics(track, byWord) { emit(ForTrack(track.id, it)) }?.let { ForTrack(track.id, it) }
                 if (found != null) kept = Kept(found, byWord)
                 emit(found ?: known?.lyrics)
             }
@@ -184,7 +184,7 @@ class PlayerExtrasViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    private suspend fun findLyrics(track: Track, byWord: Boolean): Lyrics? {
+    private suspend fun findLyrics(track: Track, byWord: Boolean, onCached: suspend (Lyrics) -> Unit): Lyrics? {
         val names = scrobbler.preview(track)
         return lyricsRepository.of(
             trackId = track.id,
@@ -193,6 +193,7 @@ class PlayerExtrasViewModel @Inject constructor(
             durationMs = track.full_duration ?: track.duration,
             album = track.publisher_metadata?.album_title,
             byWord = byWord,
+            onCached = onCached,
         )
     }
 

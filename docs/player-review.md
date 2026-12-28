@@ -2,6 +2,13 @@
 
 Five read-only Vibe workers reviewed commit `ea98790` in isolated worktrees. The review combined Sharp Search with a source audit. The build passed 453 tests with five skipped, including 52 DJ tests also run on the OnePlus 15. The proposed changes below are separate from that build.
 
+## Follow-up implementation
+
+- Lyrics matching prefers normalized exact artist credits, then complete collaborator names. A word-timing request that falls back to lines can refresh after 24 hours. An outage leaves cached lines available.
+- Auto DJ shares one cancellable read retry across a pair. The media session refreshes queue commands when navigation availability changes. Cast connection and active buffering keep the service alive when the task is dismissed.
+- Owned SoundCloud playlists now have the same Move up and Move down actions as device playlists. Clear the track search first. Reordering verifies the complete server order and preserves hidden entries. A failed write leaves the visible order unchanged.
+- Offline synchronization remains deferred. The findings below describe the original review snapshot.
+
 ## Fix first
 
 | Finding | Evidence under `app/src/main/java/app/norppa` | Change and acceptance test |

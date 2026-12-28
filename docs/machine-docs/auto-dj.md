@@ -8,6 +8,8 @@
 
 The Auto DJ card in Track info shows a circular fast-forward button labeled **Jump to transition** when a local mix is planned. It seeks six seconds before the overlap so the canceled decoder can prepare again. The action checks both media IDs and the active plan before seeking. It leaves the sheet open and preserves the play or pause state.
 
+A pair shares one retry across the outgoing scan, incoming scan and PCM preparation. A network connection error or timeout can retry after 300 ms if there are still at least two seconds in the preparation budget. The retry uses a fresh decoder and buffer. Unsupported formats, incomplete inputs and canceled seeks do not trigger another attempt.
+
 ## Transition cache
 
 `DjAnalysis.kt` stores the reusable `DjTransition` separately from the per-track measurements. Version 12 of the transition cache uses version 7 measurements with quarter-second structural profiles. Older pairs are replanned on first use from available measurements. The ordered pair of track variants, duration, bar count, cue limit and tempo limit determine the key. A cached plan includes source positions, speed and the measurements used by the EQ. The cache holds up to 48 pairs. It excludes signed stream URLs, live player state and audio samples. Late seeks recalculate a shorter overlap without replacing the full plan. A timeout leaves the pair uncached.

@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.FlagSet
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -14,6 +15,7 @@ import androidx.media3.session.MediaSessionService
 import app.norppa.MainActivity
 import app.norppa.cast.CastConnectionStatus
 import app.norppa.cast.CastManager
+import app.norppa.cast.CastState
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +25,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+internal fun CastState.keepsPlaybackService() =
+    status == CastConnectionStatus.CONNECTING || isConnected && (isPlaying || isBuffering)
 
 @AndroidEntryPoint
 class PlaybackService : MediaSessionService() {
@@ -37,6 +42,7 @@ class PlaybackService : MediaSessionService() {
     @Inject lateinit var sleep: SleepTimer
 
     private var mediaSession: MediaSession? = null
+    private var remotePlayer: Player? = null
     private var localPlayer: Player? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -69,6 +75,13 @@ class PlaybackService : MediaSessionService() {
         val local = QueuePlayer(player, commands)
         val remote = QueuePlayer(CastSessionPlayer(cast, commands, scope), commands)
         localPlayer = local
+        remotePlayer = remote
+        scope.launch {
+            commands.navigation.collect {
+                local.refreshCommands()
+                remote.refreshCommands()
+            }
+        }
         val session = MediaSession.Builder(this, local)
             .setSessionActivity(sessionActivity)
             .build()
@@ -96,6 +109,7 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (cast.state.value.keepsPlaybackService()) return
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
@@ -106,6 +120,8 @@ class PlaybackService : MediaSessionService() {
         scope.cancel()
         mediaSession?.release()
         mediaSession = null
+        remotePlayer?.release()
+        remotePlayer = null
         localPlayer?.release()
         localPlayer = null
         audioPath.reset()
@@ -118,10 +134,34 @@ class PlaybackService : MediaSessionService() {
  * player's playlist. The player only holds the track that is playing (and the next one once it is
  * nearly over), so its own "next" would be a dead button most of the time.
  */
-private class QueuePlayer(
+internal class QueuePlayer(
     player: Player,
     private val commands: QueueCommands,
 ) : ForwardingPlayer(player) {
+
+    // Keep ForwardingPlayer's listener intact for timeline and transport events.
+    private val observers = mutableSetOf<Player.Listener>()
+
+    override fun addListener(listener: Player.Listener) {
+        observers.add(listener)
+        super.addListener(listener)
+    }
+
+    override fun removeListener(listener: Player.Listener) {
+        observers.remove(listener)
+        super.removeListener(listener)
+    }
+
+    fun refreshCommands() {
+        val available = availableCommands
+        val events = Player.Events(FlagSet.Builder().add(Player.EVENT_AVAILABLE_COMMANDS_CHANGED).build())
+        observers.toList().forEach {
+            it.onAvailableCommandsChanged(available)
+            it.onEvents(this, events)
+        }
+    }
+
+    override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
 
     override fun seekToNext() = commands.next()
 
@@ -137,6 +177,8 @@ private class QueuePlayer(
 
     override fun getAvailableCommands(): Player.Commands {
         val builder = super.getAvailableCommands().buildUpon()
+            .removeAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
         if (commands.canNext()) {
             builder.addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
         }

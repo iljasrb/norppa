@@ -179,7 +179,8 @@ class MusicRepository @Inject constructor(
         val tracks = stubs.mapNotNull { stub -> if (stub.title.isNotBlank()) stub else fetched[stub.id] }
         // The count stays the release's own. Overwriting it with the number of rows that resolved
         // made a half-resolved playlist look whole, which is how the missing rows stayed invisible.
-        playlist.copy(tracks = tracks, track_count = maxOf(playlist.track_count, tracks.size))
+        playlist.copy(tracks = tracks, track_count = maxOf(playlist.track_count, tracks.size),
+            originalTrackIds = stubs.map { it.id })
     }
 
     /**

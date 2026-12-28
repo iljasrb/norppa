@@ -110,6 +110,7 @@ internal class CastSessionPlayer(
 
     private fun availableCommands(): Player.Commands = Player.Commands.Builder()
         .addAll(
+            Player.COMMAND_RELEASE,
             Player.COMMAND_PLAY_PAUSE,
             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
             Player.COMMAND_SEEK_TO_DEFAULT_POSITION,

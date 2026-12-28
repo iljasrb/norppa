@@ -37,6 +37,18 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 import javax.inject.Inject
 
+/** Swap visible neighbours while leaving missing uploads in their original slots. */
+internal fun movedTrackIds(original: List<Long>, visible: List<Long>, from: Int, by: Int): List<Long>? {
+    if (from !in visible.indices || by !in listOf(-1, 1) || from + by !in visible.indices) return null
+    val ids = visible.toHashSet()
+    val slots = original.indices.filter { original[it] in ids }
+    if (slots.map { original[it] } != visible) return null
+    return original.toMutableList().apply {
+        this[slots[from]] = visible[from + by]
+        this[slots[from + by]] = visible[from]
+    }
+}
+
 data class PlaylistUiState(
     val loading: Boolean = true,
     val playlist: Playlist? = null,
@@ -115,7 +127,24 @@ class PlaylistViewModel @Inject constructor(
         }
     }
 
-    fun move(track: Track, by: Int) = write { onDevice && device.move(playlistKey, track.id, by) }
+    fun move(expected: List<Track>, from: Int, by: Int) = write {
+        val state = _state.value
+        val list = state.playlist ?: return@write false
+        if (!state.owned || state.tracks !== expected || from !in expected.indices ||
+            by !in listOf(-1, 1) || from + by !in expected.indices) return@write false
+        if (onDevice) return@write device.move(playlistKey, expected[from].id, by)
+        if (list.isSystem || session.userId == null || list.user?.id != session.userId) return@write false
+        val visible = expected.map { it.id }
+        val original = list.originalTrackIds ?: visible
+        val order = movedTrackIds(original, visible, from, by) ?: return@write false
+        if (!library.reorderPlaylist(list.id, original, order)) {
+            music.forgetPlaylists()
+            return@write false
+        }
+        val tracks = expected.toMutableList().apply { add(from + by, removeAt(from)) }
+        _state.update { it.copy(tracks = tracks, playlist = it.playlist?.copy(tracks = tracks, originalTrackIds = order)) }
+        true
+    }
 
     fun rename(title: String) = write {
         if (onDevice) return@write device.rename(playlistKey, title)
@@ -148,6 +177,10 @@ class PlaylistViewModel @Inject constructor(
         _state.update { it.copy(tracks = before.filter { t -> t.id != track.id }) }
         library.removeFromPlaylist(playlistId, track.id).also { ok ->
             if (!ok) _state.update { it.copy(tracks = before) }
+            else _state.update { state ->
+                state.copy(playlist = state.playlist?.copy(tracks = state.tracks,
+                    originalTrackIds = state.playlist.originalTrackIds?.filterNot { it == track.id }))
+            }
         }
     }
 
