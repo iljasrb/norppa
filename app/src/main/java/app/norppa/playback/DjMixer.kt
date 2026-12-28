@@ -14,7 +14,7 @@ internal class DjMixer(
     private val left = Bands()
     private val right = Bands()
     private val outLevel = pair.tail?.loudness(plan.startMs, plan.lengthMs) ?: .1
-    private val inLevel = pair.head?.loudness(plan.cueMs, (plan.lengthMs * plan.speed).toLong()) ?: .1
+    private val inLevel = pair.head?.loudness(plan.cueMs, sourceElapsed(plan.lengthMs, plan.lengthMs, plan.speed)) ?: .1
     // Estimate loudness over the chosen musical passage. Ignore padding and
     // de-emphasize sub-bass, which otherwise dominates a kick-heavy RMS reading.
     private fun DjWindow.loudness(start: Long, length: Long): Double {
@@ -35,7 +35,7 @@ internal class DjMixer(
     private val sweepLow = DoubleArray(2)
     private val sweepHigh = DoubleArray(2)
     private val throwEcho = plan.style == DjStyle.ECHO
-    private val eq = if (throwEcho || plan.style == DjStyle.EQ) BandHandoff(pair, plan) else null
+    private val eq = if (throwEcho || plan.style == DjStyle.EQ || plan.style == DjStyle.DROP) BandHandoff(pair, plan) else null
     private val overlay = plan.style == DjStyle.VOCAL
     private var leadPower = 0.0
     private var centerLow = 0.0
@@ -227,6 +227,37 @@ internal class DjMixer(
     }
 }
 
+/** Move the midrange separately from the kick. Search one beat either side
+ * for a gap between lead lines. Penalize losing the outgoing line after the
+ * swap and burying the incoming one before it. No work on the render thread. */
+internal fun leadExchange(pair: DjTransition, plan: Blend, hand: Double, beat: Double): Double {
+    val a = pair.tail?.structure ?: return hand
+    val b = pair.head?.structure ?: return hand
+    val radius = min(beat, min(hand, plan.lengthMs - hand) * .55)
+    if (radius < 125) return hand
+    var best = Double.POSITIVE_INFINITY
+    var at = hand
+    for (step in -4..4) {
+        val shift = radius * step / 4
+        val candidate = hand + shift
+        var cost = abs(shift) / radius * .55
+        for (i in -6..6) {
+            val t = (hand + i * radius / 4).roundToLong()
+            val left = a.at(plan.startMs + t) ?: return hand
+            val right = b.at(plan.cueMs + t) ?: return hand
+            val x = max(0.0, left.lead - .4)
+            val y = max(0.0, right.lead - .4)
+            val share = smoothStep(t.toDouble(), candidate - beat * .6, candidate + beat * .6)
+            cost += x * share + y * (1 - share) + 4 * x * y * share * (1 - share)
+        }
+        if (cost < best) {
+            best = cost
+            at = candidate
+        }
+    }
+    return at
+}
+
 /** Native-speed transition for unrelated rhythms. Give the incoming
  * texture room before transferring bass, then finish the midrange exchange.
  * The weights already include the fader, so no additional gate is applied. */
@@ -237,16 +268,24 @@ private class BandHandoff(pair: DjTransition, plan: Blend) {
     init {
         val beat = ((pair.tail?.grid ?: pair.head?.grid)?.barMs?.div(4) ?: 500.0).coerceIn(300.0, 700.0)
         val hand = requireNotNull(plan.swapMs ?: plan.pivotMs).toDouble()
-        val left = pair.tail?.structure?.at(plan.startMs + hand.toLong())
-        val right = pair.head?.structure?.at(plan.cueMs + hand.toLong())
+        val mid = if (plan.style == DjStyle.EQ) leadExchange(pair, plan, hand, beat) else hand
+        val left = pair.tail?.structure?.at(plan.startMs + mid.toLong())
+        val right = pair.head?.structure?.at(plan.cueMs + mid.toLong())
         val competing = (left?.lead ?: 0f) > .55 && (right?.lead ?: 0f) > .55
         val echo = plan.style == DjStyle.ECHO
         val landing = if (!echo && (left == null || right == null)) hand else plan.lengthMs.toDouble()
         fun band(i: Int, before: Double, after: Double) {
-            start[i] = max(0.0, hand - before * beat)
-            end[i] = min(landing, hand + after * beat)
+            val center = if (i == 1) mid else hand
+            start[i] = max(0.0, center - before * beat)
+            end[i] = min(landing, center + after * beat)
         }
-        if (echo) {
+        if (plan.style == DjStyle.DROP) {
+            // Tease the hats, open the mids, then clear the previous kick
+            // just before the new one. All bands are fully open on impact.
+            band(2, 6.0, -.5)
+            band(1, 3.0, -.15)
+            band(0, .65, -.025)
+        } else if (echo) {
             // Leave room for the delayed repeats. Limit the approach when a
             // short ending would otherwise put almost all the rise before the hit.
             val remaining = (landing - hand) / beat

@@ -193,7 +193,10 @@ fun PlayerScreen(
                 value = extras.otherReadings(source)
             }
             val djStatus by playback.djStatus.collectAsStateWithLifecycle()
+            val preview by playback.djPreview.collectAsStateWithLifecycle()
+            val cue = preview?.takeIf { canSeek && it.from == track.id.toString() }
             TrackInfoSheet(
+                onJumpToTransition = cue?.let { plan -> { playback.seekToTransition(plan) } },
                 djStatus = djStatus,
                 djProgress = playback.djProgress,
                 alternatives = variants,

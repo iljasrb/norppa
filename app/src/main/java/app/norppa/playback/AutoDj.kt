@@ -17,6 +17,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
+// Seeking flushes the decoder and cancels the mix. Leave time to re-prime
+// the incoming audio before the planned overlap begins.
+internal data class DjPreview(val from: String, val to: String, val startMs: Long) {
+    fun target(current: String?, next: String?): Long? =
+        if (from == current && to == next) (startMs - 6000L).coerceAtLeast(0L) else null
+}
+
 internal class AutoDj(
     private val analysis: DjAnalysis,
     private val player: ExoPlayer,
@@ -106,6 +113,7 @@ internal class AutoDj(
             } ?: return
             val synced = plan.bars > 0 || plan.pulse
             val description = when {
+                plan.style == DjStyle.DROP -> "Bass drop"
                 plan.style == DjStyle.VOCAL -> "${plan.bars} bars, vocal overlay"
                 plan.style == DjStyle.EQ -> "EQ blend"
                 plan.style == DjStyle.ECHO -> "Echo out"
@@ -121,9 +129,10 @@ internal class AutoDj(
             } else ""
             val detail = if (harmony.isEmpty()) description else "$description, $harmony"
             analysis.status.value = "Up next, $detail"
-            while (plan.startMs - player.currentPosition > 12000) delay(250)
             val length = next.mediaMetadata.extras?.getLong("sourceDuration") ?: 0L
             if (length in 1..59999) return
+            analysis.preview.value = DjPreview(from.mediaId, next.mediaId, plan.startMs)
+            while (plan.startMs - player.currentPosition > 12000) delay(250)
             val intro = kotlinx.coroutines.withTimeoutOrNull((plan.startMs - player.currentPosition - 550).coerceAtLeast(0)) {
                 analysis.prime(next, plan, duration)
             } ?: return
@@ -144,6 +153,7 @@ internal class AutoDj(
                 delay(if (elapsed < -500) 150 else 40)
             }
         } finally {
+            analysis.preview.value = null
             analysis.progress.value = null
             player.removeListener(listener)
             if (bus.mixer === active) bus.mixer = null

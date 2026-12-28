@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -46,6 +47,7 @@ internal fun TrackInfoSheet(
     audioPath: List<PathStep>,
     audioLoading: Boolean,
     djStatus: String?,
+    onJumpToTransition: (() -> Unit)?,
     djProgress: StateFlow<Float?>,
     commentCount: Long?,
     scrobble: ScrobblePreview?,
@@ -154,6 +156,9 @@ internal fun TrackInfoSheet(
         if (djStatus != null) {
             InfoSection("Auto DJ (Beta)") {
                 Text(djStatus, style = MaterialTheme.typography.bodyMedium)
+                if (onJumpToTransition != null) {
+                    FilledTonalButton(onClick = onJumpToTransition) { Text("Jump to transition") }
+                }
                 val progress = djProgress.collectAsStateWithLifecycle()
                 if (progress.value != null) {
                     LinearProgressIndicator(progress = { progress.value ?: 1f }, modifier = Modifier.fillMaxWidth())

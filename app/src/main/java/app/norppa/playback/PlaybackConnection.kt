@@ -141,6 +141,7 @@ class PlaybackConnection @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
 ) {
 
+    internal val djPreview = dj.preview.asStateFlow()
     val djProgress = dj.progress.asStateFlow()
     val djStatus: StateFlow<String?> = dj.status
     private val _state = MutableStateFlow(PlaybackUiState())
@@ -1206,6 +1207,16 @@ class PlaybackConnection @Inject constructor(
             repeatAll && queue.isNotEmpty() -> playLogical(queue.lastIndex)
             else -> seekTo(0)
         }
+    }
+
+    internal fun seekToTransition(preview: DjPreview) {
+        val c = controller ?: return
+        if (dj.preview.value !== preview || cast.state.value.isConnected || sleep.plan.value != null ||
+            !settings.autoDj.value.enabled || _state.value.preparing) return
+        val next = c.currentMediaItemIndex + 1
+        if (next !in 0 until c.mediaItemCount) return
+        val target = preview.target(c.currentMediaItem?.mediaId, c.getMediaItemAt(next).mediaId) ?: return
+        seekTo(target)
     }
 
     fun seekTo(positionMs: Long) {
