@@ -86,6 +86,31 @@ class DjAdaptiveTest {
         assertEquals(2000L, plan.swapMs)
     }
 
+    @Test fun shortEditsPlayFromTheBeginningOnEitherSideOfTheMix() {
+        for (length in listOf(45000L, 59209L, 59999L)) {
+            for ((from, to) in listOf(length to duration, duration to length)) {
+                assertNull(djDurationReason(from, incoming = false))
+                assertNull(djDurationReason(to, incoming = true))
+                val settings = options.forPair(from, to)
+                val p = musicalBlend(tail.copy(grid = grid, structure = null),
+                    intro(96), from, from, settings)!!
+                assertEquals(0L, p.cueMs)
+                assertEquals(2, p.bars)
+                assertTrue(p.lengthMs <= 4000)
+            }
+        }
+        assertSame(options, options.forPair(60000, 60000))
+    }
+
+    @Test fun excludedDurationsExplainWhichTrackCannotMix() {
+        assertEquals("Track is under 45 seconds", djDurationReason(44999, incoming = false))
+        assertEquals("Next track is under 45 seconds", djDurationReason(44999, incoming = true))
+        assertNull(planBlend(grid, grid, 44999, 44999, options))
+        assertNull(djDurationReason(0, incoming = true))
+        assertNull(djDurationReason(1200000, incoming = false))
+        assertEquals("Track is over 20 minutes", djDurationReason(1200001, incoming = false))
+    }
+
     @Test fun previewLeavesPreparationTimeAndRejectsChangedTracks() {
         val cue = DjPreview("a", "b", 90000)
         assertEquals(84000L, cue.target("a", "b"))
