@@ -113,6 +113,8 @@ internal class AutoDj(
             } ?: return
             val synced = plan.bars > 0 || plan.pulse
             val description = when {
+                plan.style == DjStyle.ROLL -> "Loop roll"
+                plan.style == DjStyle.BRAKE -> "Vinyl brake"
                 plan.style == DjStyle.DROP -> "Bass drop"
                 plan.style == DjStyle.VOCAL -> "${plan.bars} bars, vocal overlay"
                 plan.style == DjStyle.EQ -> "EQ blend"

@@ -26,7 +26,7 @@ internal data class BeatGrid(
     val steady get() = confidence >= .58 && accent >= .08
 }
 
-internal enum class DjStyle { BLEND, EQ, ECHO, SWEEP, VOCAL, DROP }
+internal enum class DjStyle { BLEND, EQ, ECHO, SWEEP, VOCAL, DROP, ROLL, BRAKE }
 
 @Serializable
 internal data class Blend(
@@ -41,6 +41,7 @@ internal data class Blend(
     val pivotMs: Long? = null,
     val swapMs: Long? = null,
     val style: DjStyle = DjStyle.BLEND,
+    val rollBeatMs: Long? = null,
 )
 
 internal const val FRAME_MS = 5
