@@ -30,19 +30,26 @@ internal data class LrcLibEntry(
     val syncedLyrics: String? = null,
 )
 
+private val creditSeparator = Regex("""(?i)\s+(?:feat\.?|ft\.?|featuring|x|&)\s+|,\s+""")
+
+private fun credits(name: String) = creditSeparator.split(name).map(Text::fold).filter { it.isNotBlank() }
+
 /** Of what the search found, the words that belong to this recording and not to another version of it. */
 internal fun bestLyrics(found: List<LrcLibEntry>, artist: String, title: String, durationMs: Long): String? {
     val wantedTitle = Text.fold(title)
     val wantedArtist = Text.fold(artist)
+    val acts = credits(artist)
     fun off(entry: LrcLibEntry) = abs((entry.duration ?: 0.0) * 1_000 - durationMs)
     return found.filter { entry ->
         val by = Text.fold(entry.artistName.orEmpty())
         !entry.instrumental && !entry.syncedLyrics.isNullOrBlank() &&
             Text.fold(entry.trackName.orEmpty()) == wantedTitle &&
-            by.isNotEmpty() && (by in wantedArtist || wantedArtist in by) &&
+            by.isNotEmpty() && wantedArtist.isNotEmpty() &&
+            (by == wantedArtist || by in acts || wantedArtist in credits(entry.artistName.orEmpty())) &&
             // Lines timed for another edit would run away from the song.
             off(entry) <= MAX_OFF_MS
-    }.minByOrNull(::off)?.syncedLyrics
+    }.minWithOrNull(compareBy<LrcLibEntry> { Text.fold(it.artistName.orEmpty()) != wantedArtist }
+        .thenBy(::off))?.syncedLyrics
 }
 
 private const val MAX_OFF_MS = 3_000.0
@@ -60,21 +67,33 @@ class LyricsRepository @Inject constructor(
     private val json: Json,
     private val db: NorppaDb,
 ) {
-    suspend fun of(trackId: Long, artist: String, title: String, durationMs: Long, album: String? = null, byWord: Boolean = false): Lyrics? = withContext(Dispatchers.IO) {
-        if (artist.isBlank() || title.isBlank() || durationMs !in SONG_MS) return@withContext null
-        // What was found without asking for words is asked for again with them, and the other way round.
-        val key = Text.fold("$artist $title") + if (byWord) "|words" else ""
+    suspend fun of(
+        trackId: Long, artist: String, title: String, durationMs: Long, album: String? = null,
+        byWord: Boolean = false, onCached: suspend (Lyrics) -> Unit = {},
+    ): Lyrics? {
+        if (artist.isBlank() || title.isBlank() || durationMs !in SONG_MS) return null
+        val key = "v2|${Text.fold(artist)}|${Text.fold(title)}" + if (byWord) "|words" else ""
         val now = System.currentTimeMillis()
-        db.lyrics(trackId)?.takeIf { it.key == key }?.let { kept ->
-            if (kept.lrc.isNotEmpty()) return@withContext parseLrc(kept.lrc)
-            if (now - kept.fetchedAt < MISS_TTL_MS) return@withContext null
+        val kept = db.lyrics(trackId)?.takeIf { it.key == key }
+        val cached = kept?.let { withContext(Dispatchers.Default) { parseLrc(it.lrc) } }
+        if (kept != null) {
+            if (cached == null && now - kept.fetchedAt < MISS_TTL_MS) return null
+            if (cached != null) {
+                if (!needsWordRefresh(byWord, cached, now - kept.fetchedAt)) return cached
+                onCached(cached)
+            }
         }
-        // Not being able to ask is no answer, and is not remembered as one.
-        val words = if (byWord) attempt { searchWords(artist, title, album, durationMs) } else ""
-        val lrc = words?.ifEmpty { null }
-            ?: bestLyrics(attempt { search(artist, title) } ?: return@withContext null, artist, title, durationMs).orEmpty()
-        if (words != null) attempt { db.putLyrics(LyricsEntity(trackId, key, lrc, now)) }
-        parseLrc(lrc)
+        return withContext(Dispatchers.IO) {
+            val words = if (byWord) attempt { searchWords(artist, title, album, durationMs) } else ""
+            // A provider outage must not replace good lines or reset their expiry.
+            if (words == null && cached != null) return@withContext cached
+            val lrc = words?.takeIf { it.isNotBlank() && parseLrc(it)?.byWord == true }
+                ?: kept?.lrc?.takeIf { cached != null }
+                ?: bestLyrics(attempt { search(artist, title) } ?: return@withContext null,
+                    artist, title, durationMs).orEmpty()
+            if (words != null) attempt { db.putLyrics(LyricsEntity(trackId, key, lrc, now)) }
+            parseLrc(lrc)
+        }
     }
 
     /**
@@ -123,3 +142,7 @@ class LyricsRepository @Inject constructor(
         const val MISS_TTL_MS = 14L * 24 * 60 * 60_000
     }
 }
+
+
+internal fun needsWordRefresh(requested: Boolean, cached: Lyrics, ageMs: Long) =
+    requested && !cached.byWord && ageMs >= 24 * 60 * 60_000L

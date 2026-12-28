@@ -117,7 +117,8 @@ internal class AutoDj(
         var active: DjMixer? = null
         try {
             analysis.status.value = "Finding beats and phrases…"
-            val transition = analysis.transition(from, next, duration, options) {
+            val retry = DjRetry()
+            val transition = analysis.transition(from, next, duration, options, retry) {
                 player.currentPosition
             } ?: return
             val tail = transition.tail
@@ -152,7 +153,9 @@ internal class AutoDj(
             analysis.preview.value = DjPreview(from.mediaId, next.mediaId, plan.startMs)
             while (plan.startMs - player.currentPosition > 12000) delay(250)
             val intro = kotlinx.coroutines.withTimeoutOrNull((plan.startMs - player.currentPosition - 550).coerceAtLeast(0)) {
-                analysis.prime(next, plan, duration)
+                retry.read({ plan.startMs - player.currentPosition - 550 }) { timeout ->
+                    analysis.prime(next, plan, duration, timeout)
+                }
             } ?: return
             if (player.currentPosition + 450 >= plan.startMs || player.currentMediaItemIndex != index) return
             val lead = minOf(tail?.exitLeadMs ?: 0L, options.trimSeconds * 1000L)

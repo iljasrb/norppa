@@ -39,6 +39,9 @@ import java.time.OffsetDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal fun checkedPlaylistOrder(current: List<Long>, expected: List<Long>, ordered: List<Long>): List<Long>? =
+    ordered.takeIf { current == expected && ordered.sorted() == expected.sorted() }
+
 /**
  * The signed-in user's own library: likes, reposts, follows and playlists. [sendWrite] says which
  * client a write goes out from.
@@ -434,9 +437,14 @@ class LibraryRepository @Inject constructor(
     suspend fun addToPlaylist(playlistId: Long, trackIds: List<Long>): Boolean =
         editPlaylistTracks(playlistId) { current -> current + trackIds.filterNot(current::contains).distinct() }
 
+    suspend fun reorderPlaylist(playlistId: Long, expected: List<Long>, ordered: List<Long>): Boolean =
+        editPlaylistTracks(playlistId) { current ->
+            checkedPlaylistOrder(current, expected, ordered)
+        }
+
     private val playlistEdits = Mutex()
 
-    private suspend fun editPlaylistTracks(playlistId: Long, edit: (List<Long>) -> List<Long>): Boolean =
+    private suspend fun editPlaylistTracks(playlistId: Long, edit: (List<Long>) -> List<Long>?): Boolean =
         withContext(Dispatchers.IO) {
             playlistEdits.withLock {
                 val path = "/$playlistId"
@@ -451,7 +459,7 @@ class LibraryRepository @Inject constructor(
                         else -> return@withLock false
                     }.takeIf { it.size >= playlist.optInt("track_count", -1) && it.all { id -> id > 0L } }
                 }.getOrNull() ?: return@withLock false
-                val updated = edit(current)
+                val updated = edit(current) ?: return@withLock false
                 current == updated || playlistRequest("PUT", path, JSONObject().put("tracks", JSONArray(updated))).ok
             }
         }

@@ -110,6 +110,7 @@ private const val EXTEND_BACKOFF_MS = 30_000L
  */
 @Singleton
 class QueueCommands @Inject constructor() {
+    internal val navigation = MutableStateFlow(false to false)
     @Volatile var next: () -> Unit = {}
     @Volatile var previous: () -> Unit = {}
     @Volatile var canNext: () -> Boolean = { false }
@@ -313,6 +314,13 @@ class PlaybackConnection @Inject constructor(
         // included: with repeat on, "next" at the last track wraps instead of greying out.
         commands.canNext = ::canSkipToNext
         commands.canPrevious = ::canSkipToPrevious
+        // Repeat and logical queue edits can change transport controls without
+        // changing the one- or two-item Media3 timeline.
+        mainScope.launch {
+            state.map { canSkipToNext() to canSkipToPrevious() }.distinctUntilChanged().collect {
+                commands.navigation.value = it
+            }
+        }
         sleep.attach(sleepHost)
         // An artist blocked while their tracks are lined up does not get to play them.
         mainScope.launch { blocked.ids.collect { dropBlocked() } }

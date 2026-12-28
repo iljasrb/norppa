@@ -164,6 +164,8 @@ data class Playlist(
     val label_name: String? = null,
     /** "public" or "private"; owned playlists only. */
     val sharing: String? = null,
+    /** Complete order before unavailable track stubs were hidden. */
+    @kotlinx.serialization.Transient val originalTrackIds: List<Long>? = null,
 ) {
     val isPrivate: Boolean get() = sharing == "private"
 

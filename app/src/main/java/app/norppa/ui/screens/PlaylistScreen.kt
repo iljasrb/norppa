@@ -124,8 +124,8 @@ fun PlaylistScreen(
     if (state.failed) {
         AlertDialog(
             onDismissRequest = { viewModel.dismissFailure() },
-            title = { Text(if (onDevice) "Could not save changes" else "SoundCloud refused that change") },
-            text = { Text("Try again.") },
+            title = { Text(if (onDevice) "Could not save changes" else "Could not save playlist changes") },
+            text = { Text(if (onDevice) "Try again." else "Reopen the playlist to check its latest version, then try again.") },
             confirmButton = {
                 TextButton(onClick = { viewModel.dismissFailure() }) { Text("OK") }
             },
@@ -137,6 +137,7 @@ fun PlaylistScreen(
     val visible = remember(state.tracks, query) {
         if (query.isBlank()) state.tracks else state.tracks.filter { it.matchesSearch(query) }
     }
+    val canMove = state.owned && !state.busy && playlist?.isSystem != true && query.isBlank()
     val cover = playlist?.artwork_url ?: state.tracks.firstOrNull()?.artwork_url
     fun play(tracks: List<Track>, index: Int = 0) {
         if (playlist != null) actions.playFrom(playlist, tracks, index)
@@ -235,7 +236,7 @@ fun PlaylistScreen(
             state.loading -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
             state.tracks.isEmpty() -> item { EmptyState(if (playlist == null) "This playlist could not be loaded" else "This playlist is empty") }
             visible.isEmpty() -> item { EmptyState("No matches") }
-            else -> itemsIndexed(visible, key = { _, track -> track.id }) { index, track ->
+            else -> itemsIndexed(visible, key = { index, track -> "${track.id}:$index" }) { index, track ->
                 TrackRow(
                     track = track,
                     modifier = itemMotion(),
@@ -250,8 +251,8 @@ fun PlaylistScreen(
                         {
                             RowMenu(
                                 onRemove = { viewModel.removeTrack(track) },
-                                up = if (onDevice && query.isBlank() && index > 0) ({ viewModel.move(track, -1) }) else null,
-                                down = if (onDevice && query.isBlank() && index < visible.lastIndex) ({ viewModel.move(track, 1) }) else null,
+                                up = if (canMove && index > 0) ({ viewModel.move(visible, index, -1) }) else null,
+                                down = if (canMove && index < visible.lastIndex) ({ viewModel.move(visible, index, 1) }) else null,
                             )
                         }
                     } else {

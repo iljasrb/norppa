@@ -22,6 +22,7 @@ import javax.inject.Singleton
 import kotlin.math.abs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,6 +30,33 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val bpmTag = Regex("""(?i)\b(\d{2,3})\s*bpm\b""")
+
+internal class TransientDjRead : Exception()
+
+// One retry budget for the entire pair, including both scans and the PCM prefix.
+internal class DjRetry {
+    private var used = false
+
+    suspend fun <T> read(remaining: () -> Long, block: suspend (Long) -> T?): T? {
+        val budget = remaining()
+        if (budget <= 0) return null
+        val timeout = if (!used && budget in 9000L..12000L) 6000L else minOf(budget, 12000L)
+        return try {
+            block(timeout)
+        } catch (_: TransientDjRead) {
+            if (used || remaining() < 2500) return null
+            used = true
+            delay(300)
+            val left = remaining()
+            if (left < 2000) return null
+            try {
+                block(minOf(left, 12000L))
+            } catch (_: TransientDjRead) {
+                null
+            }
+        }
+    }
+}
 
 @Singleton
 class DjAnalysis @Inject constructor(
@@ -50,7 +78,7 @@ class DjAnalysis @Inject constructor(
     }
 
     internal suspend fun transition(
-        from: MediaItem, to: MediaItem, duration: Long, options: DjSettings, position: () -> Long,
+        from: MediaItem, to: MediaItem, duration: Long, options: DjSettings, retry: DjRetry, position: () -> Long,
     ): DjTransition? {
         val key = transitionKey(variant(from), variant(to), duration, options)
         val cached = withContext(Dispatchers.IO) { transitions.getString(key, null) }
@@ -60,8 +88,9 @@ class DjAnalysis @Inject constructor(
         val window = minOf(64000, 34000 + options.trimSeconds * 1000)
         // Leave time to prepare the incoming PCM even when enabled late in a song.
         val measured = withTimeoutOrNull((duration - position() - 5500).coerceAtLeast(0)) {
-            val tail = analyze(from, (duration - window).coerceAtLeast(0), window, outro = true)
-            val head = if (tail == null) null else analyze(to, 0, window, outro = false)
+            val left = { duration - position() - 5500 }
+            val tail = retry.read(left) { analyze(from, (duration - window).coerceAtLeast(0), window, true, it) }
+            val head = if (tail == null) null else retry.read(left) { analyze(to, 0, window, false, it) }
             tail to head
         }
         val tail = measured?.first?.withLocalPulse(duration, outro = true)
@@ -81,19 +110,19 @@ class DjAnalysis @Inject constructor(
 
     // Decode only the bounded prefix required for this play. The disk cache
     // stores measurements and plans, never an extra copy of rendered PCM.
-    internal suspend fun prime(item: MediaItem, plan: Blend, duration: Long): DjIntro? {
+    internal suspend fun prime(item: MediaItem, plan: Blend, duration: Long, timeout: Long): DjIntro? {
         val span = duration - plan.startMs + 100
         val window = plan.cueMs + (span * maxOf(1f, plan.speed)).toLong() + 400
         if (window !in 1..59000) return null
         val scan = Scan(window.toInt(), capture = true)
-        if (!decode(item, 0, scan) || scan.size < scan.frameCount) return null
+        if (!decode(item, 0, scan, timeout) || scan.size < scan.frameCount) return null
         val pcm = scan.pcm ?: return null
         return withContext(Dispatchers.Default) {
             stretchIntro(pcm, scan.rate, scan.channels, scan.startMs, plan, span)
         }
     }
 
-    private suspend fun decode(item: MediaItem, offset: Long, scan: Scan): Boolean {
+    private suspend fun decode(item: MediaItem, offset: Long, scan: Scan, timeout: Long): Boolean {
         val factory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean): AudioSink =
@@ -105,7 +134,14 @@ class DjAnalysis @Inject constructor(
             .build()
         return try {
             player.addListener(object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) { scan.done.complete(false) }
+                override fun onPlayerError(error: PlaybackException) {
+                    when (error.errorCode) {
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                        PlaybackException.ERROR_CODE_TIMEOUT -> scan.done.completeExceptionally(TransientDjRead())
+                        else -> scan.done.complete(false)
+                    }
+                }
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_ENDED) scan.done.complete(true)
                 }
@@ -113,19 +149,19 @@ class DjAnalysis @Inject constructor(
             player.setMediaItem(item, offset)
             player.prepare()
             player.play()
-            withTimeoutOrNull(12000) { scan.done.await() } == true
+            withTimeoutOrNull(timeout) { scan.done.await() } ?: throw TransientDjRead()
         } finally {
             player.release()
         }
     }
 
-    private suspend fun analyze(item: MediaItem, offset: Long, window: Int, outro: Boolean): DjWindow? {
+    private suspend fun analyze(item: MediaItem, offset: Long, window: Int, outro: Boolean, timeout: Long): DjWindow? {
         val key = "${variant(item)}:$offset:$window:$outro"
         withContext(Dispatchers.IO) {
             cache.getString(key, null)?.let { runCatching { Json.decodeFromString<DjWindow>(it) }.getOrNull() }
         }?.let { return it }
         val scan = Scan(window)
-        val completed = decode(item, offset, scan)
+        val completed = decode(item, offset, scan, timeout)
         // A timed-out scan can miss the ending. Never cache or align against a partial window.
         if (!completed || scan.size < 12000 / FRAME_MS) return null
         val hint = bpmTag.find(item.mediaMetadata.title?.toString().orEmpty())?.groupValues?.get(1)?.toIntOrNull()
