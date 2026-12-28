@@ -11,7 +11,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
+import app.norppa.R
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -155,9 +159,14 @@ internal fun TrackInfoSheet(
 
         if (djStatus != null) {
             InfoSection("Auto DJ (Beta)") {
-                Text(djStatus, style = MaterialTheme.typography.bodyMedium)
-                if (onJumpToTransition != null) {
-                    FilledTonalButton(onClick = onJumpToTransition) { Text("Jump to transition") }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(djStatus, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    if (onJumpToTransition != null) {
+                        FilledTonalIconButton(onClick = onJumpToTransition, shape = CircleShape) {
+                            Icon(painterResource(R.drawable.ic_double_chevron), "Jump to transition")
+                        }
+                    }
                 }
                 val progress = djProgress.collectAsStateWithLifecycle()
                 if (progress.value != null) {

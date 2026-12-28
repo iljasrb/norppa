@@ -177,10 +177,10 @@ internal fun musicalBlend(out: DjWindow?, into: DjWindow?, duration: Long, remai
     // Keep an established phrase or vocal mix. A single shared downbeat can
     // otherwise bridge a tempo change without stretching either track.
     if (options.bars == 0 && (winner?.bars ?: 0) == 0 && winner?.pulse != true) {
-        dropBlend(out, into, end, available, options.trimSeconds * 1000L, duration)?.let { return it.chooseExit(out, into, duration) }
+        dropBlend(out, into, end, available, options.trimSeconds * 1000L, duration)?.let { return it.chooseExit(out, into, duration, available) }
     }
     // A rejected phrase must never become the fallback when no switch scored.
-    return winner?.styled(out, into, available)?.chooseExit(out, into, duration) ?: if (base.cueMs <= cue) base.styled(out, into, available)
+    return winner?.styled(out, into, available)?.chooseExit(out, into, duration, available) ?: if (base.cueMs <= cue) base.styled(out, into, available)
         else Blend(duration - 3500, 0, 3500)
 }
 

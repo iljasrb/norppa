@@ -6,11 +6,11 @@
 
 `PlaybackService.kt` owns one local player, its session and audio focus. `AutoDj.kt` schedules a mix on the renderer. A position discontinuity or playlist edit cancels preparation and overlap. Pause stops the shared output. Sleep timers and remote routes suspend mixing. Ineligible pairs include tracks under 45 seconds or over 20 minutes, chaptered mixes, marked album transitions, DRM, podcasts and identical adjacent IDs. If either track is 45 to 59 seconds long, the planner preserves the intro, disables extended drop cues and limits phrase blends to two bars. The info card distinguishes an excluded current or incoming track from a missing next item.
 
-The Auto DJ card in Track info shows **Jump to transition** when a local mix is planned. It seeks six seconds before the overlap so the canceled decoder can prepare again. The action checks both media IDs and the active plan before seeking. It leaves the sheet open and preserves the play or pause state.
+The Auto DJ card in Track info shows a circular fast-forward button labeled **Jump to transition** when a local mix is planned. It seeks six seconds before the overlap so the canceled decoder can prepare again. The action checks both media IDs and the active plan before seeking. It leaves the sheet open and preserves the play or pause state.
 
 ## Transition cache
 
-`DjAnalysis.kt` stores the reusable `DjTransition` separately from the per-track measurements. Version 11 of the transition cache uses version 7 measurements with quarter-second structural profiles. Older pairs are replanned on first use from available measurements. The ordered pair of track variants, duration, bar count, cue limit and tempo limit determine the key. A cached plan includes source positions, speed and the measurements used by the EQ. The cache holds up to 48 pairs. It excludes signed stream URLs, live player state and audio samples. Late seeks recalculate a shorter overlap without replacing the full plan. A timeout leaves the pair uncached.
+`DjAnalysis.kt` stores the reusable `DjTransition` separately from the per-track measurements. Version 12 of the transition cache uses version 7 measurements with quarter-second structural profiles. Older pairs are replanned on first use from available measurements. The ordered pair of track variants, duration, bar count, cue limit and tempo limit determine the key. A cached plan includes source positions, speed and the measurements used by the EQ. The cache holds up to 48 pairs. It excludes signed stream URLs, live player state and audio samples. Late seeks recalculate a shorter overlap without replacing the full plan. A timeout leaves the pair uncached.
 
 ## What decides the mix
 
@@ -34,7 +34,7 @@ For EQ blends, the mixer searches up to one beat either side of the bass exchang
 
 `DjExit.kt` evaluates native-speed beat switches and bass drops. A strong incoming attack or impact and a clear outgoing ending are required. The planner avoids prominent leads and outgoing builds. It chooses at most one effect. The Auto DJ card names the selected move.
 
-* **Loop roll** captures a measured outgoing hit roughly two beats before the handoff. Either grid can establish the reference tempo. The mixer plays two half beats, two quarters and four eighths with a 2 ms splice into the audio immediately preceding each repeat. The final subdivision ends on the incoming attack.
+* **Loop roll** captures a measured outgoing hit roughly two beats before the handoff. The planner checks both grids and requires an incoming downbeat with a measured attack. The first half beat follows the outgoing tempo, the middle beat changes period linearly, and the final four eighths follow the incoming tempo. The mixer plays two half beats, two quarters and four eighths with a 2 ms splice into the audio immediately preceding each repeat. The final subdivision ends on the incoming attack.
 * **Vinyl brake** slows the last outgoing beat before a strong impact or a large tempo change. The platter slows at a constant rate, reaching half speed and one octave down halfway through the beat. The gain stays at unity.
 
 Both effects bypass the EQ crossfade. A 2 ms splice ends on the incoming attack, which plays at full gain subject to the shared peak limiter. A stereo buffer holds at most 702 ms of outgoing samples in RAM. The incoming clock, track length, decoder continuation and scrobbling stay unchanged. These effects use the existing analysis windows. No additional stream requests are needed.

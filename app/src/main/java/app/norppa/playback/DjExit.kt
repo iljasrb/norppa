@@ -4,7 +4,7 @@ import kotlin.math.*
 
 /** A roll needs a repeatable drum hit. A brake needs a strong landing and
  * room for the pitch dive. Never decorate a stretched phrase or a quiet fade. */
-internal fun Blend.chooseExit(out: DjWindow, into: DjWindow, duration: Long): Blend {
+internal fun Blend.chooseExit(out: DjWindow, into: DjWindow, duration: Long, available: Long): Blend {
     val hand = swapMs ?: return this
     if (style != DjStyle.DROP && (pivotMs == null || style != DjStyle.EQ && style != DjStyle.ECHO)) return this
     val a = out.structure ?: return this
@@ -21,24 +21,38 @@ internal fun Blend.chooseExit(out: DjWindow, into: DjWindow, duration: Long): Bl
     val landing = approach.takeLast(5)
     val impact = style == DjStyle.DROP || landing.any { it.impact }
     if (!impact && !attack || landing.maxOf { it.level } < head.energy * .7) return this
-    fun clear(span: Long, roll: Boolean = false): Boolean {
+    fun clear(span: Long, roll: Boolean = false, landingMs: Long = hit): Boolean {
         if (hand < span + 100) return false
-        for (t in hit - span until startMs + lengthMs step 125) {
+        for (t in landingMs - span until startMs + lengthMs step 125) {
             val x = a.at(t) ?: return false
-            if (x.lead > .5 || x.build || (x.impact && !(roll && t < hit - span + 250))) return false
+            if (x.lead > .5 || x.build || (x.impact && !(roll && t < landingMs - span + 250))) return false
         }
         return true
     }
-    // Anchor the slice just before a measured attack, even if the outgoing
-    // grid has drifted. Either deck can supply the two-beat reference.
-    val periods = listOfNotNull(grid, into.grid).filter { it.confidence >= .47 }.map { it.barMs / 4 }
-    val rollBeat = tail.attacks.map { (hit - (duration - tail.quietMs - it) + 6) / 2 }
-        .filter { it in 300L..700L && periods.any { p -> abs(it - p) <= p * .10 } }
-        .minByOrNull { n -> periods.minOf { abs(it - n) } }
-    if (rollBeat != null && clear(2 * rollBeat, roll = true) &&
-        (a.at(hit - 2 * rollBeat + 10)?.level ?: 0f) > tail.energy * .55 &&
-        (entry - 2 * rollBeat until entry step 125).all { (b.at(it)?.lead ?: 1f) < .5 }) {
-        return copy(style = DjStyle.ROLL, filtered = false, rollBeatMs = rollBeat)
+    // Start on a real outgoing beat and land on a measured incoming downbeat.
+    // Move the overlap, never stretch the roll to fill an arbitrary gap.
+    val next = into.grid
+    if (grid != null && next != null && min(grid.confidence, next.confidence) >= .5 && attack) {
+        fun error(ms: Long, g: BeatGrid, unit: Double): Double {
+            val phase = (ms - g.phraseMs) / unit
+            return abs(phase - round(phase)) * unit
+        }
+        val target = exitBeat(next, null)
+        val span = beat + target
+        val capture = tail.attacks.map { duration - tail.quietMs - it }
+            .filter { error(it, grid, grid.barMs / 4) <= 25 }
+            .minByOrNull { abs(it + span - hit) }
+        if (capture != null && target <= beat + 10 && error(entry, next, next.barMs) <= 20 &&
+            head.attacks.any { abs(head.quietMs + it - entry) <= 10 }) {
+            val shift = capture + span - hit
+            if (abs(shift) <= 200 && lengthMs - shift in (hand + 750)..available &&
+                clear(span, roll = true, landingMs = hit + shift) &&
+                (a.at(capture)?.level ?: 0f) > tail.energy * .55 &&
+                (entry - span until entry step 125).all { (b.at(it)?.lead ?: 1f) < .5 }) {
+                return copy(startMs = startMs + shift, lengthMs = lengthMs - shift,
+                    style = DjStyle.ROLL, filtered = false, rollBeatMs = beat)
+            }
+        }
     }
     val mismatch = grid != null && into.grid != null && abs(tempoRatio(grid, into.grid) - 1) > .10
     if (grid != null && (impact || mismatch && attack) && clear(beat) &&
@@ -53,7 +67,9 @@ internal fun exitBeat(out: BeatGrid?, into: BeatGrid?) =
 
 /** Only the outgoing deck changes. Index by output time so buffer boundaries
  * cannot move the cut. History is allocated once, before the audio callback. */
-internal class DjExit(private val roll: Boolean, private val handMs: Long, private val beatMs: Long) {
+internal class DjExit(private val roll: Boolean, private val handMs: Long, private val beatMs: Long,
+                      private val targetMs: Long = beatMs) {
+    private val boundaries = IntArray(9)
     // Keep a short piece before the attack to join the end of each loop
     // directly to the next start, without attenuating the attack itself.
     private val history = ShortArray(((beatMs + 2) * 48 + 2).toInt() * 2)
@@ -72,7 +88,21 @@ internal class DjExit(private val roll: Boolean, private val handMs: Long, priva
         rate = hz
         beat = (beatMs * hz / 1000.0).roundToInt()
         cut = (handMs * hz / 1000.0).roundToInt()
-        start = cut - if (roll) 2 * beat else beat
+        // Integrate a linear change in beat length across the middle beat.
+        // The first half beat and final four eighths stay on their own grids.
+        if (roll) {
+            for (i in boundaries.indices) {
+                val pos = when {
+                    i <= 2 -> i * .5
+                    i <= 4 -> 1 + (i - 2) * .25
+                    else -> 1.5 + (i - 4) * .125
+                }
+                val ramp = (pos - .5).coerceIn(0.0, 1.0)
+                val ms = pos * beatMs + (targetMs - beatMs) * (.5 * ramp * ramp + max(0.0, pos - 1.5))
+                boundaries[i] = (ms * hz / 1000).roundToInt()
+            }
+        }
+        start = cut - if (roll) boundaries.last() else beat
         splice = hz / 500
         pre = if (roll) min(splice, start.coerceAtLeast(0)) else 0
     }
@@ -113,21 +143,12 @@ internal class DjExit(private val roll: Boolean, private val handMs: Long, priva
     }
 
     private fun repeatSlice(t: Int, channel: Int): Double {
-        // Two half beats, two quarters, four eighths. Divide the complete
-        // span so rounding at odd tempos never accumulates across repeats.
-        val section = when {
-            t < beat -> 0
-            t < beat + beat / 2 -> beat
-            else -> beat + beat / 2
-        }
-        val count = if (section > beat) 4 else 2
-        val span = if (section == 0) beat else if (section == beat) beat / 2 else beat - beat / 2
-        val local = t - section
-        val repeat = local * count / span
-        val offset = local - (repeat * span + count - 1) / count
-        val remaining = ((repeat + 1) * span + count - 1) / count - local
+        var i = 1
+        while (t >= boundaries[i]) i++
+        val offset = t - boundaries[i - 1]
+        val remaining = boundaries[i] - t
         val x = history[(pre + offset) * 2 + channel].toDouble()
-        if (remaining > pre || t + remaining == 2 * beat) return x
+        if (remaining > pre || i == boundaries.lastIndex) return x
         val next = history[(pre - remaining) * 2 + channel].toDouble()
         return join(x, next, remaining)
     }

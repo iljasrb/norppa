@@ -37,7 +37,8 @@ internal class DjMixer(
     private val throwEcho = plan.style == DjStyle.ECHO
     private val exit = if (plan.style == DjStyle.ROLL || plan.style == DjStyle.BRAKE)
         DjExit(plan.style == DjStyle.ROLL, requireNotNull(plan.swapMs),
-            plan.rollBeatMs ?: exitBeat(pair.tail?.grid, pair.head?.grid))
+            plan.rollBeatMs ?: exitBeat(pair.tail?.grid, pair.head?.grid),
+            exitBeat(pair.head?.grid, pair.tail?.grid))
         else null
     private val eq = if (throwEcho || plan.style == DjStyle.EQ || plan.style == DjStyle.DROP) BandHandoff(pair, plan) else null
     private val overlay = plan.style == DjStyle.VOCAL

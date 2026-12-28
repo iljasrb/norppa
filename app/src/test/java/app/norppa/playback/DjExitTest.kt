@@ -16,16 +16,41 @@ class DjExitTest {
     private val plan = Blend(96000, 0, 4000, pivotMs = 3000, swapMs = 3000, style = DjStyle.EQ)
 
     @Test fun onlyClearPercussiveExitsGetAnEffect() {
-        val roll = plan.chooseExit(tail, head, 100000)
+        val roll = plan.chooseExit(tail, head.copy(grid = grid.copy(phraseMs = 1000.0)), 100000, 5000)
         assertEquals(DjStyle.ROLL, roll.style)
         assertEquals(500L, roll.rollBeatMs)
         val plain = tail.copy(edge = edge.copy(attacks = emptyList()))
-        assertEquals(DjStyle.BRAKE, plan.chooseExit(plain, head, 100000).style)
-        assertEquals(plan, plan.chooseExit(plain, head.copy(grid = grid), 100000))
+        assertEquals(DjStyle.BRAKE, plan.chooseExit(plain, head, 100000, 5000).style)
+        assertEquals(plan, plan.chooseExit(plain, head.copy(grid = grid), 100000, 5000))
         val lead = List(16) { bed.copy(lead = .85f) }
-        assertEquals(plan, plan.chooseExit(tail.copy(structure = Arrangement(96000, lead)), head, 100000))
-        assertEquals(plan, plan.chooseExit(tail, head.copy(structure = Arrangement(0, lead)), 100000))
-        assertEquals(plan, plan.chooseExit(tail.copy(structure = null), head, 100000))
+        assertEquals(plan, plan.chooseExit(tail.copy(structure = Arrangement(96000, lead)), head, 100000, 5000))
+        assertEquals(plan, plan.chooseExit(tail, head.copy(structure = Arrangement(0, lead)), 100000, 5000))
+        assertEquals(plan, plan.chooseExit(tail.copy(structure = null), head, 100000, 5000))
+    }
+
+    @Test fun rollStartsOnTheOutgoingGridAndFinishesOnTheIncomingDownbeat() {
+        val out = tail.copy(grid = grid.copy(bpm = 60000.0 / 649, phraseMs = 94175.0),
+            edge = edge.copy(quietMs = 505, attacks = listOf(4665)),
+            structure = Arrangement(90000, List(40) { bed }))
+        val into = head.copy(grid = grid.copy(bpm = 150.0, phraseMs = 1670.0),
+            edge = edge.copy(attacks = listOf(4870)), structure = Arrangement(0, List(32) { bed }))
+        val base = Blend(90470, 0, 8370, pivotMs = 4870, swapMs = 4870, style = DjStyle.EQ)
+        val roll = base.chooseExit(out, into, 99345, 32000)
+        assertEquals(DjStyle.ROLL, roll.style)
+        assertEquals(95224L, roll.startMs + roll.swapMs!!)
+        assertEquals(98840L, roll.startMs + roll.lengthMs)
+        assertNotEquals(DjStyle.ROLL, base.chooseExit(out, into, 99345, 8370).style)
+        assertNotEquals(DjStyle.ROLL, base.chooseExit(out, into.copy(grid = grid), 99345, 32000).style)
+        val exit = DjExit(true, 1200, 649, 400)
+        exit.configure(48000)
+        val hits = mutableListOf<Int>()
+        for (frame in 0..57600) {
+            val dry = if (frame == 151 * 48) 12000.0 else 0.0
+            if (exit.sample(frame, 0, dry, 0.0) > 11000) hits += frame
+        }
+        assertEquals(8, hits.size)
+        assertEquals(324.5, (hits[1] - hits[0]) / 48.0, .01)
+        assertEquals(listOf(48000, 50400, 52800, 55200), hits.takeLast(4))
     }
 
     @Test fun rollRepeatsTheSameStereoHitInShrinkingSubdivisions() {
