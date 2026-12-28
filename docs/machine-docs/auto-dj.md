@@ -10,7 +10,7 @@ The Auto DJ card in Track info shows **Jump to transition** when a local mix is 
 
 ## Transition cache
 
-`DjAnalysis.kt` stores the reusable `DjTransition` separately from the per-track measurements. Version 10 of the transition cache uses version 7 measurements with quarter-second structural profiles. Older pairs are replanned on first use from available measurements. The ordered pair of track variants, duration, bar count, cue limit and tempo limit determine the key. A cached plan includes source positions, speed and the measurements used by the EQ. The cache holds up to 48 pairs. It excludes signed stream URLs, live player state and audio samples. Late seeks recalculate a shorter overlap without replacing the full plan. A timeout leaves the pair uncached.
+`DjAnalysis.kt` stores the reusable `DjTransition` separately from the per-track measurements. Version 11 of the transition cache uses version 7 measurements with quarter-second structural profiles. Older pairs are replanned on first use from available measurements. The ordered pair of track variants, duration, bar count, cue limit and tempo limit determine the key. A cached plan includes source positions, speed and the measurements used by the EQ. The cache holds up to 48 pairs. It excludes signed stream URLs, live player state and audio samples. Late seeks recalculate a shorter overlap without replacing the full plan. A timeout leaves the pair uncached.
 
 ## What decides the mix
 
@@ -29,6 +29,17 @@ For steady grids with matching beat counts, the planner compares beat alignment 
 When a synchronized blend does not win, `DjDrop.kt` looks for the first impact cluster, snaps its strongest bass rise to an incoming beat, and checks for a sustained increase in bass and level. The outgoing landing needs a beat or attack and a clear ending. The approach keeps up to two bars of pickup at native tempo, brings in highs and mids first, and finishes the bass transfer just before the hit. An intro advance beyond 15 seconds requires a steady incoming grid with confidence of at least 0.65. The planner rejects earlier lead activity or impacts and respects the existing decoder budget. The impact estimate is limited by the quarter-second measurements and grid accuracy.
 
 For EQ blends, the mixer searches up to one beat either side of the bass exchange for a better midrange handoff. It weighs how much of each lead would be obscured and favors the original timing when neither track has a prominent lead. This calculation runs once when constructing the mixer.
+
+## Loop rolls and vinyl brakes
+
+`DjExit.kt` evaluates native-speed beat switches and bass drops. A strong incoming attack or impact and a clear outgoing ending are required. The planner avoids prominent leads and outgoing builds. It chooses at most one effect. The Auto DJ card names the selected move.
+
+* **Loop roll** captures a measured outgoing hit roughly two beats before the handoff. Either grid can establish the reference tempo. The mixer plays two half beats, two quarters and four eighths with 4 ms edge fades. The final subdivision ends on the incoming attack.
+* **Vinyl brake** slows the last outgoing beat before a strong impact or a large tempo change. A variable read position follows the integral of a quadratic speed curve, lowering pitch as the deck slows. A short fade removes the stopped sound.
+
+A stereo buffer holds at most 700 ms of outgoing samples in RAM. The incoming clock, track length, decoder continuation and scrobbling stay unchanged. These effects use the existing analysis windows. No additional stream requests are needed.
+
+The techniques draw on [Serato Loop Roll](https://support.serato.com/hc/en-us/articles/18046095645327-Loop-Roll), [Crossfader’s high-energy transition examples](https://blog.wearecrossfader.co.uk/blog/12-high-energy-dj-transitions/) and [its vinyl brake tutorial](https://blog.wearecrossfader.co.uk/blog/learn-to-dj-the-complete-beginners-guide/). The timing, selection thresholds and envelopes are Norppa’s own.
 
 ## Vocal timing
 

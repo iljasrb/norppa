@@ -33,3 +33,9 @@ The debug build succeeded. The repository suite had 444 passing tests and five s
 A temporary local replay paired 27 cached endings with 26 cached intros and excluded identical IDs. Across 682 combinations, the planner chose 473 EQ blends, 78 echo exits, 64 sweeps, 43 pulse blends, 18 drops, four phrase blends, one vocal overlay and one other blend. The test checked timing and cue bounds. These combinations reuse tracks and do not estimate how often a listener will hear a style. No audio or personal fixtures are included in the repository.
 
 Still to verify by ear on hardware are the perceived strength of the first kick, continuity after the overlap and whether the longer skips preserve what listeners like about an intro.
+
+## Follow-up experiment with DJ effects
+
+The first roll detector required a drum almost exactly two outgoing beats before the cut and found no matches in the 682 pairs. Measuring the slice from an actual transient and checking its duration against either deck’s pulse produced 14 loop rolls. The planner also selected 11 vinyl brakes. The remaining 657 pairs used the existing transitions. Those counts describe this replay only.
+
+All 48 DJ tests passed on the OnePlus 15. The added signal tests cover stereo alignment, subdivision timing, brake speed, loop fades, uneven buffer boundaries and the incoming hit. Listening tests should check for chopped syllables, repetitive effects and a weak first kick.

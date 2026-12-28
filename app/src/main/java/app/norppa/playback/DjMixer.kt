@@ -35,7 +35,11 @@ internal class DjMixer(
     private val sweepLow = DoubleArray(2)
     private val sweepHigh = DoubleArray(2)
     private val throwEcho = plan.style == DjStyle.ECHO
-    private val eq = if (throwEcho || plan.style == DjStyle.EQ || plan.style == DjStyle.DROP) BandHandoff(pair, plan) else null
+    private val exit = if (plan.style == DjStyle.ROLL || plan.style == DjStyle.BRAKE)
+        DjExit(plan.style == DjStyle.ROLL, requireNotNull(plan.swapMs),
+            plan.rollBeatMs ?: exitBeat(pair.tail?.grid, pair.head?.grid))
+        else null
+    private val eq = if (exit != null || throwEcho || plan.style == DjStyle.EQ || plan.style == DjStyle.DROP) BandHandoff(pair, plan) else null
     private val overlay = plan.style == DjStyle.VOCAL
     private var leadPower = 0.0
     private var centerLow = 0.0
@@ -80,6 +84,8 @@ internal class DjMixer(
         val frames = input.remaining() / (2 * channels)
         val elapsed = timeUs - plan.startMs * 1000
         if (elapsed + frames * 1000000L / hz <= 0) return input
+        exit?.configure(hz)
+        val firstFrame = (elapsed * hz / 1000000.0).roundToInt()
         val ratio = intro.rate.toDouble() / hz
         val begin = elapsed * intro.rate.toDouble() / 1000000
         val count = intro.data.size / intro.channels
@@ -185,6 +191,7 @@ internal class DjMixer(
             for (c in 0 until channels) {
                 var x = input.getShort(pos).toDouble()
                 pos += 2
+                if (exit != null) x = exit.sample(firstFrame + frame, c, x)
                 if (echoOn) {
                     val old = echo[cursor]
                     echo[cursor] = x + old * .25
@@ -266,7 +273,7 @@ private class BandHandoff(pair: DjTransition, plan: Blend) {
     private val end = DoubleArray(3)
 
     init {
-        val beat = ((pair.tail?.grid ?: pair.head?.grid)?.barMs?.div(4) ?: 500.0).coerceIn(300.0, 700.0)
+        val beat = plan.rollBeatMs?.toDouble() ?: ((pair.tail?.grid ?: pair.head?.grid)?.barMs?.div(4) ?: 500.0).coerceIn(300.0, 700.0)
         val hand = requireNotNull(plan.swapMs ?: plan.pivotMs).toDouble()
         val mid = if (plan.style == DjStyle.EQ) leadExchange(pair, plan, hand, beat) else hand
         val left = pair.tail?.structure?.at(plan.startMs + mid.toLong())
@@ -279,7 +286,13 @@ private class BandHandoff(pair: DjTransition, plan: Blend) {
             start[i] = max(0.0, center - before * beat)
             end[i] = min(landing, center + after * beat)
         }
-        if (plan.style == DjStyle.DROP) {
+        if (plan.style == DjStyle.ROLL || plan.style == DjStyle.BRAKE) {
+            // Leave the gesture audible until the last subdivision, then
+            // finish all three exchanges before the incoming attack.
+            band(2, 1.5, -.08)
+            band(1, .55, -.04)
+            band(0, .35, -.02)
+        } else if (plan.style == DjStyle.DROP) {
             // Tease the hats, open the mids, then clear the previous kick
             // just before the new one. All bands are fully open on impact.
             band(2, 6.0, -.5)
