@@ -42,7 +42,7 @@ class DjAnalysis @Inject constructor(
     internal val status = MutableStateFlow<String?>(null)
     private val cache by lazy { context.getSharedPreferences("dj_grids_v7", Context.MODE_PRIVATE) }
 
-    private val transitions by lazy { context.getSharedPreferences("dj_transitions_v11", Context.MODE_PRIVATE) }
+    private val transitions by lazy { context.getSharedPreferences("dj_transitions_v12", Context.MODE_PRIVATE) }
 
     private fun variant(item: MediaItem): String {
         val length = item.mediaMetadata.extras?.getLong("sourceDuration")
