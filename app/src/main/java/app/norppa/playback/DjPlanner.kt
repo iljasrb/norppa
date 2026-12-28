@@ -45,6 +45,23 @@ internal data class Blend(
 )
 
 internal const val FRAME_MS = 5
+internal const val DJ_MIN_MS = 45_000L
+internal const val DJ_MAX_MS = 20 * 60_000L
+
+internal fun djDurationReason(duration: Long, incoming: Boolean): String? {
+    val subject = if (incoming) "Next track" else "Track"
+    return when {
+        duration in 1 until DJ_MIN_MS -> "$subject is under ${DJ_MIN_MS / 1000} seconds"
+        duration > DJ_MAX_MS -> "$subject is over ${DJ_MAX_MS / 60000} minutes"
+        else -> null
+    }
+}
+
+// Short edits keep their openings and use at most two bars of phrase mixing.
+internal fun DjSettings.forPair(duration: Long, incoming: Long): DjSettings =
+    if (duration in DJ_MIN_MS until 60000 || incoming in DJ_MIN_MS until 60000)
+        copy(bars = 2, trimSeconds = 0)
+    else this
 
 /** Find a repeating onset train first, then test whether the same pulse survives across the window. */
 internal fun analyzeBeats(energy: DoubleArray, bass: DoubleArray, offsetMs: Long, hint: Int? = null): BeatGrid? {
@@ -161,7 +178,7 @@ internal fun tempoRatio(out: BeatGrid, incoming: BeatGrid) =
 internal fun planBlend(
     out: BeatGrid?, incoming: BeatGrid?, duration: Long, remaining: Long, options: DjSettings, end: Long = duration,
 ): Blend? {
-    if (!options.enabled || duration < 60000 || remaining < 5000) return null
+    if (!options.enabled || duration < DJ_MIN_MS || remaining < 5000) return null
     val fade = Blend(duration - 3500, 0, 3500)
     val fallback = fade.copy(filtered = out?.steady == true)
     if (out == null || incoming == null || !out.steady || !incoming.steady) return fade

@@ -416,7 +416,7 @@ class PlaybackConnection @Inject constructor(
                 // Stage the visible next track on the first tick, including when Auto DJ
                 // is enabled mid-song. The service waits until the cue to open the deck.
                 val mix = settings.autoDj.value.enabled && sleep.plan.value == null &&
-                    duration in 60_000L..1_200_000L &&
+                    duration in DJ_MIN_MS..DJ_MAX_MS &&
                     c.currentMediaItem?.mediaMetadata?.extras?.getBoolean("skipDj") != true
                 if (mix || duration <= 0 || duration - position <= PREFETCH_MS) prepareNext()
             }
@@ -1403,7 +1403,7 @@ fun Track.toMediaItem(stream: PlayableStream, album: Boolean = false): MediaItem
         MediaMetadata.Builder()
             .setExtras(android.os.Bundle().apply {
                 putLong("sourceDuration", duration)
-                putBoolean("skipDj", album || duration in 1 until 60_000L || duration > 20 * 60_000 ||
+                putBoolean("skipDj", album || djDurationReason(duration, incoming = false) != null ||
                     genre?.contains("podcast", true) == true || genre?.contains("spoken", true) == true ||
                     app.norppa.data.tracklistOf(description, full_duration ?: duration).isNotEmpty())
             })

@@ -46,25 +46,34 @@ internal class AutoDj(
                     delay(300)
                     val item = player.currentMediaItem
                     val index = player.currentMediaItemIndex
-                    if (item == null || index + 1 >= player.mediaItemCount || player.duration < 60000) {
+                    val duration = player.duration
+                    val reason = when {
+                        item == null -> "Waiting for playback"
+                        duration <= 0 -> "Checking track length…"
+                        else -> item.skipReason(duration, incoming = false)
+                    }
+                    if (item == null || reason != null || index + 1 >= player.mediaItemCount) {
                         attempted = null
-                        analysis.status.value = "Waiting for next track"
+                        analysis.status.value = reason ?: "Waiting for next track"
                         continue
                     }
-                    if (!player.isPlaying) continue
                     val next = player.getMediaItemAt(index + 1)
                     if (attempted == (item to next)) continue
-                    attempted = item to next
-                    if (player.repeatMode == Player.REPEAT_MODE_ONE || item.mediaId == next.mediaId || listOf(item, next).any {
-                            it.localConfiguration?.drmConfiguration != null || it.mediaMetadata.extras?.getBoolean("skipDj") == true
-                        }) {
-                        analysis.status.value = "Normal transition"
+                    val length = next.mediaMetadata.extras?.getLong("sourceDuration") ?: 0L
+                    val skip = when {
+                        player.repeatMode == Player.REPEAT_MODE_ONE -> "Repeat one is on"
+                        item.mediaId == next.mediaId -> "Same track plays next"
+                        else -> next.skipReason(length, incoming = true)
+                    }
+                    if (skip != null || !player.isPlaying) {
+                        analysis.status.value = skip ?: "Waiting for playback"
                         continue
                     }
+                    attempted = item to next
                     // A seek or playlist edit cancels just this attempt, including a pending decoder.
                     val attempt = CoroutineScope(currentCoroutineContext()).launch {
                         try {
-                            mix(options)
+                            mix(options.forPair(duration, length))
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
@@ -78,6 +87,15 @@ internal class AutoDj(
                     } else "Waiting for next track"
                 }
             }
+        }
+    }
+
+    private fun MediaItem.skipReason(duration: Long, incoming: Boolean): String? {
+        val subject = if (incoming) "Next track" else "Track"
+        return djDurationReason(duration, incoming) ?: when {
+            localConfiguration?.drmConfiguration != null -> "$subject is DRM-protected"
+            mediaMetadata.extras?.getBoolean("skipDj") == true -> "$subject excluded from mixing"
+            else -> null
         }
     }
 
@@ -131,8 +149,6 @@ internal class AutoDj(
             } else ""
             val detail = if (harmony.isEmpty()) description else "$description, $harmony"
             analysis.status.value = "Up next, $detail"
-            val length = next.mediaMetadata.extras?.getLong("sourceDuration") ?: 0L
-            if (length in 1..59999) return
             analysis.preview.value = DjPreview(from.mediaId, next.mediaId, plan.startMs)
             while (plan.startMs - player.currentPosition > 12000) delay(250)
             val intro = kotlinx.coroutines.withTimeoutOrNull((plan.startMs - player.currentPosition - 550).coerceAtLeast(0)) {
