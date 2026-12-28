@@ -2,6 +2,19 @@ package app.norppa.playback
 
 import kotlin.math.*
 
+// Use the same integrated speed curve for analysis (milliseconds) and PCM (frames).
+private fun tempoOffset(at: Int, length: Int, rate: Int, speed: Float): Int {
+    val ramp = min(rate * 4, length / 4)
+    if (speed == 1f || ramp == 0) return 0
+    val rampAt = length - ramp
+    val elapsed = (at - rampAt).coerceIn(0, ramp)
+    val effective = min(at, rampAt) + elapsed * .5 + ramp * sin(PI * elapsed / ramp) / (2 * PI)
+    return ((speed.toDouble() - 1) * effective).roundToInt()
+}
+
+internal fun sourceElapsed(elapsed: Long, length: Long, speed: Float) =
+    elapsed + tempoOffset(elapsed.toInt(), length.toInt(), 1000, speed)
+
 // The cosine ramp in stretchIntro averages half the initial speed offset
 // over the last quarter of overlaps up to 16 seconds long.
 internal fun overlapForSource(sourceMs: Long, speed: Float): Long {
@@ -26,14 +39,8 @@ internal fun stretchIntro(input: ShortArray, rate: Int, channels: Int, originMs:
     val overlap = rate / 100
     val radius = rate / 125
     val length = (plan.lengthMs * rate / 1000).toInt()
-    val ramp = min(rate * 4, length / 4)
-    val rampAt = length - ramp
     val delta = plan.speed.toDouble() - 1
-    fun offset(at: Int): Int {
-        val elapsed = (at - rampAt).coerceIn(0, ramp)
-        val effective = min(at, rampAt) + elapsed * .5 + ramp * sin(PI * elapsed / ramp) / (2 * PI)
-        return (delta * effective).roundToInt()
-    }
+    fun offset(at: Int) = tempoOffset(at, length, rate, plan.speed)
     val finish = start + frames + offset(frames)
     if (finish > available || finish <= start) return null
     if (delta == 0.0) {

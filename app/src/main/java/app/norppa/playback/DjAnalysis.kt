@@ -37,11 +37,12 @@ class DjAnalysis @Inject constructor(
 ) {
     // Media3 can announce the next item just before it publishes its trimmed position.
     internal val continuation = java.util.concurrent.atomic.AtomicReference<Pair<String, Long>?>()
+    internal val preview = MutableStateFlow<DjPreview?>(null)
     internal val progress = MutableStateFlow<Float?>(null)
     internal val status = MutableStateFlow<String?>(null)
     private val cache by lazy { context.getSharedPreferences("dj_grids_v7", Context.MODE_PRIVATE) }
 
-    private val transitions by lazy { context.getSharedPreferences("dj_transitions_v9", Context.MODE_PRIVATE) }
+    private val transitions by lazy { context.getSharedPreferences("dj_transitions_v10", Context.MODE_PRIVATE) }
 
     private fun variant(item: MediaItem): String {
         val length = item.mediaMetadata.extras?.getLong("sourceDuration")

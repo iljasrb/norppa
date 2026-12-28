@@ -67,6 +67,22 @@ internal fun musicalBlend(out: DjWindow?, into: DjWindow?, duration: Long, remai
             if (shorter != null && shorter.bars > 0) candidates += shorter
         }
     }
+    // Beat alignment alone can enter a bar on the wrong kick. Compare the
+    // next true downbeat without moving the audible end or cutting the intro.
+    val downbeats = mutableSetOf<Blend>()
+    val grid = out.grid
+    val next = into.grid
+    if (grid != null && next != null && grid.steady && next.steady) {
+        for (p in candidates.toList()) {
+            if (p.bars < 4 || abs(grid.bpm / next.bpm - p.speed) > .001) continue
+            val offset = (p.cueMs - next.phraseMs) / p.speed
+            val shift = (grid.phraseMs + offset - p.startMs).mod(grid.barMs).roundToLong()
+            val aligned = if (shift <= 2 || grid.barMs - shift <= 2) p
+                else p.copy(startMs = p.startMs + shift, lengthMs = p.lengthMs - shift)
+            downbeats += aligned
+            candidates += aligned
+        }
+    }
     val available = minOf(duration / 3, remaining - (duration - end) - 1500)
     val cue = minOf(options.trimSeconds * 1000L, into.edge?.quietMs ?: 0L)
     if (available >= 3500 && out.edge != null && into.edge != null) {
@@ -92,7 +108,7 @@ internal fun musicalBlend(out: DjWindow?, into: DjWindow?, duration: Long, remai
     }
     val outRef = a.reference()
     val inRef = b.reference()
-    var winner = base
+    var winner: Blend? = null
     var best = Double.NEGATIVE_INFINITY
     for (p in candidates) {
         // Do not advance to a phrase past an opening vocal or impact.
@@ -109,21 +125,26 @@ internal fun musicalBlend(out: DjWindow?, into: DjWindow?, duration: Long, remai
         for (t in switches) {
             if (t.toDouble() !in p.lengthMs * .34..p.lengthMs * .82) continue
             val left = a.at(p.startMs + t) ?: continue
-            val right = b.at(p.cueMs + (t * p.speed).toLong()) ?: continue
+            val right = b.at(p.cueMs + sourceElapsed(t, p.lengthMs, p.speed)) ?: continue
             val early = if (protectedTail) (p.lengthMs - t - 1700).coerceAtLeast(0L) / 1000.0 else 0.0
             var clashes = 0.0
             var weightSum = 0.0
             var protected = 0.0
             var vocalClash = 0.0
+            var leadRun = 0
+            var longestRun = 0
             for (ms in 0L until p.lengthMs step 250) {
                 val x = a.at(p.startMs + ms) ?: continue
-                val y = b.at(p.cueMs + (ms * p.speed).toLong()) ?: continue
+                val y = b.at(p.cueMs + sourceElapsed(ms, p.lengthMs, p.speed)) ?: continue
                 // Only simultaneous foreground bands compete. Distant beats
                 // have already been suppressed by the deck EQ.
                 val distance = (ms - t) / 750.0
                 val weight = 1.0 / (1 + distance * distance)
                 weightSum += weight
-                if (x.lead > .55 && y.lead > .55) vocalClash += weight
+                if (x.lead > .55 && y.lead > .55) {
+                    vocalClash += weight
+                    if (abs(ms - t) <= 1500) longestRun = max(longestRun, ++leadRun)
+                } else leadRun = 0
                 clashes += weight * (x.lead * y.lead + min(x.high, y.high) + min(x.low, y.low))
                 if (ms >= t && active(p.startMs + ms, x)) protected += .23
                 if (ms < t && y.impact) clashes += weight
@@ -141,8 +162,10 @@ internal fun musicalBlend(out: DjWindow?, into: DjWindow?, duration: Long, remai
             } + (if (left.breakdown && left.lead < .45) .55 else 0.0) + right.change * .6 + left.change * .3 + (if (right.impact) .85 else 0.0) -
                 min(1.6, vocalClash * .55) - overlap * 1.5 - dip * 3 - early - protected - levelGap * .48 - abs(p.speed - 1) * 4 -
                 abs(hand - t.toDouble() / p.lengthMs) * 1.6
-            if (score > best) {
-                best = score
+            val musicalScore = score + (if (p in downbeats) .65 else 0.0) -
+                (longestRun - 2).coerceAtLeast(0) * .55
+            if (musicalScore > best) {
+                best = musicalScore
                 winner = p.copy(swapMs = t, filtered = p.filtered && left.lead < .6)
             }
         }
@@ -151,7 +174,14 @@ internal fun musicalBlend(out: DjWindow?, into: DjWindow?, duration: Long, remai
         val vocal = vocalOverlay(base, out, into, end, available, options.trimSeconds * 1000L)
         if (vocal != null && vocal.score > best) return vocal.plan
     }
-    return winner.styled(out, into, available)
+    // Keep an established phrase or vocal mix. A single shared downbeat can
+    // otherwise bridge a tempo change without stretching either track.
+    if (options.bars == 0 && (winner?.bars ?: 0) == 0 && winner?.pulse != true) {
+        dropBlend(out, into, end, available, options.trimSeconds * 1000L, duration)?.let { return it }
+    }
+    // A rejected phrase must never become the fallback when no switch scored.
+    return winner?.styled(out, into, available) ?: if (base.cueMs <= cue) base.styled(out, into, available)
+        else Blend(duration - 3500, 0, 3500)
 }
 
 /** When the last sustained sound dies before the chosen transient, move
@@ -267,7 +297,7 @@ private fun vocalOverlay(
         var run = 0
         for (elapsed in 0L until length step 125) {
             val x = a.at(start + elapsed)
-            val y = b.at(cue + (elapsed * base.speed).roundToLong())
+            val y = b.at(cue + sourceElapsed(elapsed, length, base.speed))
             if (x != null && y != null && x.lead > .5f && y.lead > .5f) {
                 clashes++
                 run++

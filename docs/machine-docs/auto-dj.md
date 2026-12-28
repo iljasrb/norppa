@@ -2,13 +2,15 @@
 
 ## Controls and playback
 
-`SettingsStore.kt` persists only the Auto DJ switch. Both `AutoDjScreen.kt` and the queue chip control it. Older manual overrides are ignored when loading preferences. The planner selects the overlap, cue and tempo adjustment for each pair, with a 10% tempo cap and a 15 second cue limit. Ordinary shuffle runs independently. `PlaybackConnection.kt` stages one following track on the next playback tick, including when enabled during a song. Incoming PCM preparation starts within 12 seconds of the cue.
+`SettingsStore.kt` persists only the Auto DJ switch. Both `AutoDjScreen.kt` and the queue chip control it. Older manual overrides are ignored when loading preferences. The planner selects the overlap, cue and tempo adjustment for each pair, with a 10% tempo cap and a 15 second cue limit for ordinary transitions. A confirmed bass drop can use up to 30 seconds. Ordinary shuffle runs independently. `PlaybackConnection.kt` stages one following track on the next playback tick, including when enabled during a song. Incoming PCM preparation starts within 12 seconds of the cue.
 
 `PlaybackService.kt` owns one local player, its session and audio focus. `AutoDj.kt` schedules a mix on the renderer. A position discontinuity or playlist edit cancels preparation and overlap. Pause stops the shared output. Sleep timers and remote routes suspend mixing. Ineligible pairs include short tracks, chaptered mixes, marked album transitions, DRM, podcasts and identical adjacent IDs.
 
+The Auto DJ card in Track info shows **Jump to transition** when a local mix is planned. It seeks six seconds before the overlap so the canceled decoder can prepare again. The action checks both media IDs and the active plan before seeking. It leaves the sheet open and preserves the play or pause state.
+
 ## Transition cache
 
-`DjAnalysis.kt` stores the reusable `DjTransition` separately from the per-track measurements. Version 9 of the transition cache uses version 7 measurements with quarter-second structural profiles. Older pairs are replanned on first use from available measurements. The ordered pair of track variants, duration, bar count, cue limit and tempo limit determine the key. A cached plan includes source positions, speed and the measurements used by the EQ. The cache holds up to 48 pairs. It excludes signed stream URLs, live player state and audio samples. Late seeks recalculate a shorter overlap without replacing the full plan. A timeout leaves the pair uncached.
+`DjAnalysis.kt` stores the reusable `DjTransition` separately from the per-track measurements. Version 10 of the transition cache uses version 7 measurements with quarter-second structural profiles. Older pairs are replanned on first use from available measurements. The ordered pair of track variants, duration, bar count, cue limit and tempo limit determine the key. A cached plan includes source positions, speed and the measurements used by the EQ. The cache holds up to 48 pairs. It excludes signed stream URLs, live player state and audio samples. Late seeks recalculate a shorter overlap without replacing the full plan. A timeout leaves the pair uncached.
 
 ## What decides the mix
 
@@ -19,6 +21,14 @@
 * `DjRhythm.kt` looks for at least six well-spaced local hits when the longer analysis misses a pulse. A recovered pulse can support a short blend. It cannot authorize phrase trimming. Incompatible tempos can use a Beat switch at native speed, timed to a measured attack and a beat on the other deck. When neither pulse is stable, the planner can pair measured transients or place a strong incoming hit in a low-activity part of the ending. Without evidence of an outro the switch must be within the last 2.2 audible seconds.
 * The final six bars supply level, bass and high-frequency change profiles. A sustained reduction or closely matching repeated ending can move the bass exchange earlier. The outgoing deck continues underneath. These measurements cannot establish what a singer or melody is doing.
 * `DjStructure.kt` estimates build, breakdown, impact and sustained lead activity in 250 ms blocks. It ranks phrase lengths, beat switches and fallback overlaps at several handoff times. The score weighs changes in energy, competing midrange, bass and highs, tempo change, and activity remaining in the outgoing track. Lead activity includes instruments and vocals. The estimates cover the analyzed edges of a song.
+
+## Adaptive timing
+
+For steady grids with matching beat counts, the planner compares beat alignment with a later start that aligns both bar downbeats. The audible endpoint stays fixed. Candidate scoring maps elapsed time to the incoming source using the same cosine tempo recovery as the renderer. Consecutive overlapping leads near the exchange carry an additional penalty. A rejected opening cut cannot win by default.
+
+When a synchronized blend does not win, `DjDrop.kt` looks for the first impact cluster, snaps its strongest bass rise to an incoming beat, and checks for a sustained increase in bass and level. The outgoing landing needs a beat or attack and a clear ending. The approach keeps up to two bars of pickup at native tempo, brings in highs and mids first, and finishes the bass transfer just before the hit. An intro advance beyond 15 seconds requires a steady incoming grid with confidence of at least 0.65. The planner rejects earlier lead activity or impacts and respects the existing decoder budget. The impact estimate is limited by the quarter-second measurements and grid accuracy.
+
+For EQ blends, the mixer searches up to one beat either side of the bass exchange for a better midrange handoff. It weighs how much of each lead would be obscured and favors the original timing when neither track has a prominent lead. This calculation runs once when constructing the mixer.
 
 ## Vocal timing
 
