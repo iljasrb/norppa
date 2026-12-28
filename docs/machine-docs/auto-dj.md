@@ -34,10 +34,10 @@ For EQ blends, the mixer searches up to one beat either side of the bass exchang
 
 `DjExit.kt` evaluates native-speed beat switches and bass drops. A strong incoming attack or impact and a clear outgoing ending are required. The planner avoids prominent leads and outgoing builds. It chooses at most one effect. The Auto DJ card names the selected move.
 
-* **Loop roll** captures a measured outgoing hit roughly two beats before the handoff. Either grid can establish the reference tempo. The mixer plays two half beats, two quarters and four eighths with 4 ms edge fades. The final subdivision ends on the incoming attack.
-* **Vinyl brake** slows the last outgoing beat before a strong impact or a large tempo change. A variable read position follows the integral of a quadratic speed curve, lowering pitch as the deck slows. A short fade removes the stopped sound.
+* **Loop roll** captures a measured outgoing hit roughly two beats before the handoff. Either grid can establish the reference tempo. The mixer plays two half beats, two quarters and four eighths with a 2 ms splice into the audio immediately preceding each repeat. The final subdivision ends on the incoming attack.
+* **Vinyl brake** slows the last outgoing beat before a strong impact or a large tempo change. The platter slows at a constant rate, reaching half speed and one octave down halfway through the beat. The gain stays at unity.
 
-A stereo buffer holds at most 700 ms of outgoing samples in RAM. The incoming clock, track length, decoder continuation and scrobbling stay unchanged. These effects use the existing analysis windows. No additional stream requests are needed.
+Both effects bypass the EQ crossfade. A 2 ms splice ends on the incoming attack, which plays at full gain subject to the shared peak limiter. A stereo buffer holds at most 702 ms of outgoing samples in RAM. The incoming clock, track length, decoder continuation and scrobbling stay unchanged. These effects use the existing analysis windows. No additional stream requests are needed.
 
 The techniques draw on [Serato Loop Roll](https://support.serato.com/hc/en-us/articles/18046095645327-Loop-Roll), [Crossfader’s high-energy transition examples](https://blog.wearecrossfader.co.uk/blog/12-high-energy-dj-transitions/) and [its vinyl brake tutorial](https://blog.wearecrossfader.co.uk/blog/learn-to-dj-the-complete-beginners-guide/). The timing, selection thresholds and envelopes are Norppa’s own.
 

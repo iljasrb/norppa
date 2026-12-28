@@ -39,7 +39,7 @@ internal class DjMixer(
         DjExit(plan.style == DjStyle.ROLL, requireNotNull(plan.swapMs),
             plan.rollBeatMs ?: exitBeat(pair.tail?.grid, pair.head?.grid))
         else null
-    private val eq = if (exit != null || throwEcho || plan.style == DjStyle.EQ || plan.style == DjStyle.DROP) BandHandoff(pair, plan) else null
+    private val eq = if (throwEcho || plan.style == DjStyle.EQ || plan.style == DjStyle.DROP) BandHandoff(pair, plan) else null
     private val overlay = plan.style == DjStyle.VOCAL
     private var leadPower = 0.0
     private var centerLow = 0.0
@@ -118,7 +118,7 @@ internal class DjMixer(
             started = true
             val base = index.toInt().coerceAtMost(count - 1)
             val fraction = (index - base).coerceIn(0.0, 1.0)
-            if (frame >= update) {
+            if (exit == null && frame >= update) {
                 update = frame + 32
                 val progress = (index * 1000 / (intro.rate.toDouble() * plan.lengthMs)).coerceIn(0.0, 1.0)
                 if (throwEcho) {
@@ -191,7 +191,6 @@ internal class DjMixer(
             for (c in 0 until channels) {
                 var x = input.getShort(pos).toDouble()
                 pos += 2
-                if (exit != null) x = exit.sample(firstFrame + frame, c, x)
                 if (echoOn) {
                     val old = echo[cursor]
                     echo[cursor] = x + old * .25
@@ -201,6 +200,14 @@ internal class DjMixer(
                 val first = sample(base, c, channels == 1)
                 var y = if (index >= count) 0.0 else first +
                     fraction * (sample(min(count - 1, base + 1), c, channels == 1) - first)
+                // A deck cut has no EQ or loudness envelope. Keep only the
+                // common stereo limiter after the sample-accurate splice.
+                if (exit != null) {
+                    val value = exit.sample(firstFrame + frame, c, x, y)
+                    stereo[c] = value
+                    peak = max(peak, abs(value))
+                    continue
+                }
                 if (sweeping) {
                     // Complementary moving crossover. The new low end opens
                     // underneath the receding upper texture of the old track.
@@ -273,7 +280,7 @@ private class BandHandoff(pair: DjTransition, plan: Blend) {
     private val end = DoubleArray(3)
 
     init {
-        val beat = plan.rollBeatMs?.toDouble() ?: ((pair.tail?.grid ?: pair.head?.grid)?.barMs?.div(4) ?: 500.0).coerceIn(300.0, 700.0)
+        val beat = ((pair.tail?.grid ?: pair.head?.grid)?.barMs?.div(4) ?: 500.0).coerceIn(300.0, 700.0)
         val hand = requireNotNull(plan.swapMs ?: plan.pivotMs).toDouble()
         val mid = if (plan.style == DjStyle.EQ) leadExchange(pair, plan, hand, beat) else hand
         val left = pair.tail?.structure?.at(plan.startMs + mid.toLong())
@@ -286,13 +293,7 @@ private class BandHandoff(pair: DjTransition, plan: Blend) {
             start[i] = max(0.0, center - before * beat)
             end[i] = min(landing, center + after * beat)
         }
-        if (plan.style == DjStyle.ROLL || plan.style == DjStyle.BRAKE) {
-            // Leave the gesture audible until the last subdivision, then
-            // finish all three exchanges before the incoming attack.
-            band(2, 1.5, -.08)
-            band(1, .55, -.04)
-            band(0, .35, -.02)
-        } else if (plan.style == DjStyle.DROP) {
+        if (plan.style == DjStyle.DROP) {
             // Tease the hats, open the mids, then clear the previous kick
             // just before the new one. All bands are fully open on impact.
             band(2, 6.0, -.5)
