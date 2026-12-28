@@ -54,12 +54,16 @@ internal fun exitBeat(out: BeatGrid?, into: BeatGrid?) =
 /** Only the outgoing deck changes. Index by output time so buffer boundaries
  * cannot move the cut. History is allocated once, before the audio callback. */
 internal class DjExit(private val roll: Boolean, private val handMs: Long, private val beatMs: Long) {
-    private val history = ShortArray((beatMs * 48 + 2).toInt() * 2)
+    // Keep a short piece before the attack to join the end of each loop
+    // directly to the next start, without attenuating the attack itself.
+    private val history = ShortArray(((beatMs + 2) * 48 + 2).toInt() * 2)
     private var written = 0
     private var rate = 0
     private var beat = 0
     private var start = 0
-    private var fade = 0
+    private var cut = 0
+    private var splice = 0
+    private var pre = 0
     private var bypass = false
 
     fun configure(hz: Int) {
@@ -67,32 +71,48 @@ internal class DjExit(private val roll: Boolean, private val handMs: Long, priva
         if (rate != 0 || hz !in 8000..48000) bypass = true
         rate = hz
         beat = (beatMs * hz / 1000.0).roundToInt()
-        start = (handMs * hz / 1000.0).roundToInt() - if (roll) 2 * beat else beat
-        fade = hz / 250
+        cut = (handMs * hz / 1000.0).roundToInt()
+        start = cut - if (roll) 2 * beat else beat
+        splice = hz / 500
+        pre = if (roll) min(splice, start.coerceAtLeast(0)) else 0
     }
 
-    fun sample(frame: Int, channel: Int, dry: Double): Double {
+    fun sample(frame: Int, channel: Int, dry: Double, incoming: Double): Double {
+        if (frame >= cut) return incoming
         val t = frame - start
-        if (bypass || t < 0) return dry
-        if (t >= (if (roll) 2 * beat else beat)) return 0.0
-        // A discontinuity inside the recording window invalidates the effect.
-        if (t > written && written < beat) {
-            bypass = true
-            return dry
+        if (t < -pre) return dry
+        val at = t + pre
+        if (at > written && written < beat + pre) bypass = true
+        if (!bypass && t < beat) {
+            history[at * 2 + channel] = dry.toInt().toShort()
+            written = max(written, at + 1)
         }
-        if (t < beat) {
-            history[t * 2 + channel] = dry.toInt().toShort()
-            written = max(written, t + 1)
+        if (t < 0) return dry
+        val outgoing = when {
+            bypass -> dry
+            roll -> repeatSlice(t, channel)
+            else -> brake(t, channel)
         }
-        if (!roll) {
-            // Integrate speed 1 - u². Interpolate behind the live write head.
-            val u = t.toDouble() / beat
-            val read = t * (1 - u * u / 3)
-            val i = read.toInt()
-            val x = history[2 * i + channel].toDouble()
-            val y = history[2 * min(i + 1, t) + channel].toDouble()
-            return (x + (y - x) * (read - i)) * (1 - smoothStep(u, .65, 1.0))
-        }
+        val remaining = cut - frame
+        return if (remaining >= splice) outgoing else join(outgoing, incoming, remaining)
+    }
+
+    private fun join(a: Double, b: Double, remaining: Int): Double {
+        val u = 1.0 - remaining.toDouble() / splice
+        return a + (b - a) * u * u * (3 - 2 * u)
+    }
+
+    private fun brake(t: Int, channel: Int): Double {
+        // Constant platter deceleration. Integrating speed 1 - t/beat
+        // lowers pitch by an octave at halfway and reaches zero at the cut.
+        val read = t * (1.0 - .5 * t / beat)
+        val i = read.toInt()
+        val x = history[2 * i + channel].toDouble()
+        val y = history[2 * min(i + 1, t) + channel].toDouble()
+        return x + (y - x) * (read - i)
+    }
+
+    private fun repeatSlice(t: Int, channel: Int): Double {
         // Two half beats, two quarters, four eighths. Divide the complete
         // span so rounding at odd tempos never accumulates across repeats.
         val section = when {
@@ -106,8 +126,9 @@ internal class DjExit(private val roll: Boolean, private val handMs: Long, priva
         val repeat = local * count / span
         val offset = local - (repeat * span + count - 1) / count
         val remaining = ((repeat + 1) * span + count - 1) / count - local
-        val edge = if (t < fade) remaining else min(offset, remaining)
-        val gain = min(1.0, edge.toDouble() / fade)
-        return history[offset * 2 + channel] * gain
+        val x = history[(pre + offset) * 2 + channel].toDouble()
+        if (remaining > pre || t + remaining == 2 * beat) return x
+        val next = history[(pre - remaining) * 2 + channel].toDouble()
+        return join(x, next, remaining)
     }
 }

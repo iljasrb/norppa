@@ -34,8 +34,8 @@ class DjExitTest {
         val hits = mutableListOf<Int>()
         for (frame in 0..8000) {
             val dry = if (frame == 64) 12000.0 else 0.0
-            val left = exit.sample(frame, 0, dry)
-            val right = exit.sample(frame, 1, -dry)
+            val left = exit.sample(frame, 0, dry, 0.0)
+            val right = exit.sample(frame, 1, -dry, 0.0)
             assertEquals(-left, right, .001)
             if (left > 10000) hits += frame
         }
@@ -45,27 +45,43 @@ class DjExitTest {
     @Test fun brakeSlowsProgressivelyAndBothEffectsReleaseWithoutAStep() {
         val brake = DjExit(false, 500, 500)
         brake.configure(8000)
-        val ramp = DoubleArray(4001) { brake.sample(it, 0, it.toDouble()) }
-        assertEquals(1000.0 * (1 - .25 * .25 / 3), ramp[1000], .01)
+        val ramp = DoubleArray(4001) { brake.sample(it, 0, it.toDouble(), 0.0) }
+        assertEquals(875.0, ramp[1000], .01)
         assertTrue(ramp[2000] - ramp[1000] < ramp[1000])
         for (roll in listOf(true, false)) {
             val exit = DjExit(roll, 1200, 473)
             exit.configure(44100)
             var last = 10000.0
             for (i in 0..52920) {
-                val value = exit.sample(i, 0, 10000.0)
-                assertTrue(abs(value - last) < 70)
+                val value = exit.sample(i, 0, 10000.0, 0.0)
+                if (i <= 52920 - 88) assertEquals(10000.0, value, .001)
+                assertTrue(abs(value - last) < 175)
                 last = value
             }
             assertEquals(0.0, last, .001)
         }
     }
 
+    @Test fun brakeDropsAnOctaveAtHalfSpeedWithoutLosingLevel() {
+        val brake = DjExit(false, 500, 500)
+        brake.configure(48000)
+        val signal = DoubleArray(24000) { i ->
+            val x = round(12000 * sin(2 * PI * 1000 * i / 48000))
+            brake.sample(i, 0, x, 0.0)
+        }
+        fun crossings(range: IntRange) = range.count { signal[it] <= 0 && signal[it + 1] > 0 }
+        // 100 ms around the midpoint and 50 ms close to the stop.
+        assertTrue(crossings(9600 until 14400) in 49..51)
+        assertTrue(crossings(20400 until 22800) in 4..6)
+        val rms = sqrt((20400 until 22800).sumOf { signal[it] * signal[it] } / 2400)
+        assertTrue(rms in 8000.0..9000.0)
+    }
+
     @Test fun fragmentedBuffersKeepIncomingHitAndDecoderClock() {
         val rate = 8000
         for (style in listOf(DjStyle.ROLL, DjStyle.BRAKE)) {
             val p = plan.copy(style = style)
-            val pcm = ShortArray(32000) { if (it == 24000) 14000 else 0 }
+            val pcm = ShortArray(32000) { if (it == 24000) 14000 else -9000 }
             val mixer = DjMixer(DjTransition(tail, head, p), p, DjIntro(pcm, rate, 1, 4000000), .75)
             for (start in pcm.indices step 317) {
                 val size = min(317, pcm.size - start)
@@ -75,6 +91,7 @@ class DjExitTest {
                 val output = mixer.render(input, rate, 1, p.startMs * 1000 + start * 125L)
                 repeat(size) {
                     val value = output.short.toInt()
+                    if (start + it <= 24000 - 16) assertEquals(6000, value)
                     if (start + it >= 24000) assertEquals(pcm[start + it].toDouble(), value.toDouble(), 2.0)
                 }
             }
