@@ -40,6 +40,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +67,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
+import androidx.navigation.compose.ComposeNavigator
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -398,7 +400,7 @@ fun AppRoot(
                 popEnterTransition = { Motion.pageEnter(tabDirection() ?: -1) },
                 popExitTransition = { Motion.pageExit(tabDirection() ?: -1) },
             ) {
-                composable("login") {
+                page("login") {
                     LoginScreen(
                         onSignedIn = {
                             val destination = afterSignIn
@@ -415,7 +417,7 @@ fun AppRoot(
                         onShown = onLoginScreenShown,
                     )
                 }
-                composable("reauth") {
+                page("reauth") {
                     LoginScreen(
                         onSignedIn = { nav.popBackStack() },
                         onShown = onLoginScreenShown,
@@ -423,7 +425,7 @@ fun AppRoot(
                         renewing = true,
                     )
                 }
-                composable("addAccount") {
+                page("addAccount") {
                     LoginScreen(
                         // The new profile puts Library in place of everything, this page included.
                         onSignedIn = { if (nav.currentDestination?.route == "addAccount") nav.popBackStack() },
@@ -435,13 +437,13 @@ fun AppRoot(
                 page("feed") { FeedScreen() }
                 page("search") { SearchScreen(request = searchFor, onRequestTaken = { searchFor = null }) }
                 page("library") { LibraryScreen() }
-                collectionPage("liked", nav) { LikedTracksScreen(onBack = { nav.popBackStack() }) }
+                page("liked") { LikedTracksScreen(onBack = { nav.popBackStack() }) }
                 page("following") { FollowingScreen(onBack = { nav.popBackStack() }) }
                 page("stats") { StatsScreen(onBack = { nav.popBackStack() }) }
                 page("mix/{mix}") { OwnTracksScreen(onBack = { nav.popBackStack() }) }
                 page("tag/{tag}") { OwnTracksScreen(onBack = { nav.popBackStack() }) }
-                collectionPage("history", nav) { HistoryScreen(onBack = { nav.popBackStack() }) }
-                collectionPage("playlists", nav) { PlaylistsScreen(onBack = { nav.popBackStack() }) }
+                page("history") { HistoryScreen(onBack = { nav.popBackStack() }) }
+                page("playlists") { PlaylistsScreen(onBack = { nav.popBackStack() }) }
                 page("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
                 page("settings/dj") {
                     app.norppa.ui.screens.AutoDjScreen(onBack = { nav.popBackStack() })
@@ -738,20 +740,17 @@ private fun Modifier.blockLibraryRepeatTaps(nav: NavHostController) = pointerInp
     }
 }
 
-// NavHost keeps the outgoing page above Library during a pop. Once Back commits,
-// remove its rows so they cannot intercept taps on the cards underneath.
-private fun NavGraphBuilder.collectionPage(
-    route: String,
-    nav: NavHostController,
-    content: @Composable () -> Unit,
-) = page(route) {
-    val current by nav.currentBackStackEntryAsState()
-    if (current?.destination?.route != "library") content()
-}
-
-/** A destination whose covers can fly to and from the pages next to it. */
-internal fun NavGraphBuilder.page(route: String, content: @Composable () -> Unit) = composable(route) {
-    CompositionLocalProvider(LocalPageScope provides this) { content() }
+/** NavHost draws a popped page above its parent until the exit animation finishes.
+ * Drop its content when Back commits, so only the revealed page receives new taps.
+ * Both entries stay on the stack during a predictive back gesture. */
+private fun NavGraphBuilder.page(route: String, content: @Composable () -> Unit) {
+    val navigator = provider.getNavigator(ComposeNavigator::class.java)
+    composable(route) { entry ->
+        val entries by navigator.backStack.collectAsState()
+        if (entry in entries) {
+            CompositionLocalProvider(LocalPageScope provides this) { content() }
+        }
+    }
 }
 
 /** Keep pending settings writes alive when returning from a section. */
@@ -759,7 +758,7 @@ private fun NavGraphBuilder.settingsSection(
     section: String,
     nav: NavHostController,
     content: @Composable (SettingsViewModel) -> Unit,
-) = composable("settings/$section") { entry ->
-    val parent = remember(entry) { nav.getBackStackEntry("settings") }
-    CompositionLocalProvider(LocalPageScope provides this) { content(hiltViewModel(parent)) }
+) = page("settings/$section") {
+    val parent = remember(nav) { nav.getBackStackEntry("settings") }
+    content(hiltViewModel(parent))
 }
