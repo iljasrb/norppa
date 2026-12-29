@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.map
 import android.net.Uri
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,6 +53,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -385,7 +389,8 @@ fun AppRoot(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (wide) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)) else Modifier)
-                    .padding(start = if (wide && showTabs) Dimens.railWidth else 0.dp),
+                    .padding(start = if (wide && showTabs) Dimens.railWidth else 0.dp)
+                    .blockLibraryRepeatTaps(nav),
                 // Predictive back feeds the live gesture progress into these same transitions, so a
                 // page follows your finger and then settles.
                 enterTransition = { Motion.pageEnter(tabDirection() ?: 1) },
@@ -430,13 +435,13 @@ fun AppRoot(
                 page("feed") { FeedScreen() }
                 page("search") { SearchScreen(request = searchFor, onRequestTaken = { searchFor = null }) }
                 page("library") { LibraryScreen() }
-                page("liked") { LikedTracksScreen(onBack = { nav.popBackStack() }) }
+                collectionPage("liked", nav) { LikedTracksScreen(onBack = { nav.popBackStack() }) }
                 page("following") { FollowingScreen(onBack = { nav.popBackStack() }) }
                 page("stats") { StatsScreen(onBack = { nav.popBackStack() }) }
                 page("mix/{mix}") { OwnTracksScreen(onBack = { nav.popBackStack() }) }
                 page("tag/{tag}") { OwnTracksScreen(onBack = { nav.popBackStack() }) }
-                page("history") { HistoryScreen(onBack = { nav.popBackStack() }) }
-                page("playlists") { PlaylistsScreen(onBack = { nav.popBackStack() }) }
+                collectionPage("history", nav) { HistoryScreen(onBack = { nav.popBackStack() }) }
+                collectionPage("playlists", nav) { PlaylistsScreen(onBack = { nav.popBackStack() }) }
                 page("downloads") { DownloadsScreen(onBack = { nav.popBackStack() }) }
                 page("settings/dj") {
                     app.norppa.ui.screens.AutoDjScreen(onBack = { nav.popBackStack() })
@@ -710,6 +715,38 @@ private fun NavHostController.openAsRoot(route: String) {
         popUpTo(graph.id) { inclusive = true }
         launchSingleTop = true
     }
+}
+
+// A second tap on a Library card can land on a collection row. Use input timestamps
+// so a long transition never delays the next tap after returning to Library.
+private fun Modifier.blockLibraryRepeatTaps(nav: NavHostController) = pointerInput(nav) {
+    var libraryDown: Long? = null
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val route = nav.currentDestination?.route
+        val previous = libraryDown
+        libraryDown = if (route == "library") down.uptimeMillis else null
+        if (previous != null && down.uptimeMillis - previous <= viewConfiguration.doubleTapTimeoutMillis &&
+            (route == "liked" || route == "playlists" || route == "history")
+        ) {
+            down.consume()
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { it.consume() }
+            } while (event.changes.any { it.pressed })
+        }
+    }
+}
+
+// NavHost keeps the outgoing page above Library during a pop. Once Back commits,
+// remove its rows so they cannot intercept taps on the cards underneath.
+private fun NavGraphBuilder.collectionPage(
+    route: String,
+    nav: NavHostController,
+    content: @Composable () -> Unit,
+) = page(route) {
+    val current by nav.currentBackStackEntryAsState()
+    if (current?.destination?.route != "library") content()
 }
 
 /** A destination whose covers can fly to and from the pages next to it. */
