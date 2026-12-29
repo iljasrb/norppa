@@ -31,6 +31,7 @@ import app.norppa.data.remote.attempt
 import app.norppa.data.remote.RateLimit
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.repo.PlayableStream
+import app.norppa.data.repo.StreamLookup
 import app.norppa.data.scrobble.Scrobbler
 import app.norppa.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -511,12 +512,20 @@ class PlaybackConnection @Inject constructor(
         resolvingAheadFor = playingUnder
         mainScope.launch {
             try {
-                var next = resolveAt(index + 1)
+                suspend fun upcoming() = resolveAt(index + 1, lookup = { track ->
+                    lookupUpcoming(track, music::lookupStream, canRetry = {
+                        generation == playingUnder && controller === c && localInCharge() &&
+                            c.playbackState == Player.STATE_ENDED && c.playWhenReady &&
+                            !selections.pending && music.rateLimitedForMs() <= 0 &&
+                            queue.getOrNull(index + 1) === track
+                    })
+                })
+                var next = upcoming()
                 if (generation != playingUnder || controller !== c) return@launch
                 if (next == null && index == queue.lastIndex && autoExtend && !recommenderExhausted && music.rateLimitedForMs() <= 0) {
                     appendRecommendations()
                     if (generation != playingUnder || controller !== c) return@launch
-                    next = resolveAt(index + 1)
+                    next = upcoming()
                 }
                 if (generation != playingUnder || controller !== c) return@launch
                 if (next == null) {
@@ -560,10 +569,15 @@ class PlaybackConnection @Inject constructor(
     }
 
     /** Scan a proposed list without editing it. Only prune unplayable entries from the active queue. */
-    private suspend fun resolveAt(from: Int, skipDrm: Boolean = false, proposed: List<Track>? = null): Resolved? {
+    private suspend fun resolveAt(
+        from: Int,
+        skipDrm: Boolean = false,
+        proposed: List<Track>? = null,
+        lookup: suspend (Track) -> StreamLookup = music::lookupStream,
+    ): Resolved? {
         val under = generation
         return logicalQueue.resolveAt(
-            from, music::lookupStream, skipDrm, proposed,
+            from, lookup, skipDrm, proposed,
             stillCurrent = { generation == under },
             onLicensed = { showMessage("“${it.title}” is licensed and can't be cast — skipping") },
             onRemoved = { _state.update { it.copy(queue = queue) } },

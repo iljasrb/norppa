@@ -4,8 +4,27 @@ import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.repo.PlayableStream
 import app.norppa.data.repo.StreamLookup
+import kotlinx.coroutines.delay
 
 private const val MAX_LOOKAHEAD = 12
+
+/** Once playback ends the ticker stops. Keep the pending lookup alive for a few
+ * retries, so the controller isn't released between a timeout and its retry. */
+internal suspend fun lookupUpcoming(
+    track: Track,
+    lookup: suspend (Track) -> StreamLookup,
+    canRetry: () -> Boolean,
+    wait: suspend (Long) -> Unit = { delay(it) },
+): StreamLookup {
+    var result = lookup(track)
+    repeat(3) { attempt ->
+        if (result != StreamLookup.RetryLater || !canRetry()) return result
+        wait(1000L shl attempt)
+        if (!canRetry()) return StreamLookup.RetryLater
+        result = lookup(track)
+    }
+    return result
+}
 
 internal class Resolved(val at: Int, val track: Track, val stream: PlayableStream)
 
