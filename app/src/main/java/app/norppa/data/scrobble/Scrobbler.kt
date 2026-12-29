@@ -1,22 +1,13 @@
 package app.norppa.data.scrobble
 
-import android.util.Log
 import app.norppa.data.SettingsStore
 import app.norppa.data.model.Track
 import app.norppa.data.repo.MusicRepository
 import app.norppa.di.ApplicationScope
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.Collections
-import java.util.LinkedHashSet
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -31,7 +22,7 @@ import javax.inject.Singleton
  */
 @Singleton
 class Scrobbler @Inject constructor(
-    private val accounts: ScrobbleAccountStore,
+    private val recordings: RecordingResolver,
     private val smartScrobble: TrackNormalizer,
     private val composer: ScrobbleComposer,
     private val outbox: ScrobbleOutbox,
@@ -121,17 +112,7 @@ class Scrobbler @Inject constructor(
         } else if (play.listenedMs >= CATALOGUE_WARMUP_MS && catalogueWarmup == null &&
             settings.smartScrobble.value && outbox.hasDestination()
         ) {
-            catalogueWarmup = scope.launch(Dispatchers.IO) {
-                try {
-                    smartScrobble.normalize(track, allowNetwork = true)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failed: Exception) {
-                    Log.d(TAG, "MusicBrainz lookup failed for ${track.id}", failed)
-                } finally {
-                    _answered.update { it + 1 }
-                }
-            }
+            catalogueWarmup = recordings.lookup(track)
         }
     }
 
@@ -167,102 +148,17 @@ class Scrobbler @Inject constructor(
         }
     }
 
-    /**
-     * The answer the catalogue gave most recently, as a counter. The player watches it so that a sheet
-     * which was open while MusicBrainz was being asked redraws itself when the verdict lands.
-     */
-    private val _answered = MutableStateFlow(0)
-    val answered: StateFlow<Int> = _answered.asStateFlow()
-
-    /** The track MusicBrainz is being asked about right now, if any — the wave turns for it. */
-    @Volatile private var askingFor: Long? = null
-
-    /**
-     * Tracks already taken to the catalogue in this session. A miss is remembered for a week anyway;
-     * this only stops the same thin reading from being asked twice while the sheet is open.
-     */
-    private val asked = Collections.synchronizedSet(LinkedHashSet<Long>())
-
-    /**
-     * What a scrobble of [track] would carry right now, for the player's info sheet.
-     *
-     * The reading itself is local and free. When smart scrobbling is on and that reading is thin, the
-     * bounded MusicBrainz dialogue is started in the background — the sheet shows the wave turning
-     * while it runs, and [answered] ticks when the verdict is on file. A track that would not be
-     * scrobbled at all (no usable artist or title) answers null, and the sheet then says nothing.
-     */
-    suspend fun preview(track: Track): ScrobblePreview? {
-        val smart = settings.smartScrobble.value && settings.scrobblingEnabled.value
-        val (audio, trace, parts) = withContext(Dispatchers.Default) {
-            val audio = composer.compose(track, startedAt = 0, allowNetwork = false) ?: return@withContext null
-            val trace = if (smart) smartScrobble.trace(track) else null
-            val parts = if (settings.scrobbleChapters.value) chapterTracks(track).count { it.second != null } else 0
-            Triple(audio, trace, parts)
-        } ?: return null
-        val asking = trace != null && askQuietly(track, trace)
-        val asks = trace?.wantsCatalogue == true
-        return ScrobblePreview(
-            artist = audio.artist,
-            title = audio.title,
-            smart = smart,
-            // Only while nothing has been heard yet: once this sheet has asked about this track — the
-            // wave turned and the answer, verdict or no verdict, is on file — the note would be saying
-            // something is still coming when it has already come.
-            pending = smart && asks && !asking && track.id !in asked,
-            trace = trace?.copy(asking = asking),
-            connected = accounts.accounts.value.any { it.enabled && it.connected },
-            leadArtist = audio.leadArtist,
-            doubtful = smart && audio.doubtful && trace?.corrected != true,
-            chapters = parts,
-        )
-    }
-
-    /** Other ways to read [track], for a listener who doubts the one it got. */
-    suspend fun alternatives(track: Track): List<Pair<String, String>> = smartScrobble.alternatives(track)
-
-    /**
-     * Start the dialogue for a thin reading, once, and report whether it is now running. The request
-     * lives in the application scope, so closing the sheet does not throw its answer away.
-     */
-    private fun askQuietly(track: Track, trace: ScrobbleTrace): Boolean {
-        if (!trace.wantsCatalogue) return askingFor == track.id
-        if (askingFor == track.id) return true
-        if (!asked.add(track.id)) return false
-        if (asked.size > 512) asked.clear()
-        askingFor = track.id
-        scope.launch(Dispatchers.IO) {
-            try {
-                val identity = smartScrobble.normalize(track, allowNetwork = true)
-                Log.d(TAG, "asked MusicBrainz about ${track.id}: ${identity.artist} - ${identity.title}")
-            } catch (error: Throwable) {
-                if (error is kotlinx.coroutines.CancellationException) throw error
-                Log.d(TAG, "MusicBrainz was not asked about ${track.id}: ${error.message}")
-            } finally {
-                if (askingFor == track.id) askingFor = null
-                _answered.update { it + 1 }
-            }
-        }
-        return true
-    }
-
-    /**
-     * A listener typed the right artist and title in the player. It is remembered against the track,
-     * forever, and the sheet is told to redraw.
-     */
     suspend fun correct(track: Track, artist: String, title: String) {
         smartScrobble.rememberFix(track, artist, title)
-        // The dialogue's answer for this track is now stale in every direction.
-        askingFor = null
         outbox.rewriteWaiting(track.id)
-        _answered.update { it + 1 }
+        recordings.corrected()
     }
 
     /** Take a correction back: the parser gets the track again. */
     suspend fun forgetCorrection(trackId: Long) {
         smartScrobble.forgetFix(trackId)
-        asked.remove(trackId)
         outbox.rewriteWaiting(trackId)
-        _answered.update { it + 1 }
+        recordings.forget(trackId)
     }
 
     /**
@@ -273,14 +169,10 @@ class Scrobbler @Inject constructor(
      */
     suspend fun forgetSmartScrobbleCache() {
         smartScrobble.forgetLearned()
-        asked.clear()
-        askingFor = null
-        _answered.update { it + 1 }
+        recordings.forget()
     }
 
     private companion object {
-        const val TAG = "NorppaScrobble"
-
         /** Last.fm's floor: a play shorter than this is never a scrobble. */
         const val MIN_TRACK_MS = 30_000L
         const val CATALOGUE_WARMUP_MS = 8_000L

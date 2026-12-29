@@ -2,8 +2,10 @@ package app.norppa.playback
 
 import android.util.Log
 import app.norppa.data.LastPlayedStore
+import app.norppa.data.PlayStart
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
+import app.norppa.data.remote.SessionStore
 import app.norppa.data.remote.attempt
 import app.norppa.data.repo.MusicRepository
 import app.norppa.di.ApplicationScope
@@ -22,6 +24,7 @@ import kotlinx.coroutines.launch
 @Singleton
 class PlayLog @Inject constructor(
     private val music: MusicRepository,
+    private val session: SessionStore,
     private val lastPlayed: LastPlayedStore,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
@@ -40,9 +43,10 @@ class PlayLog @Inject constructor(
         save()
         val play = Play(track.id).also { it.positionMs = positionMs }
         current = play
-        lastPlayed.remember(track, from)
+        val started = PlayStart(session.profile.value, track, from)
+        lastPlayed.remember(started)
         scope.launch(Dispatchers.IO) {
-            val row = attempt { music.markPlayed(track, from) }
+            val row = attempt { music.markPlayed(started) }
             if (row == null) Log.w("NorppaPlays", "play of ${track.id} was not filed")
             play.row.complete(row)
         }

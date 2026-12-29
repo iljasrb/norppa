@@ -82,7 +82,7 @@ import app.norppa.data.model.Track
 import app.norppa.data.repo.CommentBubble
 import app.norppa.data.repo.CommentRepository
 import app.norppa.data.repo.bubblesOf
-import app.norppa.data.scrobble.Scrobbler
+import app.norppa.data.scrobble.RecordingResolver
 import app.norppa.data.tracklistOf
 import app.norppa.playback.PlaybackConnection
 import app.norppa.playback.SleepOptions
@@ -103,11 +103,14 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -115,6 +118,16 @@ import kotlinx.coroutines.flow.transformLatest
 
 /** Something found for one track, so that it is never shown with another. */
 data class ForTrack<T>(val trackId: Long, val value: T)
+
+internal data class LyricsKey(val id: Long, val artist: String, val title: String, val durationMs: Long, val album: String?)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun lyricsRequests(
+    tracks: Flow<Track?>, open: Flow<Boolean>, wanted: Flow<Boolean?>, changes: Flow<Unit>,
+    resolve: suspend (Track) -> LyricsKey,
+) = combine(tracks, open, wanted, changes) { track, visible, words, _ ->
+    if (track == null || !visible || words == null) null else track to words
+}.mapLatest { request -> request?.let { (track, words) -> resolve(track) to words } }.distinctUntilChanged()
 
 /** What the player shows about a track beyond the track: its words, its comments, its chapters. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -124,7 +137,7 @@ class PlayerExtrasViewModel @Inject constructor(
     private val settings: SettingsStore,
     private val lyricsRepository: LyricsRepository,
     private val comments: CommentRepository,
-    private val scrobbler: Scrobbler,
+    private val recordings: RecordingResolver,
     private val blocked: BlockedArtists,
     private val sleep: SleepTimer,
 ) : ViewModel() {
@@ -163,39 +176,29 @@ class PlayerExtrasViewModel @Inject constructor(
     /** Timed words were asked for and are not there, so what is shown is timed by line. */
     val wordsMissing: StateFlow<Boolean> = _wordsMissing.asStateFlow()
 
-    private class Kept(val lyrics: ForTrack<Lyrics>, val byWord: Boolean)
+    private class Kept(val key: LyricsKey, val lyrics: ForTrack<Lyrics>, val byWord: Boolean)
     private var kept: Kept? = null
 
-    val lyrics: StateFlow<ForTrack<Lyrics>?> = combine(track, open, lyricsWanted) { track, open, byWord -> Triple(track, open, byWord) }
-        .transformLatest { (track, open, byWord) ->
-            _wordsMissing.value = false
-            if (track == null || byWord == null) return@transformLatest emit(null)
-            // The words on the page stay until those of the other source are there.
-            val known = kept?.takeIf { it.lyrics.trackId == track.id }
-            emit(known?.lyrics)
-            if (known?.byWord != byWord || (byWord && !known.lyrics.value.byWord)) {
-                if (!open) return@transformLatest
-                if (known == null) delay(SETTLED_MS)
-                val found = findLyrics(track, byWord) { emit(ForTrack(track.id, it)) }?.let { ForTrack(track.id, it) }
-                if (found != null) kept = Kept(found, byWord)
-                emit(found ?: known?.lyrics)
-            }
-            _wordsMissing.value = byWord && kept?.takeIf { it.lyrics.trackId == track.id }?.lyrics?.value?.byWord == false
+    val lyrics: StateFlow<ForTrack<Lyrics>?> = lyricsRequests(track, open, lyricsWanted, recordings.changes) { track ->
+        if (kept?.key?.id != track.id) delay(SETTLED_MS)
+        val names = recordings.preview(track)
+        LyricsKey(track.id, names?.artist ?: track.artist, names?.title ?: track.title,
+            track.full_duration ?: track.duration, track.publisher_metadata?.album_title)
+    }.transformLatest { request ->
+        _wordsMissing.value = false
+        if (request == null) return@transformLatest emit(null)
+        val (key, byWord) = request
+        val known = kept?.takeIf { it.key == key }
+        emit(known?.lyrics)
+        if (known?.byWord != byWord || (byWord && !known.lyrics.value.byWord)) {
+            val found = lyricsRepository.of(key.id, key.artist, key.title, key.durationMs, key.album, byWord) {
+                emit(ForTrack(key.id, it))
+            }?.let { ForTrack(key.id, it) }
+            if (found != null) kept = Kept(key, found, byWord)
+            emit(found ?: known?.lyrics)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-    private suspend fun findLyrics(track: Track, byWord: Boolean, onCached: suspend (Lyrics) -> Unit): Lyrics? {
-        val names = scrobbler.preview(track)
-        return lyricsRepository.of(
-            trackId = track.id,
-            artist = names?.artist ?: track.artist,
-            title = names?.title ?: track.title,
-            durationMs = track.full_duration ?: track.duration,
-            album = track.publisher_metadata?.album_title,
-            byWord = byWord,
-            onCached = onCached,
-        )
-    }
+        _wordsMissing.value = byWord && kept?.takeIf { it.key == key }?.lyrics?.value?.byWord == false
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val timedComments: StateFlow<Boolean> = settings.timedComments
 
@@ -221,7 +224,7 @@ class PlayerExtrasViewModel @Inject constructor(
 
     val blockedIds: StateFlow<Set<Long>> = blocked.ids
 
-    suspend fun otherReadings(track: Track): List<Pair<String, String>> = scrobbler.alternatives(track)
+    suspend fun otherReadings(track: Track): List<Pair<String, String>> = recordings.alternatives(track)
 
     private companion object {
         /** Skipping through a queue must not ask about every track passed on the way. */

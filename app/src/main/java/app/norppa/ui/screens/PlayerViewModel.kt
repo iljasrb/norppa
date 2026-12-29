@@ -21,6 +21,7 @@ import app.norppa.data.repo.LibraryRepository
 import app.norppa.data.repo.OriginalDownloadRepository
 import app.norppa.data.scrobble.ScrobbleAccountStore
 import app.norppa.data.scrobble.ScrobblePreview
+import app.norppa.data.scrobble.RecordingResolver
 import app.norppa.data.scrobble.Scrobbler
 import app.norppa.playback.DownloadRepository
 import app.norppa.playback.DownloadStatus
@@ -51,6 +52,7 @@ class PlayerViewModel @Inject constructor(
     private val downloads: DownloadRepository,
     private val originals: OriginalDownloadRepository,
     private val playback: PlaybackConnection,
+    private val recordings: RecordingResolver,
     private val scrobbler: Scrobbler,
     private val accounts: ScrobbleAccountStore,
     private val settings: SettingsStore,
@@ -154,13 +156,10 @@ class PlayerViewModel @Inject constructor(
     val scrobblePreview: StateFlow<Pair<Long, ScrobblePreview>?> = combine(
         playback.state.map { it.current }.distinctUntilChanged(),
         accounts.accounts.map { list -> list.any { it.enabled && it.connected } },
-        settings.smartScrobble,
-        settings.scrobblingEnabled,
-        scrobbler.answered,
-    ) { track, listening, smart, enabled, _ -> track.takeIf { enabled && (listening || smart) } }
-        .combine(settings.useVersionArtist) { track, _ -> track }
+        recordings.changes,
+    ) { track, listening, _ -> track.takeIf { settings.scrobblingEnabled.value && (listening || settings.smartScrobble.value) } }
         .mapLatest { track ->
-            track?.let { scrobbler.preview(it)?.let { preview -> track.id to preview } }
+            track?.let { recordings.preview(it)?.let { preview -> track.id to preview } }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -171,10 +170,9 @@ class PlayerViewModel @Inject constructor(
             state.current?.let { scrobbler.partAt(it, state.positionMs) }
         }.distinctUntilChanged(),
         accounts.accounts,
-        settings.smartScrobble,
-        scrobbler.answered,
-    ) { part, _, _, _ -> part }
-        .mapLatest { part -> part?.let { scrobbler.preview(it)?.let { preview -> part to preview } } }
+        recordings.changes,
+    ) { part, _, _ -> part }
+        .mapLatest { part -> part?.let { recordings.preview(it)?.let { preview -> part to preview } } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /**

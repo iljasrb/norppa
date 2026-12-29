@@ -5,7 +5,6 @@ import app.norppa.data.DiagnosticEvent
 import app.norppa.data.EventLog
 import app.norppa.data.local.LikeEntity
 import app.norppa.data.local.NorppaDb
-import app.norppa.data.model.LikeItem
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.model.playlistUrn
@@ -86,6 +85,7 @@ class LibraryRepository @Inject constructor(
     @Volatile private var lastPlaylistLikeSync = 0L
 
     /** When the like list was last pulled from the server, so opening Library twice does not re-page it. */
+    private val likeSync = Mutex()
     @Volatile private var lastLikeSync = 0L
 
     @Volatile private var lastRepostSync = 0L
@@ -120,31 +120,31 @@ class LibraryRepository @Inject constructor(
     }
 
     /** Pull the server's like list into Room so the UI can show hearts before the network answers. */
-    suspend fun syncLikes(force: Boolean = false) = withContext(Dispatchers.IO) {
-        val me = session.userId ?: return@withContext
+    suspend fun syncLikes(force: Boolean = false) {
+        val me = session.userId ?: return
+        likeSync.withLock {
+            if (session.userId == me) withContext(Dispatchers.IO) { syncLikes(me, force) }
+        }
+    }
+
+    private suspend fun syncLikes(me: Long, force: Boolean) {
         // One pull per half hour. The documented budget for like lists is 500 requests per 24 h and
         // one pull is up to five pages, so syncing on every Library visit would spend it by lunch.
         val startedAt = System.currentTimeMillis()
-        if (!force && startedAt - lastLikeSync < 30 * 60_000L) return@withContext
+        if (!force && startedAt - lastLikeSync < 30 * 60_000L) return
+        val snapshot = readLikes(
+            first = { api.userLikes(me, limit = 200) },
+            next = { if (session.userId == me) api.nextLikes(it) else null },
+        ) ?: return
+        if (session.userId != me) return
         lastLikeSync = startedAt
-        val remote = mutableListOf<LikeItem>()
-        var page = runCatching { api.userLikes(me, limit = 200) }.getOrNull() ?: return@withContext
-        remote += page.collection
-        var guard = 0
-        while (guard++ < 4) {
-            val next = page.next_href ?: break
-            page = runCatching { api.nextLikes(next) }.getOrNull() ?: break
-            remote += page.collection
-        }
-        if (session.userId != me) return@withContext
+        val remote = snapshot.items
         val playlists = remote.mapNotNull { it.playlist ?: it.system_playlist }.distinctBy { it.likeKey }
-        _likedPlaylists.value = playlists
+        _likedPlaylists.update { previous ->
+            if (snapshot.complete) playlists else (playlists + previous.orEmpty()).distinctBy { it.likeKey }
+        }
         _likedPlaylistKeys.update { it + playlists.map(Playlist::likeKey) }
-        val ids = remote.mapNotNull { it.track?.id }.toSet()
         music.cacheTracks(remote.mapNotNull { it.track })
-        // Like order is the order you liked things, so take the timestamp the server keeps for each
-        // like instead of stamping the whole list with "now" (which flattened the order into
-        // insertion order and read as oldest-first).
         val known = db.likedStampsOf(me).associate { it.id to it.likedAt }
         val now = System.currentTimeMillis()
         db.putLikes(
@@ -153,14 +153,11 @@ class LibraryRepository @Inject constructor(
                 LikeEntity(me, trackId, likeTime(item.created_at) ?: known[trackId] ?: now)
             },
         )
-        // The like list lags the write by seconds to minutes, so a track liked while this pull was
-        // in flight would otherwise be un-liked locally by a snapshot that predates it. Only drop
-        // likes that are old enough to have shown up in a server-side list by now.
+        // A fresh local like may not have reached the server list yet.
         val staleBefore = startedAt - LIKE_SYNC_GRACE_MS
-        db.likedStampsOf(me)
-            .filter { it.id !in ids && it.likedAt < staleBefore }
+        if (snapshot.complete) snapshot.removed(db.likedStampsOf(me), staleBefore)
             .chunked(500)
-            .forEach { gone -> db.deleteLikes(me, gone.map { it.id }) }
+            .forEach { gone -> db.deleteLikes(me, gone) }
         // The liked set is what smart scrobbling learns from, so a sync invalidates what it learned.
         normalizer.invalidate()
     }
