@@ -91,12 +91,12 @@ class SettingsViewModel @Inject constructor(
     private val _logExport = MutableStateFlow(LogExportState())
     val logExport: StateFlow<LogExportState> = _logExport.asStateFlow()
 
-    fun exportLogs(resolver: ContentResolver, uri: Uri) {
+    fun exportLogs(resolver: ContentResolver, uri: Uri, detailed: Boolean) {
         if (_logExport.value.saving) return
         _logExport.value = LogExportState(saving = true)
         viewModelScope.launch {
             _logExport.value = try {
-                val snapshot = eventLog.snapshot()
+                val snapshot = eventLog.snapshot(detailed)
                 withContext(Dispatchers.IO) {
                     val stream = resolver.openOutputStream(uri, "wt") ?: throw IOException("Unable to open export")
                     stream.bufferedWriter().use { it.write(snapshot) }

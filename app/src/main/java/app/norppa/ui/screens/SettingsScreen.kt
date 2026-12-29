@@ -87,24 +87,12 @@ import app.norppa.ui.theme.Dimens
 fun SettingsScreen(
     onBack: () -> Unit,
     onScrobbling: () -> Unit,
-    onAutoDj: () -> Unit,
+    onPlayback: () -> Unit,
+    onPlayer: () -> Unit,
+    onLibrary: () -> Unit,
     onSignInAgain: (() -> Unit)? = null,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
-    val stationMode by viewModel.stationMode.collectAsStateWithLifecycle()
-    val continueAfterQueue by viewModel.continueAfterQueue.collectAsStateWithLifecycle()
-    val deviceRecents by viewModel.deviceRecents.collectAsStateWithLifecycle()
-    val separateDownloads by viewModel.separateDownloads.collectAsStateWithLifecycle()
-    val castEnabled by viewModel.castEnabled.collectAsStateWithLifecycle()
-    val coverBackdrop by viewModel.coverBackdrop.collectAsStateWithLifecycle()
-    val coverColour by viewModel.coverColour.collectAsStateWithLifecycle()
-    val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
-    val wordLyrics by viewModel.wordLyrics.collectAsStateWithLifecycle()
-    val timedComments by viewModel.timedComments.collectAsStateWithLifecycle()
-    val tracklists by viewModel.tracklists.collectAsStateWithLifecycle()
-    val blocked by viewModel.blockedArtists.collectAsStateWithLifecycle()
-    var showBlocked by rememberSaveable { mutableStateOf(false) }
-    if (showBlocked) BlockedArtistsDialog(blocked, viewModel::unblock) { showBlocked = false }
     val scrobblingEnabled by viewModel.scrobblingEnabled.collectAsStateWithLifecycle()
     val scrobbleAccounts by viewModel.scrobbleAccounts.collectAsStateWithLifecycle()
 
@@ -114,7 +102,40 @@ fun SettingsScreen(
                 SettingLink("Sign in again", icon = Icons.AutoMirrored.Filled.Login, onClick = onSignInAgain)
             }
         }
-        SettingsGroup("Playback") {
+        SettingsGroup {
+            SettingLink("Playback", onPlayback, "Auto DJ, autoplay and casting", icon = Icons.Filled.Radio)
+            SettingLink("Player", onPlayer, "Appearance, haptics, lyrics and comments", icon = Icons.Filled.GraphicEq)
+            SettingLink("Library", onLibrary, "History, downloads and blocked artists", icon = Icons.Filled.History)
+        }
+        SettingsGroup("Services") {
+            val connected = scrobbleAccounts.count { it.connected }
+            SettingLink(
+                title = "Scrobbling",
+                icon = Icons.Filled.Podcasts,
+                description = when {
+                    !scrobblingEnabled -> "Off"
+                    connected == 0 -> "Last.fm, Libre.fm or ListenBrainz"
+                    else -> "${countLabel(connected, "service")} connected"
+                },
+                onClick = onScrobbling,
+            )
+        }
+        LogExportSection(viewModel)
+        AboutSection(viewModel)
+    }
+}
+
+@Composable
+internal fun PlaybackSettingsScreen(
+    onBack: () -> Unit,
+    onAutoDj: () -> Unit,
+    viewModel: SettingsViewModel,
+) {
+    val stationMode by viewModel.stationMode.collectAsStateWithLifecycle()
+    val continueAfterQueue by viewModel.continueAfterQueue.collectAsStateWithLifecycle()
+    val castEnabled by viewModel.castEnabled.collectAsStateWithLifecycle()
+    SettingsPage(title = "Playback", onBack = onBack) {
+        SettingsGroup {
             val dj by viewModel.autoDj.collectAsStateWithLifecycle()
             SettingLink("Auto DJ (Beta)", onAutoDj, if (dj.enabled) "On" else "Off", icon = Icons.Filled.GraphicEq)
             SettingSwitch(
@@ -137,7 +158,22 @@ fun SettingsScreen(
                 onCheckedChange = viewModel::setCastEnabled,
             )
         }
-        SettingsGroup("Player") {
+    }
+}
+
+@Composable
+internal fun PlayerSettingsScreen(
+    onBack: () -> Unit,
+    viewModel: SettingsViewModel,
+) {
+    val coverBackdrop by viewModel.coverBackdrop.collectAsStateWithLifecycle()
+    val coverColour by viewModel.coverColour.collectAsStateWithLifecycle()
+    val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
+    val wordLyrics by viewModel.wordLyrics.collectAsStateWithLifecycle()
+    val timedComments by viewModel.timedComments.collectAsStateWithLifecycle()
+    val tracklists by viewModel.tracklists.collectAsStateWithLifecycle()
+    SettingsPage(title = "Player", onBack = onBack) {
+        SettingsGroup {
             val feedback by viewModel.haptics.collectAsStateWithLifecycle()
             SettingSwitch(
                 title = "Haptic feedback",
@@ -187,7 +223,21 @@ fun SettingsScreen(
                 onCheckedChange = viewModel::setTracklists,
             )
         }
-        SettingsGroup("Library") {
+    }
+}
+
+@Composable
+internal fun LibrarySettingsScreen(
+    onBack: () -> Unit,
+    viewModel: SettingsViewModel,
+) {
+    val deviceRecents by viewModel.deviceRecents.collectAsStateWithLifecycle()
+    val separateDownloads by viewModel.separateDownloads.collectAsStateWithLifecycle()
+    val blocked by viewModel.blockedArtists.collectAsStateWithLifecycle()
+    var showBlocked by rememberSaveable { mutableStateOf(false) }
+    if (showBlocked) BlockedArtistsDialog(blocked, viewModel::unblock) { showBlocked = false }
+    SettingsPage(title = "Library", onBack = onBack) {
+        SettingsGroup {
             SettingSwitch(
                 title = "History from this device only",
                 icon = Icons.Filled.History,
@@ -212,22 +262,6 @@ fun SettingsScreen(
                 )
             }
         }
-
-        SettingsGroup("Services") {
-            val connected = scrobbleAccounts.count { it.connected }
-            SettingLink(
-                title = "Scrobbling",
-                icon = Icons.Filled.Podcasts,
-                description = when {
-                    !scrobblingEnabled -> "Off"
-                    connected == 0 -> "Last.fm, Libre.fm or ListenBrainz"
-                    else -> "${countLabel(connected, "service")} connected"
-                },
-                onClick = onScrobbling,
-            )
-        }
-        LogExportSection(viewModel)
-        AboutSection(viewModel)
     }
 }
 
@@ -328,16 +362,49 @@ internal fun SettingLink(
 private fun LogExportSection(viewModel: SettingsViewModel) {
     val resolver = LocalContext.current.contentResolver
     val exportState by viewModel.logExport.collectAsStateWithLifecycle()
-    val createFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        uri?.let { viewModel.exportLogs(resolver, it) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    val summary = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        uri?.let { viewModel.exportLogs(resolver, it, detailed = false) }
+    }
+    val detailed = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        uri?.let { viewModel.exportLogs(resolver, it, detailed = true) }
+    }
+    if (choosing) {
+        var includeDetails by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text("Export logs") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("The summary contains only diagnostic event counts and status codes.")
+                    SettingSwitch(
+                        title = "Include personal data",
+                        description = "Adds detailed logs with track titles, artists, listening times and request paths that may contain account IDs.",
+                        checked = includeDetails,
+                        onCheckedChange = { includeDetails = it },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    choosing = false
+                    if (includeDetails) detailed.launch("norppa-detailed-logs.txt")
+                    else summary.launch("norppa-summary.txt")
+                }) { Text(if (includeDetails) "Export detailed logs" else "Export summary") }
+            },
+            dismissButton = { TextButton(onClick = { choosing = false }) { Text("Cancel") } },
+        )
     }
     SettingsGroup("Help") {
         SettingLink(
             title = "Export logs",
             icon = Icons.Filled.BugReport,
-            description = "One text file for a bug report. It lists the tracks you scrobbled.",
+            description = "Save a diagnostic summary or choose to include personal data.",
             enabled = !exportState.saving,
-            onClick = { createFile.launch("norppa-logs.txt") },
+            onClick = { choosing = true },
         )
         val status = if (exportState.saving) "Saving…" else exportState.message
         if (status != null) {

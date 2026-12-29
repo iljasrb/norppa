@@ -56,6 +56,22 @@ data class PlayableStream(
     val isDrm: Boolean get() = licenseUri != null
 }
 
+/** A temporary failure is not evidence that the queue entry is unplayable. */
+internal sealed interface StreamLookup {
+    data class Ready(val stream: PlayableStream) : StreamLookup
+    data object Unavailable : StreamLookup
+    data object RetryLater : StreamLookup
+}
+
+/** Null means the caller may start a network lookup. */
+internal fun streamBeforeNetwork(
+    track: Track, download: PlayableStream?, cached: PlayableStream?, limited: Boolean,
+): StreamLookup? {
+    if (track.isGoPlusLocked) return StreamLookup.Unavailable
+    if (!track.isDrm) (download ?: cached)?.let { return StreamLookup.Ready(it) }
+    return if (limited) StreamLookup.RetryLater else null
+}
+
 /** One play: the track, and when it was played. Two sources of them are merged for Home's shelf. */
 data class PlayedTrack(val track: Track, val playedAt: Long)
 data class HistoryPage(val plays: List<PlayedTrack>, val next: String?)
@@ -106,7 +122,7 @@ class MusicRepository @Inject constructor(
      * request: SoundCloud answers too many of them with 429.
      */
     private val streams = ConcurrentHashMap<Long, CachedStream>()
-    private val resolving = ConcurrentHashMap<Long, Deferred<PlayableStream?>>()
+    private val resolving = ConcurrentHashMap<Long, Deferred<StreamLookup>>()
 
     /**
      * Tracks that are on disk, with the URI Media3 wrote them under. Asking for that exact URI plays them from the
@@ -396,34 +412,29 @@ class MusicRepository @Inject constructor(
      * tracks only have HLS at all. Licensed (major-label) tracks are CENC-encrypted; for those the
      * same call also hands back the Widevine licence ticket.
      */
-    suspend fun resolveStream(track: Track): PlayableStream? = withContext(Dispatchers.IO) {
-        // Checked before the caches too: a 30 s snippet cached from an earlier build must not be
-        // served for a track the account is not entitled to.
-        if (track.isGoPlusLocked) return@withContext null
-        // Before the caches and before the quota gate: a track that is already on disk plays from
-        // the cache, online or not, without spending one of the day's stream lookups.
-        if (!track.isDrm) offline[track.id]?.let { return@withContext it }
-        val now = System.currentTimeMillis()
-        // A licence ticket is single-use-ish, so DRM streams are never cached: re-resolve every time.
-        if (!track.isDrm) {
-            streams[track.id]?.let { cached ->
-                if (cached.expiresAt > now) {
-                    return@withContext cached.stream
-                }
-                streams.remove(track.id)
+    suspend fun resolveStream(track: Track): PlayableStream? = (lookupStream(track) as? StreamLookup.Ready)?.stream
+
+    internal suspend fun lookupStream(track: Track): StreamLookup = withContext(Dispatchers.IO) {
+        val cached = streams[track.id]?.let { entry ->
+            if (entry.expiresAt > System.currentTimeMillis()) entry.stream
+            else {
+                streams.remove(track.id, entry)
+                null
             }
         }
-        if (rateLimitedForMs() > 0) {
-            eventLog.diagnostic(DiagnosticEvent.STREAM_RATE_LIMITED)
-            android.util.Log.d("NorppaStream", "blocked ${track.id} for ${rateLimitedForMs()} ms")
-            return@withContext null
-        }
+        val local = streamBeforeNetwork(track, offline[track.id], cached, rateLimitedForMs() > 0)
+        if (local == StreamLookup.RetryLater) eventLog.diagnostic(DiagnosticEvent.STREAM_RATE_LIMITED)
+        if (local != null) return@withContext local
         // Two callers can want the same track at the same moment (the queue window and the
         // recommender). One fetch, both waiting on it.
         val mine = scope.async(start = CoroutineStart.LAZY) {
             // Device backups never carry media credentials. Resolve in the current session.
             val source = if (track.kind == "device-track") attempt { api.track(track.id) } else track
-            source?.takeUnless { it.isGoPlusLocked }?.let { fetchStream(it) }
+            when {
+                source == null -> StreamLookup.RetryLater
+                source.isGoPlusLocked -> StreamLookup.Unavailable
+                else -> fetchStream(source)
+            }
         }
         val existing = resolving.putIfAbsent(track.id, mine)
         if (existing != null) {
@@ -434,7 +445,7 @@ class MusicRepository @Inject constructor(
         mine.await()
     }
 
-    private suspend fun fetchStream(track: Track): PlayableStream? {
+    private suspend fun fetchStream(track: Track): StreamLookup {
         val candidates = track.media?.transcodings.orEmpty()
             // Go+ is decided by the server, not by us: a non-entitled account is only ever offered a
             // "snipped" ~30 s rendition, so those are dropped here rather than played as a taster.
@@ -455,11 +466,16 @@ class MusicRepository @Inject constructor(
                     { candidate -> presetRank(candidate) },
                 ),
             )
+        var transientFailure = false
         for (candidate in candidates) {
-            if (rateLimitedForMs() > 0) return null
-            val response = runCatching { api.streamUrl(candidate.url, track.track_authorization) }.getOrNull()
+            if (rateLimitedForMs() > 0) return StreamLookup.RetryLater
+            val response = attempt { api.streamUrl(candidate.url, track.track_authorization) }
             eventLog.diagnostic(DiagnosticEvent.STREAM_REQUEST, code = response?.code() ?: 0)
-            if (response == null) continue
+            if (response == null) {
+                transientFailure = true
+                continue
+            }
+            if (response.code() in 500..599 || response.code() == 408) transientFailure = true
             if (!response.isSuccessful) {
                 android.util.Log.w(
                     "NorppaStream",
@@ -469,7 +485,7 @@ class MusicRepository @Inject constructor(
             if (response.code() == 429) {
                 // Trying the other transcodings now would only deepen the hole.
                 noteRateLimited(response)
-                return null
+                return StreamLookup.RetryLater
             }
             val url = response.body()?.url
             if (!url.isNullOrBlank()) {
@@ -488,13 +504,14 @@ class MusicRepository @Inject constructor(
                 )
                 // Encrypted streams carry a one-shot ticket, so they skip the caches.
                 if (!stream.isDrm) rememberStream(track.id, stream)
-                return stream
+                return StreamLookup.Ready(stream)
             }
             score(candidate.preset.orEmpty(), +1)
         }
+        if (transientFailure) return StreamLookup.RetryLater
         eventLog.diagnostic(DiagnosticEvent.NO_PLAYABLE_STREAM)
         android.util.Log.w("NorppaStream", "no playable candidate for ${track.id}")
-        return null
+        return StreamLookup.Unavailable
     }
 
     /**
@@ -520,7 +537,7 @@ class MusicRepository @Inject constructor(
     suspend fun refreshStream(track: Track): PlayableStream? = withContext(Dispatchers.IO) {
         forgetStream(track.id)
         val fresh = runCatching { api.track(track.id) }.getOrNull()
-        fetchStream(fresh ?: track)?.also { if (!it.isDrm) rememberStream(track.id, it) }
+        (fetchStream(fresh ?: track) as? StreamLookup.Ready)?.stream
     }
 
     /**
