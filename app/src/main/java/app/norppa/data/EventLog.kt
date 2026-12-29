@@ -102,7 +102,10 @@ class EventLog @Inject constructor(
             for (command in commands) {
                 when (command) {
                     is Command.Append -> runCatching { append(command.file, command.entry) }
-                    is Command.Snapshot -> command.result.complete(runCatching { LogFile.entries.joinToString("\n") { read(it) } })
+                    is Command.Snapshot -> command.result.complete(runCatching {
+                        if (command.detailed) LogFile.entries.joinToString("\n") { read(it) }
+                        else diagnosticSummary(read(LogFile.TROUBLESHOOTING).lineSequence())
+                    })
                 }
             }
         }
@@ -167,10 +170,10 @@ class EventLog @Inject constructor(
         }
     }
 
-    /** Every log in one text, one section after the other. */
-    suspend fun snapshot(): String {
+    /** Detailed exports require explicit consent for each file. */
+    suspend fun snapshot(detailed: Boolean = false): String {
         val result = CompletableDeferred<Result<String>>()
-        commands.send(Command.Snapshot(result))
+        commands.send(Command.Snapshot(detailed, result))
         return result.await().getOrThrow()
     }
 
@@ -203,7 +206,7 @@ class EventLog @Inject constructor(
 
     private sealed interface Command {
         data class Append(val file: LogFile, val entry: String) : Command
-        data class Snapshot(val result: CompletableDeferred<Result<String>>) : Command
+        data class Snapshot(val detailed: Boolean, val result: CompletableDeferred<Result<String>>) : Command
     }
 
     private companion object {

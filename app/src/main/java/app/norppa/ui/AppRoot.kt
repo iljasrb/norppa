@@ -106,6 +106,7 @@ import app.norppa.ui.screens.ScrobblingScreen
 import app.norppa.ui.screens.SearchScreen
 import app.norppa.ui.screens.SearchRequest
 import app.norppa.ui.screens.SettingsScreen
+import app.norppa.ui.screens.SettingsViewModel
 import app.norppa.ui.screens.StatsScreen
 import app.norppa.ui.screens.TrackMenuViewModel
 import app.norppa.ui.theme.CoverTheme
@@ -443,11 +444,32 @@ fun AppRoot(
                 page("settings") {
                     SettingsScreen(
                         onBack = { nav.popBackStack() },
-                        onAutoDj = { nav.navigate("settings/dj") },
+                        onPlayback = { nav.navigate("settings/playback") },
+                        onPlayer = { nav.navigate("settings/player") },
+                        onLibrary = { nav.navigate("settings/library") },
                         onScrobbling = { nav.navigate("scrobbling") },
                         onSignInAgain = if (signInRequired) {
                             { nav.navigate("reauth") { launchSingleTop = true } }
                         } else null,
+                    )
+                }
+                settingsSection("playback", nav) { settings ->
+                    app.norppa.ui.screens.PlaybackSettingsScreen(
+                        onBack = { nav.popBackStack() },
+                        onAutoDj = { nav.navigate("settings/dj") },
+                        viewModel = settings,
+                    )
+                }
+                settingsSection("player", nav) { settings ->
+                    app.norppa.ui.screens.PlayerSettingsScreen(
+                        onBack = { nav.popBackStack() },
+                        viewModel = settings,
+                    )
+                }
+                settingsSection("library", nav) { settings ->
+                    app.norppa.ui.screens.LibrarySettingsScreen(
+                        onBack = { nav.popBackStack() },
+                        viewModel = settings,
                     )
                 }
                 page("scrobbling") {
@@ -693,4 +715,14 @@ private fun NavHostController.openAsRoot(route: String) {
 /** A destination whose covers can fly to and from the pages next to it. */
 internal fun NavGraphBuilder.page(route: String, content: @Composable () -> Unit) = composable(route) {
     CompositionLocalProvider(LocalPageScope provides this) { content() }
+}
+
+/** Keep pending settings writes alive when returning from a section. */
+private fun NavGraphBuilder.settingsSection(
+    section: String,
+    nav: NavHostController,
+    content: @Composable (SettingsViewModel) -> Unit,
+) = composable("settings/$section") { entry ->
+    val parent = remember(entry) { nav.getBackStackEntry("settings") }
+    CompositionLocalProvider(LocalPageScope provides this) { content(hiltViewModel(parent)) }
 }

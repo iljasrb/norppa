@@ -2,6 +2,12 @@ package app.norppa.playback
 
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
+import app.norppa.data.repo.PlayableStream
+import app.norppa.data.repo.StreamLookup
+
+private const val MAX_LOOKAHEAD = 12
+
+internal class Resolved(val at: Int, val track: Track, val stream: PlayableStream)
 
 /** Each occurrence keeps its origin through edits, including undo and shuffle. */
 internal class QueueEntry(val track: Track, val source: Playlist? = null, val automatic: Boolean = false)
@@ -27,6 +33,42 @@ internal class PlaybackQueue {
         val pending = restoring ?: return false
         restoring = null
         return current === pending && mediaId == pending.track.id.toString()
+    }
+
+    /** A temporary failure stops the scan without shifting the Media3 window. */
+    suspend fun resolveAt(
+        from: Int,
+        lookup: suspend (Track) -> StreamLookup,
+        skipDrm: Boolean = false,
+        proposed: List<Track>? = null,
+        stillCurrent: () -> Boolean = { true },
+        onLicensed: (Track) -> Unit = {},
+        onRemoved: () -> Unit = {},
+    ): Resolved? {
+        var at = from
+        var scanned = 0
+        while (scanned < MAX_LOOKAHEAD) {
+            val track = (proposed ?: tracks).getOrNull(at) ?: break
+            if (!track.isGoPlusLocked) {
+                scanned++
+                // The repository checks downloaded files before enforcing the network quota.
+                val result = lookup(track)
+                if (proposed == null && (!stillCurrent() || tracks.getOrNull(at) !== track)) return null
+                if (result == StreamLookup.RetryLater) return null
+                if (result is StreamLookup.Ready) {
+                    val stream = result.stream
+                    if (!skipDrm || !stream.isDrm) return Resolved(at, track, stream)
+                    if (proposed == null) onLicensed(track)
+                    at++
+                    continue
+                }
+            }
+            if (proposed == null && at > index) {
+                remove(at)
+                onRemoved()
+            } else at++
+        }
+        return null
     }
 
     fun sourceAt(at: Int) = entries.getOrNull(at)?.source
