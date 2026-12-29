@@ -58,6 +58,9 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
 
+internal fun creditLabel(label: String, count: Int): String =
+    if (count > 1) "$label ($count)" else label
+
 /**
  * What a scrobble of this track says, how that was read out of the upload, and what tipped the
  * reading. The last word is the listener's: a correction is remembered for the track.
@@ -87,11 +90,11 @@ internal fun ScrobbleInfo(
     InfoSection("Scrobble") {
         InfoRows(
             listOf(
-                "Artist" to preview.artist,
+                creditLabel("Artist", preview.artistCount) to preview.artist,
                 // One artist field and no notion of a credit: a list reaches them as its first name.
                 "Artist on Last.fm" to preview.leadArtist.takeIf { it != preview.artist },
                 "Title" to preview.title,
-                "Version" to trace?.version?.let { version ->
+                creditLabel("Version", trace?.versionArtists.orEmpty().size) to trace?.version?.let { version ->
                     if (trace.versionArtists.isEmpty()) version
                     else "$version by ${trace.versionArtists.joinToString(" & ")}"
                 },

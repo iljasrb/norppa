@@ -155,6 +155,8 @@ data class ScrobblePreview(
     val doubtful: Boolean = false,
     /** How many tracks of its tracklist this mix is scrobbled as; 0 when it is one scrobble itself. */
     val chapters: Int = 0,
+    /** Count the resolved credits before any service narrows them to the lead artist. */
+    val artistCount: Int = Text.creditNames(artist).size,
 )
 
 /**
