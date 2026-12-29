@@ -264,10 +264,12 @@ internal class PlayerSheetMotion(
     private fun alpha(phase: Float): Float =
         effects.getValueFromNanos((phase.coerceIn(0f, 1f) * effects.durationNanos).toLong()).coerceIn(0f, 1f)
 
-    // The two overlap, so that there is no moment at which the panel is empty.
-    fun expandedAlpha(progress: Float): Float = alpha((progress - 0.05f) / 0.25f)
+    // Both directions use the same boundary, including when a drag reverses mid-transition.
+    private val handoff = 0.1f
 
-    fun collapsedAlpha(progress: Float): Float = alpha(1f - progress / 0.1f)
+    fun expandedAlpha(progress: Float): Float = alpha((progress - handoff) / (0.3f - handoff))
+
+    fun collapsedAlpha(progress: Float): Float = alpha(1f - progress / handoff)
 }
 
 // ---------------------------------------------------------------------------------------------

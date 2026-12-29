@@ -1,10 +1,5 @@
 package app.norppa.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -130,17 +125,21 @@ fun CollapsingHead(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).graphicsLayer { alpha = named.value }.clearAndSetSemantics {},
                 )
-                AnimatedVisibility(
-                    state.collapsed && onPlay != null,
-                    enter = fadeIn(Motion.effects()) + scaleIn(Motion.spatial()),
-                    exit = fadeOut(Motion.fastEffects()) + scaleOut(Motion.fastSpatial()),
-                ) {
-                    FilledIconButton(onClick = {
-                        haptics(Haptic.PLAY)
-                        onPlay?.invoke()
-                    }) { Icon(Icons.Filled.PlayArrow, contentDescription = "Play") }
+                // Share the trailing slot. An exiting Play button must never be measured
+                // alongside the returning actions, which would push it towards the title.
+                if (state.collapsed) {
+                    if (onPlay != null) {
+                        FilledIconButton(
+                            onClick = {
+                                haptics(Haptic.PLAY)
+                                onPlay()
+                            },
+                            modifier = Modifier.graphicsLayer { alpha = named.value },
+                        ) { Icon(Icons.Filled.PlayArrow, contentDescription = "Play") }
+                    }
+                } else {
+                    actions()
                 }
-                if (!state.collapsed) actions()
             }
             val left = if (wide) Dimens.screenPadding else with(density) { width.toDp() - size } / 2
             if (width > 0) {

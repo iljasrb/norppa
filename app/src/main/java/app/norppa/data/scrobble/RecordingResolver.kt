@@ -77,6 +77,7 @@ class RecordingResolver @Inject constructor(
         val asks = trace?.wantsCatalogue == true
         return ScrobblePreview(
             artist = audio.artist,
+            artistCount = audio.credits.size,
             title = audio.title,
             smart = smart,
             pending = smart && asks && !asking && track.id !in asked,
