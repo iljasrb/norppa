@@ -2,7 +2,7 @@ package app.norppa.data.repo
 
 import app.norppa.data.DiagnosticEvent
 import app.norppa.data.EventLog
-import app.norppa.data.local.HistoryEntity
+import app.norppa.data.PlayStart
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.local.SampleEntity
 import app.norppa.data.local.TrackEntity
@@ -593,17 +593,16 @@ class MusicRepository @Inject constructor(
     }
 
     /** Files a play and returns its row, for [setListened] to say later how much of it was heard. */
-    suspend fun markPlayed(track: Track, from: Playlist?): Long = withContext(Dispatchers.IO) {
-        val owner = session.profile.value
+    internal suspend fun markPlayed(start: PlayStart): Long = withContext(Dispatchers.IO) {
+        val owner = start.owner
+        val track = start.track
         cacheTracks(listOf(track))
-        val row = db.insertPlay(
-            HistoryEntity(owner = owner, trackId = track.id, playedAt = System.currentTimeMillis(), listenedMs = 0L),
-        )
+        val row = db.insertPlay(start.history)
         db.pruneHistory(owner, HISTORY_KEEP)
         if (!settings.deviceRecents.value && session.accessToken != null && session.profile.value == owner) {
             val entry = PlayHistoryEntry(
                 track_urn = "soundcloud:tracks:${track.id}",
-                context_urn = from?.likeKey?.takeIf { it.isNotBlank() },
+                context_urn = start.from?.likeKey?.takeIf { it.isNotBlank() },
             )
             val startedAt = System.currentTimeMillis()
             val code = attempt {

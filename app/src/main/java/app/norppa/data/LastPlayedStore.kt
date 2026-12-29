@@ -1,6 +1,7 @@
 package app.norppa.data
 
 import android.content.Context
+import app.norppa.data.local.HistoryEntity
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import app.norppa.data.remote.SessionStore
@@ -20,6 +21,12 @@ import kotlinx.serialization.json.Json
 /** The last thing played: a track, and the playlist, album or mix it was played from, if any. */
 @Serializable
 data class LastPlayed(val track: Track, val playlist: Playlist? = null, val at: Long = 0L)
+
+/** Capture the profile and time before dispatching either history write. */
+internal class PlayStart(val owner: Long, val track: Track, val from: Playlist?, at: Long = System.currentTimeMillis()) {
+    val last = LastPlayed(track, from?.copy(tracks = null), at)
+    val history = HistoryEntity(owner = owner, trackId = track.id, playedAt = at, listenedMs = 0L)
+}
 
 /** Kept on the device for each profile, because no server says what a track was played from. */
 @Singleton
@@ -43,11 +50,9 @@ class LastPlayedStore @Inject constructor(
 
     fun erase(profile: Long) = prefs.edit().remove(profileKey(KEY, profile)).apply()
 
-    fun remember(track: Track, playlist: Playlist?) {
-        // The tracks of a playlist can be a megabyte, and are read again when it is opened anyway.
-        val played = LastPlayed(track, playlist?.copy(tracks = null), System.currentTimeMillis())
-        _last.value = played
-        prefs.edit().putString(profileKey(KEY, session.profile.value), json.encodeToString(LastPlayed.serializer(), played)).apply()
+    internal fun remember(start: PlayStart) {
+        if (session.profile.value == start.owner) _last.value = start.last
+        prefs.edit().putString(profileKey(KEY, start.owner), json.encodeToString(LastPlayed.serializer(), start.last)).apply()
     }
 
     private companion object {

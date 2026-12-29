@@ -98,16 +98,6 @@ data class ScrobbleTrack(
     /** How long the play may wait for MusicBrainz, in epoch milliseconds. */
     val holdUntil: Long = 0L,
 ) {
-    /**
-     * The lead act of the credit, which is what the Audioscrobbler API takes as `artist`: a credit
-     * list is a string no artist page owns, so Last.fm and Libre.fm get the first act only. The
-     * joined string stays available as [artist] for services that take one string.
-     *
-     * A guest goes too. "A feat. B" is one artist field to a service with one artist field, and
-     * filing the play under "A feat. B" opens a page for an act called "A feat. B". The cut is here
-     * and not in the split, which keeps "Maker featuring Other" whole because the catalogue files
-     * that as one act's name: only the marker a scrobble writes leaves the guest outside the field.
-     */
     val leadArtist: String
         get() = if (leadArtistOnly) leadArtistOf(artist, artistCredits) else artist
 }
@@ -123,7 +113,7 @@ private val FEAT_HEAD = Regex("\\s+(?:feat\\.?|ft\\.?|featuring)\\s+", RegexOpti
  * because the catalogue files that as one act's name: only the marker a scrobble writes moves a guest
  * out of the artist field.
  */
-private fun leadArtistOf(artist: String, credits: List<String>): String {
+internal fun leadArtistOf(artist: String, credits: List<String>): String {
     val act = credits.firstOrNull()?.takeIf { it.isNotBlank() }
         ?: Text.creditNames(artist).firstOrNull()
         ?: artist

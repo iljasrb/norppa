@@ -39,6 +39,7 @@ import app.norppa.data.scrobble.ScrobbleOutbox
 import app.norppa.data.scrobble.ScrobbleService
 import app.norppa.data.scrobble.ScrobbleStatus
 import app.norppa.data.scrobble.ScrobbleTrack
+import app.norppa.data.scrobble.RecordingResolver
 import app.norppa.data.scrobble.Scrobbler
 import app.norppa.ui.LocalBottomInset
 import app.norppa.ui.components.Artwork
@@ -95,6 +96,7 @@ data class ScrobbledPlay(
 @HiltViewModel
 class ScrobbleHistoryViewModel @Inject constructor(
     private val outbox: ScrobbleOutbox,
+    private val recordings: RecordingResolver,
     private val scrobbler: Scrobbler,
     private val db: NorppaDb,
     private val music: MusicRepository,
@@ -142,7 +144,7 @@ class ScrobbleHistoryViewModel @Inject constructor(
     fun sendNow() = outbox.retryNow()
 
     suspend fun alternatives(play: ScrobbledPlay): List<Pair<String, String>> = withContext(Dispatchers.Default) {
-        db.track(play.trackId)?.let(music::decodeCached)?.let { scrobbler.alternatives(it) }.orEmpty()
+        db.track(play.trackId)?.let(music::decodeCached)?.let { recordings.alternatives(it) }.orEmpty()
     }
 
     fun correct(play: ScrobbledPlay, artist: String, title: String) {

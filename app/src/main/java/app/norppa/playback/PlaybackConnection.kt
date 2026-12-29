@@ -27,6 +27,7 @@ import app.norppa.data.BlockedArtists
 import app.norppa.data.SettingsStore
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
+import app.norppa.data.remote.attempt
 import app.norppa.data.remote.RateLimit
 import app.norppa.data.repo.MusicRepository
 import app.norppa.data.repo.PlayableStream
@@ -117,13 +118,7 @@ class QueueCommands @Inject constructor() {
     @Volatile var canPrevious: () -> Boolean = { false }
 }
 
-/**
- * The one place the UI talks to playback. Wraps a [MediaController] and owns the queue.
- *
- * Signed URLs stop working after a few minutes, so a track is only resolved when it is about to play: the
- * queue here is the listener's whole list, while the player holds what is playing and, [PREFETCH_MS] before
- * the end, the track after it.
- */
+/** Media3 holds a short window of [PlaybackQueue] because signed stream URLs expire. */
 @Singleton
 class PlaybackConnection @Inject constructor(
     private val eventLog: EventLog,
@@ -156,21 +151,12 @@ class PlaybackConnection @Inject constructor(
     private var uiVisible = false
     private var keepForActivity = true
 
-    /** The queue the listener sees: the list that was tapped, from the track that was tapped. */
-    private var queue: List<Track> = emptyList()
-
-    /** Index of the playing track in [queue]. */
-    private var index = 0
+    private val logicalQueue = PlaybackQueue()
+    private val queue get() = logicalQueue.tracks
+    private var index by logicalQueue::index
 
     /** Queue index of the player's first media item; the player's playlist is a window of [queue]. */
     private var windowStart = 0
-
-    /** The playlist, album or mix the queue was started from, and which tracks of the queue are its own. */
-    private var source: Playlist? = null
-    private var sourceIds: Set<Long> = emptySet()
-
-    /** Tracks of the queue that the app picked, not the listener. */
-    private val picked = mutableSetOf<Long>()
 
     private var autoExtend = false
     private var recommenderExhausted = false
@@ -203,6 +189,8 @@ class PlaybackConnection @Inject constructor(
     // which for us is the main thread. Everything that talks to it goes through this scope.
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private var restoring: Job? = null
+
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             updateTicker()
@@ -211,6 +199,7 @@ class PlaybackConnection @Inject constructor(
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (localInCharge()) _state.update { it.copy(playWhenReady = playWhenReady) }
+            if (!playWhenReady && localInCharge()) sync()
             if (!playWhenReady && !keepForActivity) mainScope.launch { releaseIfIdle() }
         }
 
@@ -249,8 +238,8 @@ class PlaybackConnection @Inject constructor(
                 sync()
                 return
             }
-            val track = mediaItem?.mediaId?.toLongOrNull()
-                ?.let { id -> queue.firstOrNull { it.id == id } }
+            if (logicalQueue.resumed(mediaItem?.mediaId)) return
+            val track = logicalQueue.current?.track?.takeIf { it.id.toString() == mediaItem?.mediaId }
             // Scrobbling follows the queue, not the player's window: this is the one place a play
             // starts, and the ticker below is where its minutes are counted.
             scrobbler.onTrackChanged(track)
@@ -418,11 +407,7 @@ class PlaybackConnection @Inject constructor(
                 }
                 scrobbler.sample(queue.getOrNull(index), true, position, duration)
                 playLog.sample(queue.getOrNull(index), position)
-                // An unknown duration is C.TIME_UNSET (Long.MIN_VALUE + 1), and subtracting the
-                // position from it overflows. Answering that case first keeps the arithmetic below
-                // between two real numbers, so the comparison cannot be rescued by luck.
-                // Stage the visible next track on the first tick, including when Auto DJ
-                // is enabled mid-song. The service waits until the cue to open the deck.
+                // Stage DJ transitions early. Check TIME_UNSET before subtracting the position.
                 val mix = settings.autoDj.value.enabled && sleep.plan.value == null &&
                     duration in DJ_MIN_MS..DJ_MAX_MS &&
                     c.currentMediaItem?.mediaMetadata?.extras?.getBoolean("skipDj") != true
@@ -485,10 +470,11 @@ class PlaybackConnection @Inject constructor(
         // While casting the receiver owns position and transport state, and the cast collector
         // publishes them; the controller's copy must not overwrite that.
         val casting = !localInCharge()
+        val keepPosition = casting || c.mediaItemCount == 0
         val track = queue.getOrNull(index)
         _state.update {
             val audio = when {
-                refreshAudio && !casting && c.currentMediaItem?.mediaId == track?.id?.toString() -> readAudioStats(c)
+                refreshAudio && !keepPosition && c.currentMediaItem?.mediaId == track?.id?.toString() -> readAudioStats(c)
                 it.current?.id == track?.id && it.index == index -> it.audio
                 else -> null
             }
@@ -496,8 +482,8 @@ class PlaybackConnection @Inject constructor(
                 index = index,
                 queue = queue,
                 audio = audio,
-                positionMs = if (casting) it.positionMs else c.currentPosition.coerceAtLeast(0L),
-                durationMs = if (casting) it.durationMs else c.duration.takeIf { d -> d > 0 } ?: 0L,
+                positionMs = if (keepPosition) it.positionMs else c.currentPosition.coerceAtLeast(0L),
+                durationMs = if (keepPosition) it.durationMs else c.duration.takeIf { d -> d > 0 } ?: 0L,
                 isPlaying = if (casting) it.isPlaying else c.isPlaying,
                 playWhenReady = if (casting) it.playWhenReady else c.playWhenReady,
                 shuffle = shuffle,
@@ -512,22 +498,15 @@ class PlaybackConnection @Inject constructor(
     /** Keep playlist context only for tracks that came from the playlist itself. */
     private fun logPlay(track: Track, positionMs: Long = 0L) {
         _playNumber.value++
-        playLog.started(track, source.takeIf { track.id in sourceIds }, positionMs)
+        playLog.started(track, logicalQueue.current?.takeIf { it.track.id == track.id }?.source, positionMs)
     }
 
     // ---- queue ----
 
-    /**
-     * Exactly one lookup ahead: the track after the one playing, normally resolved [PREFETCH_MS] before it is
-     * needed so the transition has no gap. Everything else in the queue stays unresolved, which is
-     * what keeps a single tap from spending eight stream quota units.
-     */
     private fun prepareNext(atEnd: Boolean = false) {
-        // While casting the receiver pulls the next track itself; resolving ahead would only spend
-        // stream quota on a local player that is paused.
-        if (cast.state.value.isConnected) return
         val c = controller ?: return
-        if (resolvingAheadFor == generation) return
+        // Never put an upcoming item into an empty window awaiting resume.
+        if (cast.state.value.isConnected || c.mediaItemCount == 0 || resolvingAheadFor == generation) return
         if (c.mediaItemCount > c.currentMediaItemIndex + 1) return
         if (!atEnd && System.currentTimeMillis() < nextAttemptAt) return
         val playingUnder = generation
@@ -550,13 +529,13 @@ class PlaybackConnection @Inject constructor(
                         continueAfter(held, playingUnder)
                         return@launch
                     }
-                    if (c.playbackState == Player.STATE_ENDED && c.playWhenReady && repeatAll) playLogical(0)
+                    if (c.playbackState == Player.STATE_ENDED && c.playWhenReady && repeatAll) playAt(0)
                     return@launch
                 }
                 nextAttemptAt = 0L
                 val currentItem = c.currentMediaItemIndex
                 val ended = c.playbackState == Player.STATE_ENDED
-                val album = source?.isAlbum == true && !shuffle && next.track.id in sourceIds
+                val album = !shuffle && logicalQueue.sourceAt(next.at)?.isAlbum == true
                 c.addMediaItem(next.track.toMediaItem(next.stream, album))
                 if (ended && c.playWhenReady) c.seekToDefaultPosition(currentItem + 1)
             } finally {
@@ -580,36 +559,28 @@ class PlaybackConnection @Inject constructor(
         }
     }
 
-    /**
-     * Walk forward from [from] until something resolves, dropping the entries nothing streams. The
-     * queue the listener sees therefore only holds tracks that will play.
-     */
-    private suspend fun resolveAt(from: Int, skipDrm: Boolean = false): Resolved? {
-        val resolvingUnder = generation
+    private class Resolved(val at: Int, val track: Track, val stream: PlayableStream)
+
+    /** Scan a proposed list without editing it. Only prune unplayable entries from the active queue. */
+    private suspend fun resolveAt(from: Int, skipDrm: Boolean = false, proposed: List<Track>? = null): Resolved? {
+        val under = generation
         var at = from
         var scanned = 0
-        while (at < queue.size && scanned < MAX_LOOKAHEAD) {
-            if (music.rateLimitedForMs() > 0) return null
-            val track = queue[at]
+        while (scanned < MAX_LOOKAHEAD && music.rateLimitedForMs() <= 0) {
+            val track = (proposed ?: queue).getOrNull(at) ?: break
             if (!track.isGoPlusLocked) {
-                // Go+ locks are a policy flag on the track, not a lookup: those cost nothing.
                 scanned++
                 val stream = music.resolveStream(track)
-                if (generation != resolvingUnder) return null
+                if (proposed == null && generation != under) return null
                 if (stream != null) {
-                    if (skipDrm && stream.isDrm) {
-                        // Licensed tracks play locally, but no default receiver can decrypt them;
-                        // walk past without dropping the entry — it stays playable on the phone.
-                        showMessage("“${track.title}” is licensed and can't be cast — skipping")
-                        at++
-                        continue
-                    }
-                    return Resolved(at, track, stream)
+                    if (!skipDrm || !stream.isDrm) return Resolved(at, track, stream)
+                    if (proposed == null) showMessage("“${track.title}” is licensed and can't be cast — skipping")
+                    at++
+                    continue
                 }
-                // A rate limit is temporary: keep the entry and try again rather than skipping music.
                 if (music.rateLimitedForMs() > 0) return null
             }
-            if (!dropFromQueue(at)) at++
+            if (proposed != null || !dropFromQueue(at)) at++
         }
         return null
     }
@@ -621,7 +592,7 @@ class PlaybackConnection @Inject constructor(
      */
     private fun dropFromQueue(at: Int): Boolean {
         if (at <= index || at !in queue.indices) return false
-        queue = queue.toMutableList().apply { removeAt(at) }
+        logicalQueue.remove(at)
         _state.update { it.copy(queue = queue) }
         return true
     }
@@ -637,8 +608,7 @@ class PlaybackConnection @Inject constructor(
             recommenderExhausted = true
             return false
         }
-        picked += next.map { it.id }
-        queue = queue + next
+        logicalQueue.appendRecommendations(next)
         _state.update { it.copy(queue = queue) }
         return true
     }
@@ -670,40 +640,6 @@ class PlaybackConnection @Inject constructor(
         }
         relatedOffset[seedId] = offset
         return out.take(want)
-    }
-
-    /** The track and stream to start from, plus where it sits in the list it came from. */
-    private data class Start(val at: Int, val track: Track, val stream: PlayableStream)
-
-    private data class Resolved(val at: Int, val track: Track, val stream: PlayableStream)
-
-    /**
-     * First playable track at or after [from] in [list], without touching any state. Go+ locks are
-     * skipped without a lookup; anything the CDN refuses is walked past.
-     */
-    private suspend fun resolveStart(list: List<Track>, from: Int, skipDrm: Boolean = false): Start? {
-        var at = from
-        var scanned = 0
-        while (at < list.size && scanned < MAX_LOOKAHEAD) {
-            if (music.rateLimitedForMs() > 0) return null
-            val track = list[at]
-            if (track.isGoPlusLocked) {
-                at++
-                continue
-            }
-            scanned++
-            val stream = music.resolveStream(track)
-            if (stream != null) {
-                if (skipDrm && stream.isDrm) {
-                    at++
-                    continue
-                }
-                return Start(at, track, stream)
-            }
-            if (music.rateLimitedForMs() > 0) return null
-            at++
-        }
-        return null
     }
 
     /**
@@ -801,7 +737,7 @@ class PlaybackConnection @Inject constructor(
             val first = if (station) 0 else startIndex
             autoExtend = station || endless || settings.continueAfterQueue.value
             val casting = cast.state.value.isConnected
-            val start = resolveStart(list, first, skipDrm = casting)
+            val start = resolveAt(first, skipDrm = casting, proposed = list)
             if (start == null) {
                 _state.update {
                     it.copy(
@@ -825,31 +761,10 @@ class PlaybackConnection @Inject constructor(
             } else {
                 null
             }
-            // The whole list becomes the queue, not just the part after the track you pressed:
-            // "previous" has to walk back up the album, and the queue you see starts at the index.
-            queue = list
-            picked.clear()
-            if (station) list.drop(1).mapTo(picked) { it.id }
-            index = start.at
-            source = from.takeIf { !station }
-            sourceIds = if (source == null) emptySet() else list.mapTo(HashSet()) { it.id }
-            // Shuffle is a mode: a queue started while it is on arrives shuffled. Everything up to and including the start
-            // stays put, so "previous" keeps its meaning.
-            if (shuffle && index < queue.lastIndex) {
-                queue = shuffledQueue()
-            }
+            logicalQueue.start(list, start.at, from, station, shuffle)
             windowStart = index
             generation++
-            if (casting) {
-                // The receiver loads the track; no local transition fires, so scrobble from here.
-                castLoad(start.track, start.stream, 0L, autoplay = true)
-                scrobbler.onTrackChanged(start.track)
-                logPlay(start.track)
-            } else {
-                c.setMediaItems(listOf(start.track.toMediaItem(start.stream)), 0, 0L)
-                c.prepare()
-                c.play()
-            }
+            startResolved(start, if (casting) null else c)
             _state.update {
                 it.copy(
                     preparing = false,
@@ -864,76 +779,49 @@ class PlaybackConnection @Inject constructor(
         }
     }
 
-    /** Play [target] in the queue, resolving it first when it is not already linked. */
-    private fun playLogical(target: Int) {
-        if (cast.state.value.isConnected) {
-            castPlayLogical(target)
-            return
-        }
-        val c = controller ?: return
-        if (queue.isEmpty()) return
+    fun playAt(target: Int) {
         if (target !in queue.indices) return
+        val casting = cast.state.value.isConnected
+        val local = if (casting) null else controller ?: return
         val inWindow = target - windowStart
-        if (inWindow in 0 until c.mediaItemCount) {
+        if (local != null && inWindow in 0 until local.mediaItemCount) {
             generation++
             index = target
-            c.seekToDefaultPosition(inWindow)
-            c.play()
+            local.seekToDefaultPosition(inWindow)
+            local.play()
             sync()
             return
         }
-        val resolvingUnder = generation
+        val under = generation
         mainScope.launch {
-            val start = resolveAt(target)
-            if (generation != resolvingUnder) return@launch
+            val start = resolveAt(target, skipDrm = casting)
+            if (generation != under || casting != cast.state.value.isConnected ||
+                (local != null && controller !== local)) return@launch
             if (start == null) {
-                _state.update {
-                    it.copy(
-                        message = when {
-                            music.rateLimitedForMs() > 0 -> "SoundCloud is rate-limiting playback"
-                            else -> "Nothing playable from here"
-                        },
-                    )
-                }
+                showMessage(if (music.rateLimitedForMs() > 0) "SoundCloud is rate-limiting playback" else "Nothing playable from here")
                 return@launch
             }
             index = start.at
-            windowStart = start.at
+            windowStart = index
             generation++
-            c.setMediaItems(listOf(start.track.toMediaItem(start.stream)), 0, 0L)
-            c.prepare()
-            c.play()
-            sync()
+            startResolved(start, local)
+            if (local != null) sync() else {
+                _state.update { it.copy(index = index, queue = queue, positionMs = 0L, durationMs = 0L) }
+            }
         }
     }
 
-    /** [playLogical] while casting: resolve the target and load it on the receiver. */
-    private fun castPlayLogical(target: Int) {
-        if (target !in queue.indices) return
-        val resolvingUnder = generation
-        mainScope.launch {
-            val resolved = resolveAt(target, skipDrm = true)
-            if (generation != resolvingUnder || !cast.state.value.isConnected) return@launch
-            if (resolved == null) {
-                _state.update {
-                    it.copy(
-                        message = when {
-                            music.rateLimitedForMs() > 0 -> "SoundCloud is rate-limiting playback"
-                            else -> "Nothing playable from here"
-                        },
-                    )
-                }
-                return@launch
-            }
-            index = resolved.at
-            windowStart = resolved.at
-            generation++
-            castLoad(resolved.track, resolved.stream, 0L, autoplay = true)
-            // No local transition fires while casting, so the scrobbler is told here.
-            scrobbler.onTrackChanged(resolved.track)
-            logPlay(resolved.track)
-            _state.update { it.copy(index = index, queue = queue, positionMs = 0L, durationMs = 0L) }
+    private fun startResolved(start: Resolved, local: MediaController?, positionMs: Long = 0L) {
+        if (local != null) {
+            local.setMediaItems(listOf(start.track.toMediaItem(start.stream)), 0, positionMs)
+            local.prepare()
+            local.play()
+            return
         }
+        // The receiver sends no local media transition.
+        castLoad(start.track, start.stream, positionMs, autoplay = true)
+        scrobbler.onTrackChanged(start.track)
+        logPlay(start.track)
     }
 
     private fun onQueueEnded() {
@@ -949,7 +837,7 @@ class PlaybackConnection @Inject constructor(
         if (index < queue.lastIndex || autoExtend && !recommenderExhausted) {
             prepareNext(atEnd = true)
         } else if (repeatAll) {
-            playLogical(0)
+            playAt(0)
         } else {
             releaseIfIdle()
         }
@@ -967,7 +855,7 @@ class PlaybackConnection @Inject constructor(
             ) return@launch
             if (stream == null) {
                 _state.update { it.copy(message = "“${track.title}” did not play — skipped") }
-                if (index + 1 < queue.size) playLogical(index + 1)
+                if (index + 1 < queue.size) playAt(index + 1)
                 return@launch
             }
             c.replaceMediaItem(item, track.toMediaItem(stream))
@@ -1037,15 +925,7 @@ class PlaybackConnection @Inject constructor(
         if (cs.mediaGeneration == castEndHandledGeneration) return
         castEndHandledGeneration = cs.mediaGeneration
         if (queue.isEmpty() || sleep.trackEnded()) return
-        mainScope.launch {
-            if (index < queue.lastIndex) {
-                playLogical(index + 1)
-            } else if (autoExtend && !recommenderExhausted) {
-                if (appendRecommendations()) playLogical(index + 1)
-            } else if (repeatAll) {
-                playLogical(0)
-            }
-        }
+        advanceQueue(allowRecommendations = !recommenderExhausted)
     }
 
     /** Hands playback back to the local player at the position the receiver reached. */
@@ -1165,6 +1045,26 @@ class PlaybackConnection @Inject constructor(
 
     // ---- controls ----
 
+    /** A new service can have an empty window while the app still owns a paused play. */
+    private fun restorePaused() {
+        val entry = logicalQueue.current ?: return
+        if (restoring?.isActive == true || state.value.preparing) return
+        val under = generation
+        restoring = mainScope.launch {
+            val c = awaitController() ?: return@launch showMessage("Couldn’t open the player. Try again.")
+            if (generation != under || !localInCharge() || logicalQueue.current !== entry) return@launch
+            if (c.mediaItemCount > 0) return@launch c.play()
+            val stream = attempt { music.resolveStream(entry.track) }
+            if (controller !== c || !localInCharge() || c.mediaItemCount != 0 || state.value.preparing ||
+                generation != under || logicalQueue.current !== entry) return@launch
+            if (stream == null) return@launch showMessage("Couldn’t resume playback. Try again.")
+            val position = logicalQueue.resume(entry, state.value) ?: return@launch
+            windowStart = index
+            generation++
+            startResolved(Resolved(index, entry.track, stream), c, position)
+        }
+    }
+
     fun togglePlayPause() {
         if (cast.state.value.isConnected) {
             mainScope.launch {
@@ -1172,8 +1072,10 @@ class PlaybackConnection @Inject constructor(
             }
             return
         }
-        val c = controller ?: return
-        if (c.playWhenReady) {
+        val c = controller
+        if (c == null || c.mediaItemCount == 0) {
+            if (localInCharge()) restorePaused()
+        } else if (c.playWhenReady) {
             c.pause()
         } else {
             c.play()
@@ -1184,15 +1086,16 @@ class PlaybackConnection @Inject constructor(
 
     fun next() {
         if (controller == null || queue.isEmpty()) return
-        if (index + 1 < queue.size) {
-            playLogical(index + 1)
-        } else if (autoExtend) {
-            mainScope.launch {
-                if (appendRecommendations()) playLogical(index + 1)
+        advanceQueue(allowRecommendations = true)
+    }
+
+    private fun advanceQueue(allowRecommendations: Boolean) {
+        when {
+            index < queue.lastIndex -> playAt(index + 1)
+            autoExtend && allowRecommendations -> mainScope.launch {
+                if (appendRecommendations()) playAt(index + 1)
             }
-        } else if (repeatAll) {
-            // Manual transport wraps exactly like the automatic advance at the queue's end does.
-            playLogical(0)
+            repeatAll -> playAt(0)
         }
     }
 
@@ -1211,8 +1114,8 @@ class PlaybackConnection @Inject constructor(
     /** The track before this one, however far into this one playback is. */
     fun skipToPrevious() {
         when {
-            index > 0 -> playLogical(index - 1)
-            repeatAll && queue.isNotEmpty() -> playLogical(queue.lastIndex)
+            index > 0 -> playAt(index - 1)
+            repeatAll && queue.isNotEmpty() -> playAt(queue.lastIndex)
             else -> seekTo(0)
         }
     }
@@ -1245,39 +1148,37 @@ class PlaybackConnection @Inject constructor(
      * Turning it off keeps the order you have — there is no original order left to restore once
      * tracks have been played.
      */
-    private fun shuffledQueue(): List<Track> = queue.take(index + 1) + queue.drop(index + 1).shuffled()
-
     fun toggleShuffle() {
         val c = controller ?: return
         shuffle = !shuffle
-        val ordered = if (shuffle) shuffledQueue() else queue
-        replaceUpcoming(c, ordered)
+        if (shuffle) logicalQueue.shuffleUpcoming()
+        refreshUpcoming(c)
     }
 
     /** Take one upcoming track out of the queue, and offer to put it back. */
     fun removeUpcoming(expectedQueue: List<Track>, at: Int) {
         val c = controller ?: return
         if (queue !== expectedQueue || _state.value.preparing || at !in index + 1..queue.lastIndex) return
-        val removed = queue[at]
-        replaceUpcoming(c, queue.filterIndexed { position, _ -> position != at })
+        val removed = logicalQueue.remove(at)
+        refreshUpcoming(c)
         // The window held the track that is gone; ask for the new next one now, not at the next tick.
         if (at == index + 1) prepareNext()
-        val message = "Removed “${removed.title}”"
+        val message = "Removed “${removed.track.title}”"
         _state.update { it.copy(message = message, undo = Undo(message) { putBack(removed, at) }) }
     }
 
     private fun dropBlocked() {
         val c = controller ?: return
-        val kept = queue.filterIndexed { at, track -> at <= index || track.id !in picked || blocked.allows(track) }
-        if (kept.size == queue.size) return
-        replaceUpcoming(c, kept)
+        if (!logicalQueue.dropBlocked(blocked::allows)) return
+        refreshUpcoming(c)
         prepareNext()
     }
 
-    private fun putBack(track: Track, at: Int) {
+    private fun putBack(entry: QueueEntry, at: Int) {
         val c = controller ?: return
         val position = at.coerceIn(index + 1, queue.size)
-        replaceUpcoming(c, queue.toMutableList().apply { add(position, track) })
+        logicalQueue.insert(position, entry)
+        refreshUpcoming(c)
         if (position == index + 1) prepareNext()
     }
 
@@ -1286,15 +1187,13 @@ class PlaybackConnection @Inject constructor(
         if (queue !== expectedQueue || _state.value.preparing || from == to) return
         val upcoming = index + 1..queue.lastIndex
         if (from !in upcoming || to !in upcoming) return
-        val ordered = queue.toMutableList()
-        ordered.add(to, ordered.removeAt(from))
-        replaceUpcoming(c, ordered)
+        logicalQueue.move(from, to)
+        refreshUpcoming(c)
     }
 
-    private fun replaceUpcoming(controller: MediaController, ordered: List<Track>) {
+    private fun refreshUpcoming(controller: MediaController) {
         generation++
         nextAttemptAt = 0L
-        queue = ordered
         val firstUpcoming = controller.currentMediaItemIndex + 1
         if (firstUpcoming in 0 until controller.mediaItemCount) {
             controller.removeMediaItems(firstUpcoming, controller.mediaItemCount)
@@ -1311,47 +1210,19 @@ class PlaybackConnection @Inject constructor(
         _state.update { it.copy(repeatAll = repeatAll) }
     }
 
-    /**
-     * Puts [track] straight after the one playing. The player's window after the current item is resolved again, so
-     * that the queue shown is the queue played. With nothing playing, this is a plain play.
-     */
-    fun playNext(track: Track) {
+    fun playNext(track: Track) = enqueue(track, next = true)
+    fun addToQueue(track: Track) = enqueue(track, next = false)
+
+    private fun enqueue(track: Track, next: Boolean) {
         val c = controller
-        if (c == null || queue.isEmpty()) {
-            play(listOf(track))
-            return
-        }
-        if (insertIntoQueue(c, track, index + 1)) showMessage("“${track.title}” plays next")
+        if (c == null || queue.isEmpty()) return play(listOf(track))
+        if (queue.any { it.id == track.id }) return showMessage("“${track.title}” is already in the queue")
+        val at = if (next) index + 1 else queue.size
+        logicalQueue.insert(at, QueueEntry(track))
+        refreshUpcoming(c)
+        if (at == index + 1) prepareNext()
+        showMessage(if (next) "“${track.title}” plays next" else "Added “${track.title}” to the queue")
     }
-
-    /** Put [track] at the end of the queue. With nothing playing, it starts instead. */
-    fun addToQueue(track: Track) {
-        val c = controller
-        if (c == null || queue.isEmpty()) {
-            play(listOf(track))
-            return
-        }
-        if (insertIntoQueue(c, track, queue.size)) showMessage("Added “${track.title}” to the queue")
-    }
-
-    /** Insert [track] at [at] and make the player follow the new list; false when it was already there. */
-    private fun insertIntoQueue(controller: MediaController, track: Track, at: Int): Boolean {
-        // One duplicate rule for both insertion points: a track already anywhere in the queue is
-        // refused with the same word, whether it was headed for "next" or for the end.
-        if (queue.any { it.id == track.id }) {
-            showMessage("“${track.title}” is already in the queue")
-            return false
-        }
-        val ordered = queue.toMutableList()
-        ordered.add(at.coerceIn(0, ordered.size), track)
-        replaceUpcoming(controller, ordered)
-        // What comes after the current track is now a different track, and the window that held the old
-        // one was dropped; ask for the new one now rather than at the next tick.
-        if (at <= index + 1) prepareNext()
-        return true
-    }
-
-    fun playAt(position: Int) = playLogical(position)
 
     fun consumeMessage() = _state.update { it.copy(message = null, undo = null) }
 
@@ -1379,6 +1250,7 @@ class PlaybackConnection @Inject constructor(
         val pending = pendingController
         pendingController = null
         pending?.let(MediaController::releaseFuture)
+        if (previous != null) sync()
         controller = null
         previous?.removeListener(listener)
         previous?.release()

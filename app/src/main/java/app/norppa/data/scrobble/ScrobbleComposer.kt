@@ -4,7 +4,6 @@ import app.norppa.data.EventLog
 import app.norppa.data.SettingsStore
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Track
-import app.norppa.data.scrobble.parse.Text
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -12,7 +11,7 @@ import javax.inject.Singleton
 /** Writes the submission for a track: what smart scrobbling reads, shaped by the listener's settings. */
 @Singleton
 class ScrobbleComposer @Inject constructor(
-    private val smartScrobble: TrackNormalizer,
+    private val recordings: RecordingResolver,
     private val settings: SettingsStore,
     private val eventLog: EventLog,
     private val db: NorppaDb,
@@ -26,23 +25,12 @@ class ScrobbleComposer @Inject constructor(
         allowNetwork: Boolean,
         logDecision: Boolean = false,
     ): ScrobbleTrack? {
-        val uploadedArtist = track.publisher_metadata?.artist?.takeIf { it.isNotBlank() } ?: track.artist
-        // The experimental switch, gated by the master switch: off means the upload metadata goes
-        // out exactly as before.
-        val identity = if (settings.smartScrobble.value && settings.scrobblingEnabled.value) {
-            val normalized = smartScrobble.normalize(track, allowNetwork)
-            if (settings.useVersionArtist.value) normalized.withVersionArtistCredit() else normalized
-        } else {
-            null
-        }
-        val artist = (identity?.artist ?: uploadedArtist).trim()
-        val title = (identity?.title ?: track.title).trim()
-        if (artist.isBlank() || title.isBlank()) return null
+        val recording = recordings.resolve(track, allowNetwork) ?: return null
+        val identity = recording.identity
         return ScrobbleTrack(
-            artist = artist,
-            artistCredits = identity?.artistCredits?.ifEmpty { Text.creditNames(artist) }
-                ?: Text.creditNames(artist),
-            title = title,
+            artist = recording.artist,
+            artistCredits = recording.credits,
+            title = recording.title,
             // The catalogue's release title only ever fills an album the upload left blank, and
             // only when the recording itself was identified — it never overwrites upload data.
             album = track.publisher_metadata?.album_title?.takeIf { it.isNotBlank() }
