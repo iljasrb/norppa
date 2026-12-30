@@ -1,12 +1,10 @@
 package app.norppa.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.flow.asStateFlow
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.LongState
@@ -176,6 +174,11 @@ class PlayerExtrasViewModel @Inject constructor(
     /** Timed words were asked for and are not there, so what is shown is timed by line. */
     val wordsMissing: StateFlow<Boolean> = _wordsMissing.asStateFlow()
 
+    /** The track whose search for lyrics is over. Until it is the current one, there may still be some. */
+    private val _lyricsSettled = MutableStateFlow<Long?>(null)
+    val lyricsSettled: StateFlow<Long?> = _lyricsSettled.asStateFlow()
+    val lyricsOn: StateFlow<Boolean> = settings.lyrics
+
     private class Kept(val key: LyricsKey, val lyrics: ForTrack<Lyrics>, val byWord: Boolean)
     private var kept: Kept? = null
 
@@ -186,6 +189,7 @@ class PlayerExtrasViewModel @Inject constructor(
             track.full_duration ?: track.duration, track.publisher_metadata?.album_title)
     }.transformLatest { request ->
         _wordsMissing.value = false
+        _lyricsSettled.value = null
         if (request == null) return@transformLatest emit(null)
         val (key, byWord) = request
         val known = kept?.takeIf { it.key == key }
@@ -198,6 +202,7 @@ class PlayerExtrasViewModel @Inject constructor(
             emit(found ?: known?.lyrics)
         }
         _wordsMissing.value = byWord && kept?.takeIf { it.key == key }?.lyrics?.value?.byWord == false
+        _lyricsSettled.value = key.id
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val timedComments: StateFlow<Boolean> = settings.timedComments
@@ -471,19 +476,11 @@ private fun TextLayoutResult.sungPath(sung: Float): Path {
 internal fun LyricsSource(byWord: Boolean, missing: Boolean, onPick: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val haptics = rememberHaptics()
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        AnimatedVisibility(missing) {
-            Text(
-                "Better Lyrics doesn’t have this one, so it’s from LRCLIB.",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-            )
-        }
         Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
             listOf(false to "LRCLIB", true to "Better Lyrics").forEach { (words, label) ->
                 ToggleButton(
-                    checked = byWord == words,
+                    checked = (byWord && !missing) == words,
+                    enabled = !(words && missing),
                     onCheckedChange = {
                         if (byWord != words) {
                             haptics(Haptic.STEP)
@@ -497,6 +494,8 @@ internal fun LyricsSource(byWord: Boolean, missing: Boolean, onPick: (Boolean) -
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                         checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                        disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                     ),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     modifier = Modifier.height(36.dp).semantics {

@@ -92,6 +92,10 @@ import kotlin.math.abs
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -137,6 +141,9 @@ fun PlayerScreen(
     val lyrics = extras.lyrics.collectAsStateWithLifecycle().value?.takeIf { it.trackId == track?.id }?.value
     val chapters = extras.chapters.collectAsStateWithLifecycle().value?.takeIf { it.trackId == track?.id }?.value.orEmpty()
     val bubbles = extras.bubbles.collectAsStateWithLifecycle().value?.takeIf { it.trackId == track?.id }?.value.orEmpty()
+    val lyricsOn by extras.lyricsOn.collectAsStateWithLifecycle()
+    val lyricsSettled by extras.lyricsSettled.collectAsStateWithLifecycle()
+    val lyricsPending = lyricsOn && lyrics == null && lyricsSettled != track?.id
     val timedComments by extras.timedComments.collectAsStateWithLifecycle()
     val wordLyrics by extras.wordLyrics.collectAsStateWithLifecycle()
     val wordsMissing by extras.wordsMissing.collectAsStateWithLifecycle()
@@ -337,7 +344,14 @@ fun PlayerScreen(
     val queueState = rememberLazyListState()
     // Which pane the pill in the top bar is on. Without words to show there is no pane for them.
     var chosenPane by rememberSaveable { mutableStateOf(PlayerPane.TRACK) }
-    val pane = if (chosenPane == PlayerPane.LYRICS && lyrics == null) PlayerPane.TRACK else chosenPane
+    val lyricsStay = chosenPane == PlayerPane.LYRICS && lyricsPending
+    val pane = if (chosenPane == PlayerPane.LYRICS && lyrics == null && !lyricsStay) PlayerPane.TRACK else chosenPane
+    val view = LocalView.current
+    val followingLyrics = open && pane == PlayerPane.LYRICS && state.isPlaying
+    DisposableEffect(view, followingLyrics) {
+        view.keepScreenOn = followingLyrics
+        onDispose { view.keepScreenOn = false }
+    }
     val haptics = rememberHaptics()
     val onPane: (PlayerPane) -> Unit = {
         haptics(Haptic.STEP)
@@ -457,7 +471,7 @@ fun PlayerScreen(
     }
     val topBar: @Composable () -> Unit = {
         PlayerTopBar(
-            panes = if (lyrics != null) PlayerPane.entries else PlayerPane.entries - PlayerPane.LYRICS,
+            panes = if (lyrics != null || lyricsStay) PlayerPane.entries else PlayerPane.entries - PlayerPane.LYRICS,
             pane = pane,
             onPane = onPane,
             onClose = onBack,
@@ -550,8 +564,10 @@ fun PlayerScreen(
         )
     }
     val lyricsPage: @Composable (Modifier) -> Unit = { modifier ->
-        if (lyrics != null) Column(modifier) {
-            LyricsPane(lyrics, live.value.positionMs, state.isPlaying, seekTo, Modifier.weight(1f))
+        if (lyrics != null || lyricsStay) Column(modifier) {
+            if (lyrics != null) key(track.id) {
+                LyricsPane(lyrics, live.value.positionMs, state.isPlaying, seekTo, Modifier.weight(1f))
+            } else Spacer(Modifier.weight(1f))
             LyricsSource(wordLyrics, wordsMissing, extras::setWordLyrics)
         }
     }
