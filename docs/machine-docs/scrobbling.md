@@ -39,18 +39,18 @@ Harness knobs:
 
 On the full held-out split of `mb_version.jsonl` (138 605 rows), the shipped parser measures artist field
 exact 98.6 %, credit as a set 98.6 %, title exact 99.3 % and both exact 98.2 %. The same rows with smart
-scrobbling off give 50.4 % artist and 3.1 % both. That difference is the worth of the feature. The runs are
-in `measurements/`. `eval-v6.txt` and `eval-v5.txt` are earlier parser runs.
-`silver-v6.txt` is the same parser on the verified uploads. `eval-v4-fixes.txt` is the parser before the
-upload metadata rules were read as rules. `eval-v4-final.txt` is the parser before the
-read-it-as-typed fixes. `eval-v4-fitted.txt` uses the fitted weight table on the older parser. `eval-v1…v3`
-are older passes.
+scrobbling off give 50.4 % artist and 3.1 % both. That difference is the worth of the feature.
 
 The offline parser scores 63.5% exact artist and 21.3% exact artist and title on the 479
 catalogue-verified SoundCloud uploads in `silver_sc.jsonl`. With the same album and genre
 inputs, the earlier parser scores 60.5% and 21.1%. These figures cover the parser on a subset
 selected mostly for edits and remixes. Catalogue lookups are tested separately against scripted
 responses.
+
+The files behind the numbers above are gone; `tools/scrobble-corpus/` builds a new set from public uploads.
+On the one built on 2026-12-30 (1 505 uploads whose length matches the catalogue), `CatalogueLabelsEvalTest`
+gives 93.7 % act, 90.2 % title and 87.5 % both (93.4, 89.9 and 87.1 before that day's changes). The public `Spotify_Youtube.csv` (Zenodo 10253415, CC0) is a second check: 18 152
+YouTube titles with the channel and the act.
 
 ## What the reading costs
 
@@ -107,7 +107,6 @@ rewrites some spellings that the release keeps; the listening-time sampling wind
 player delivers position updates late; and the weights themselves. The weights were hand-set against the
 buckets above, and they are the one part of the parser that no real-upload corpus has ever been fitted on.
 
-The app does not ship these items: the ML labeller in `tools/scrobble-labeller/` (its bar is in its
-`TRAINING.md`), per-account training on user data, and the music state in the timeline rail, which does not
+The app does not ship these items: per-account training on user data, and the music state in the timeline rail, which does not
 yet show where the audio disagreed with the parse. The app sends waiting scrobbles only while its process
 is alive. A play that waits goes out at the next start of the app, not from the background.

@@ -47,6 +47,7 @@ internal object CompoundActs {
     /** What tells a name worth looking up from the ones no rule would split. */
     private val LIST_LIKE = Regex("[&,+/]|\\s(?:x|and|y)\\s", RegexOption.IGNORE_CASE)
     private val AND_WORD = Regex("\\s(?:and|y|und|et|og|och|ja)\\s", RegexOption.IGNORE_CASE)
+    private val BRACKETED = Regex("(?<=\\S\\s{0,2})\\((?!\\s*(?:feat|ft)\\b)[^()]*\\)", RegexOption.IGNORE_CASE)
     private val JOINING_X = Regex("\\sx\\s", RegexOption.IGNORE_CASE)
 
     /** Any of the names, however its parts are joined: "Chase and Status", "Chase + Status". */
@@ -70,7 +71,12 @@ internal object CompoundActs {
             found = true
             mask(match.value)
         }
-        return if (found) split(masked).map(::unmask) else split(text)
+        // What stands in a bracket belongs to the name in front of it: "Maker (Other & Third)".
+        val whole = BRACKETED.replace(masked) { match ->
+            found = true
+            mask(match.value)
+        }
+        return if (found) split(whole).map(::unmask) else split(text)
     }
 
     private fun mask(name: String) = name.replace(JOINING_X, " \uE003 ")

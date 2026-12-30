@@ -7,6 +7,7 @@ import app.norppa.data.local.FixEntity
 import app.norppa.data.local.LookupEntity
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Track
+import app.norppa.data.scrobble.parse.AccountNames
 import app.norppa.data.scrobble.parse.DashHabit
 import app.norppa.data.scrobble.parse.CompoundActs
 import app.norppa.data.scrobble.parse.Hypothesis
@@ -417,7 +418,7 @@ class TrackNormalizer @Inject constructor(
         val swap = looksSwapped(parsed, mirror)
         // A plausible dash order can score highly from its shape alone. Verify both orders when
         // neither the account nor the release metadata confirms the selected credit.
-        val uncheckedOrder = mirror != null && parsed.hypotheses.first().namesReleaseTitle().not() && !Text.sameLetters(typedArtist, input.uploader.orEmpty()) &&
+        val uncheckedOrder = mirror != null && parsed.hypotheses.first().namesReleaseTitle().not() && typedArtist !in AccountNames.of(input.uploader.orEmpty()) &&
             !Text.sameLetters(typedArtist, publisher.orEmpty())
         val worth = ScrobbleRules.worthAskingCatalogue(
             isrc, local.confidence, sourceArtist, swap || uncheckedOrder, namedNobody, hasVersion,
@@ -578,7 +579,7 @@ class TrackNormalizer @Inject constructor(
     // an album that is certain, where v7 took whichever release came first, compilations included.
     private fun keyFor(trackId: Long, input: TitleInput, isrc: String?, duration: Long, ambiguous: Boolean): String =
         listOf(input.title, input.uploader, input.publisherArtist, input.album, input.genre, isrc, input.habit?.name)
-            .joinToString(separator = "", prefix = "recording-v8:$trackId:$duration:$ambiguous:") {
+            .joinToString(separator = "", prefix = "recording-v9:$trackId:$duration:$ambiguous:") {
                 val value = it.orEmpty()
                 "${value.length}:$value"
             }
@@ -726,9 +727,12 @@ private fun Hypothesis.namesReleaseTitle(): Boolean = (features["releaseTitleSon
 internal fun hasAmbiguousOrder(parsed: ParseResult, input: TitleInput): Boolean {
     val best = parsed.hypotheses.firstOrNull() ?: return false
     val mirror = parsed.mirroredHypothesis() ?: return false
+    if (best.songSigned && "knownWhole" !in best.features && !best.namesReleaseTitle()) return true
     if (best.namesReleaseTitle() || (best.features["accountHabit"] ?: 0.0) > 0.0) return false
     val knownTitleCredit = (best.features["titleIsKnownArtist"] ?: 0.0) > 0.0
     if (best.score - mirror.score >= 0.6 && !knownTitleCredit) return false
+    val account = AccountNames.of(input.uploader.orEmpty())
+    if (best.artistRaw in account || Text.creditNames(best.artistRaw).any { it in account }) return false
     return listOfNotNull(input.uploader, input.publisherArtist).none { supplied ->
         Text.sameLetters(best.artistRaw, supplied) ||
             Text.creditNames(best.artistRaw).any { Text.sameLetters(it, supplied) }

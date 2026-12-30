@@ -24,8 +24,15 @@ internal object Text {
      * with one of them and keep its letters.
      */
     private val SEPARATOR_WORD_LIST = listOf("x", "feat", "ft", "featuring", "vs", "b2b")
+
+    /**
+     * An "x" that joins two acts, as a pattern: a word of its own with a name on either side. Everywhere
+     * else it is a letter of the name: "Lil Nas X", "X Ambassadors", "X-Press 2", "DJ X & Other".
+     */
+    const val JOINING_X = "(?<=[^\\s&,;+/×]\\s{1,4})[xX](?=\\s{1,4}[^\\s&,;+/×])"
+
     private val CREDIT_SPLIT = Regex(
-        "\\s*(?:,|;(?=\\s)|(?<=\\s);|&|\\bx\\b|×|/|\\+|\\.\\s|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
+        "\\s*(?:,|;(?=\\s)|(?<=\\s);|&|$JOINING_X|×|/|\\+|\\.\\s|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
         RegexOption.IGNORE_CASE,
     )
     /**
@@ -35,10 +42,11 @@ internal object Text {
      *
      * A "+" splits only when it is spaced: "Maker+Other" is one act with a plus in the name, and it is
      * an act the catalogue holds, so splitting it sends half a name to every service. A "/" is the
-     * same: "AC/DC" is one act, and cutting it sends Last.fm the artist "AC" — a page nobody has.
+     * same: "AC/DC" is one act, and cutting it sends Last.fm the artist "AC" — a page nobody has. And
+     * "S&M" is one word, not an S and an M.
      */
     private val CREDIT_NAME_SPLIT = Regex(
-        "\\s*(?:,|;(?=\\s)|(?<=\\s);|&|\\bx\\b|×|(?<=\\s)/(?=\\s)|(?<=\\s)\\+(?=\\s)|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
+        "\\s*(?:,|;(?=\\s)|(?<=\\s);|(?<!\\b\\w)&|&(?!\\w\\b)|$JOINING_X|×|(?<=\\s)/(?=\\s)|(?<=\\s)\\+(?=\\s)|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b|\\bb2b\\b)\\s*",
         RegexOption.IGNORE_CASE,
     )
 
@@ -265,7 +273,7 @@ internal object Text {
         if (!boundaryAt(text, at)) return 0
         for (word in SEPARATOR_WORD_LIST) {
             val end = matchWord(text, at, word) ?: continue
-            if (boundaryAt(text, end)) return end - at
+            if (boundaryAt(text, end) && (word != "x" || joinsNames(text, at, end))) return end - at
         }
         return 0
     }
@@ -286,6 +294,18 @@ internal object Text {
             index++
         }
         return index
+    }
+
+    /** The same rule as [JOINING_X], for the "x" between [start] and [end]. */
+    private fun joinsNames(text: String, start: Int, end: Int): Boolean {
+        fun nameAt(from: Int, step: Int): Boolean {
+            var at = from
+            while (at in text.indices && isMark(text[at].code)) at += step
+            val gap = at
+            while (at in text.indices && (isAsciiSpace(text[at]) || isMark(text[at].code))) at += step
+            return at != gap && at in text.indices && !isSeparatorChar(text[at].code)
+        }
+        return nameAt(start - 1, -1) && nameAt(end, 1)
     }
 
     /** A letter as it compares case-insensitively, the same way Java's Unicode case folding does. */

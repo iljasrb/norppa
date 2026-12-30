@@ -16,7 +16,7 @@ internal object Genres {
         "indie", "jazz", "jumpstyle", "jungle", "kpop", "lofi", "makina", "metal", "midtempo", "phonk",
         "pop", "psytrance", "punk", "rap", "rawstyle", "reggae", "reggaeton", "rnb", "rock", "schranz",
         "soul", "speedcore", "synthwave", "techno", "tekk", "tekkno", "tekno", "terrorcore", "trance",
-        "trap", "ukg", "uptempo", "hip hop", "drum and bass", "drum bass", "big room",
+        "trap", "ukg", "uptempo", "frenchtempo", "funkotempo", "rawtempo", "slowtempo", "tekktempo", "krach", "zaag", "hip hop", "drum and bass", "drum bass", "big room",
         "r b", "lo fi", "k pop", "d b", "d n b",
     )
 
@@ -33,7 +33,7 @@ internal object Genres {
     /** Languages, instruments and moods that say how a version was made, not who made it. */
     private val MANNERS = setOf(
         "acoustic", "ambient", "bass", "cinematic", "classical", "drum", "drums", "english", "epic",
-        "female", "fingerstyle", "finnish", "french", "german", "guitar", "italian", "japanese",
+        "deutscher", "female", "fingerstyle", "finnish", "french", "german", "guitar", "italian", "japanese",
         "korean", "male", "metal", "movie", "orchestral", "piano", "portuguese", "punk", "russian",
         "soundtrack", "spanish", "swedish", "symphonic", "synth", "tv", "ukulele", "violin", "vocal",
     )

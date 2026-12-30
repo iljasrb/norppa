@@ -28,7 +28,7 @@ internal class TitleParser(
             "tv|uploads?|management|entertainment|media|podcast|premiere|compilations?)\\b",
         RegexOption.IGNORE_CASE,
     )
-    private val leadingNumber = Regex("^\\s*(?:\\d{1,2}[.)]\\s*)+")
+    private val leadingNumber = Regex("^\\s*(?:\\d{1,2}[.)](?!\\d)\\s*)+")
 
     private val SLASH_SPEED = Regex("\\s/\\s+(speed)\\s*$", RegexOption.IGNORE_CASE)
     private val DASH_AFTER = Regex("\\s-\\s|\\s*[–—]\\s*")
@@ -70,7 +70,11 @@ internal class TitleParser(
         hypothesise(reading, uploader, publisher)
             .map { hypothesis ->
                 val (score, features) = score(hypothesis, reading, uploader, publisher, release, habit)
-                hypothesis.copy(score = score, features = features)
+                hypothesis.copy(
+                    score = score,
+                    features = features,
+                    songSigned = signedGroup(hypothesis.titleRaw, uploader, publisher) != null,
+                )
             }
             .sortedByDescending { it.score }
 
@@ -82,20 +86,73 @@ internal class TitleParser(
      * lists it as one.
      */
     private fun prepared(input: TitleInput): TitleInput {
-        val typed = input.title
+        val typed = Text.stripInvisible(input.title)
         val announced = ANNOUNCEMENT.find(typed)
         val title = (if (announced == null) typed else typed.substring(announced.range.last + 1))
+            .let { FILE_ENDING.replace(it, "") }
+            .let { SAVED_FROM.replace(it, "") }
+            .let { STARRED_PROMO.replace(it, "") }
             .let { BARE_PROMO.replace(it, "") }
             .let { BARE_PRODUCER.replace(it, "") }
             .let { TRACK_NUMBER.replace(it, "") }
             .let { if (announced == null) it else withoutLabel(it, input) }
+            .let { withoutPrefix(it, input) }
+            .let { withoutSignature(it, input) }
+            .let { GUEST_SIDE.replace(it, " $1") }
             .ifBlank { input.title }
-        val publisher = if (announced == null) input.publisherArtist else input.publisherArtist?.let { credit ->
+        val publisher = if (announced == null) input.publisherArtist?.let { spelledAsList(it, input.uploader.orEmpty()) }
+        else input.publisherArtist?.let { credit ->
             removeCredits(credit, listOf(input.uploader.orEmpty())).ifBlank { null }
         }
         return if (title == input.title && publisher == input.publisherArtist) input
         else input.copy(title = title, publisherArtist = publisher)
     }
+
+    /** "Maker and Other" from the account Maker is two acts, though "and" alone never says so. */
+    private fun spelledAsList(credit: String, uploader: String): String {
+        val sides = AND.split(credit)
+        return if (sides.size == 2 && sides.any { it in AccountNames.of(uploader) }) sides.joinToString(" & ") else credit
+    }
+
+    /**
+     * What is written in front of the act: "[Event/Game] Maker - Song", "5. Maker - Song", "LBL012 Maker -
+     * Song". It is no part of the name, and with it no other evidence recognises the name.
+     */
+    private fun withoutPrefix(title: String, input: TitleInput): String {
+        val opening = title.trimStart()
+        if (opening.firstOrNull() !in setOf('[', '【') && opening.substringBefore(' ').none(Char::isDigit)) return title
+        val dash = SpanScanner.scan(title).firstOrNull { it.kind == SpanKind.DASH || it.kind == SpanKind.PIPE }
+            ?: return title
+        val side = title.substring(0, dash.start).trim()
+        if (Text.fold(side) in model.knownArtists || vouched(side, input)) return title
+        LEADING_GROUP.find(title)?.takeIf { it.range.last < dash.start }?.let { group ->
+            val inner = group.groupValues[1]
+            val rest = title.substring(group.range.last + 1)
+            val packaging = inner.count(Char::isLetterOrDigit) > 1 && VersionReader.read(inner).isEmpty() &&
+                !GUEST_GROUP.containsMatchIn(group.value) && VersionLexicon.junkReason(inner) == null
+            if (packaging) return rest
+        }
+        // "5. Song - Maker" is a track list's own order, and there the number is in front of the song.
+        val behind = title.substring(dash.end).split(" | ", " - ").first().trim()
+        NUMBERED.find(title)?.takeIf { !vouched(behind, input) }?.let { return title.substring(it.range.last + 1) }
+        val word = side.substringBefore(' ')
+        val name = side.substring(word.length).trim()
+        val number = word.any(Char::isDigit) && word.last().isLetterOrDigit() && !vouched(word, input)
+        return if (number && name.firstOrNull()?.isLetterOrDigit() == true && vouched(name, input)) title.substring(word.length).trimStart() else title
+    }
+
+    /** "Song By Maker" from Maker's own account. */
+    private fun withoutSignature(title: String, input: TitleInput): String {
+        if (!title.contains(" by ", ignoreCase = true)) return title
+        val signature = SIGNATURE.find(title) ?: return title
+        val song = title.substring(0, signature.range.first)
+        val version = VersionLexicon.typeOf(song.substringAfterLast(' '))
+        return if (version == null && song.isNotBlank() && vouched(signature.groupValues[1], input)) song else title
+    }
+
+    /** Whether [name] is, as a whole, the account or an act the release info lists. */
+    private fun vouched(name: String, input: TitleInput): Boolean = name in AccountNames.of(input.uploader.orEmpty()) ||
+        Text.fold(name).let { it.isNotEmpty() && it in Text.credits(input.publisherArtist.orEmpty()) }
 
     /** "Maker - Song - Label", which is how a channel announces a record, without the label. */
     private fun withoutLabel(title: String, input: TitleInput): String {
@@ -173,7 +230,9 @@ internal class TitleParser(
             ?.let { name ->
                 val kept = acts(publisher.orEmpty()).map { Text.fold(it) }.toSet()
                 acts(name).joinToString(" & ") { act ->
-                    if (Text.fold(act) in kept) act.trim()
+                    val account = AccountNames.of(uploaderName)
+                    if (account.main != uploaderName && Text.fold(act) == Text.fold(uploaderName)) account.main
+                    else if (Text.fold(act) in kept) act.trim()
                     else stripDecorations(stripGenre(act, input.genre), corroborated(act, uploaderName, publisher))
                 }
             }
@@ -322,6 +381,15 @@ internal class TitleParser(
         val unattributed = BY_TAIL.replace(head, "").trim()
         val versionAt = if (VersionLexicon.speedTailOf(unattributed) != null) unattributed else head
         if (VersionLexicon.speedTailOf(versionAt) == null) return title
+        // The words in front of the take are the song when the other side is the account: "Maker - Song Slowed".
+        if (unattributed == head && vouched(song, input)) {
+            val words = Text.words(head)
+            val take = (1 until words.size).lastOrNull { VersionLexicon.takeTypeOf(words.takeLast(it).joinToString(" ")) != null }
+            if (take != null) {
+                return title.substring(0, dash.range.last + 1) + words.dropLast(take).joinToString(" ") +
+                    " (${words.takeLast(take).joinToString(" ")})"
+            }
+        }
         return "$song ($head)"
     }
 
@@ -341,7 +409,12 @@ internal class TitleParser(
             // the other side is an act and this is what its song is called.
             return credit.type in REWORKED && Text.fold(credit.typeWords.lastOrNull().orEmpty()) ==
                 Text.fold(VersionReader.canonicaliseWords(Text.words(head).last())) &&
-                (SEPARATED.containsMatchIn(song) || Text.fold(song) !in model.knownArtists &&
+                (SEPARATED.containsMatchIn(song) ||
+                    // The release info names somebody else, so the other side is not the act either.
+                    !input.publisherArtist.isNullOrBlank() && !corroborated(song, input.uploader.orEmpty(), input.publisherArtist) &&
+                    credit.makers.all { it in AccountNames.of(input.uploader.orEmpty()) } &&
+                    !vouched(input.publisherArtist, input.copy(publisherArtist = null)) ||
+                    Text.fold(song) !in model.knownArtists &&
                     !corroborated(song, input.uploader.orEmpty(), input.publisherArtist) &&
                     credit.makers.any { corroborated(it, input.uploader.orEmpty(), input.publisherArtist) ||
                         Text.fold(it) in model.knownArtists })
@@ -378,10 +451,11 @@ internal class TitleParser(
             val releaseCredits = Text.credits(publisher)
             val leftCredits = Text.credits(left)
             val spaced = text[dash - 1].isWhitespace() || text[dash + 1].isWhitespace()
-            credit.length >= 2 && (credit == Text.fold(input.uploader.orEmpty()) ||
+            credit.length >= 2 && (left in AccountNames.of(input.uploader.orEmpty()) ||
                 credit == Text.fold(publisher) ||
                 (leftCredits.size > 1 && leftCredits.all { it in releaseCredits }) ||
-                (spaced && credit in model.knownArtists))
+                (spaced && (credit in model.knownArtists ||
+                    leftCredits.size > 1 && leftCredits.all { it in model.knownArtists })))
         }
         val sides = mutableListOf<String>()
         val versions = mutableListOf<VersionCredit>()
@@ -401,6 +475,8 @@ internal class TitleParser(
         // Whether the last thing read was a separator with nothing after it: "Song - (Remix)". A
         // bracket that becomes the song ("mewithoutYou - (B) (Demo)") spends the dash on itself.
         var afterSeparator = false
+        // A bracket that was taken out leaves the space in front of it to whatever comes next.
+        var gap = false
 
         fun emitText() {
             val text = bare.substring(emitted).trim()
@@ -414,8 +490,10 @@ internal class TitleParser(
          */
         fun appendText(part: String, spaceBefore: Boolean = true) {
             if (part.isEmpty()) return
+            val spaced = spaceBefore || gap
+            gap = false
             when {
-                bare.isEmpty() || !spaceBefore -> bare.append(part)
+                bare.isEmpty() || !spaced -> bare.append(part)
                 else -> bare.append(' ').append(part)
             }
         }
@@ -429,6 +507,7 @@ internal class TitleParser(
                 pendingSeparator = null
             }
             bare.setLength(0)
+            gap = false
             emitted = 0
         }
 
@@ -446,9 +525,10 @@ internal class TitleParser(
                     val inner = span.inner.trim().let { typed ->
                         Text.plainLetters(typed).takeIf { it != typed && VersionReader.read(it).isNotEmpty() } ?: typed
                     }
-                    when (val group = classifyGroup(inner, square = span.raw.startsWith("["), input)) {
+                    when (val group = classifyGroup(inner, square = span.raw.first() in "[【〖", input)) {
                         is Group.Version -> {
                             versions += group.credits
+                            gap = gap || span.spaceBefore
                             val detached = detachedSpeed && span == spans.last() && inner.equals("speed", ignoreCase = true)
                             versionAfterSide += if (detached) -1 else sides.size
                             pieces += Piece(inner, Piece.Kind.VERSION, sides.size)
@@ -458,6 +538,7 @@ internal class TitleParser(
                         }
                         is Group.Junk -> {
                             junk += inner
+                            gap = gap || span.spaceBefore
                             pieces += Piece(inner, Piece.Kind.JUNK, sides.size)
                         }
                         is Group.Credit -> if (inner.isNotBlank()) {
@@ -499,10 +580,18 @@ internal class TitleParser(
     private fun withoutPackaging(reading: Reading, input: TitleInput): Reading {
         val sides = reading.sides
         if (sides.size < 2) return reading
+        // "Maker @ Event | Place | Date" is a recording of a night, and all of it is the title.
+        val stage = sides[0].substringBefore(" @ ", "").trim()
+        if (stage.isNotEmpty() && vouched(stage, input)) return reading.copy(
+            sides = listOf(joinSides(reading, sides.indices)),
+            separators = listOf(""),
+            versionAfterSide = reading.versionAfterSide.map { 0 },
+            pieces = reading.pieces.map { if (it.side == null) it else it.copy(side = 0) },
+        )
         val uploader = Text.fold(input.uploader.orEmpty())
         val publisher = input.publisherArtist.orEmpty()
         fun piped(index: Int) = reading.separators.getOrNull(index)?.trim() in PIPES
-        fun isAct(index: Int): Boolean = Text.fold(sides[index]) == uploader ||
+        fun isAct(index: Int): Boolean = sides[index] in AccountNames.of(input.uploader.orEmpty()) ||
             sharesCredit(sides[index], input.uploader.orEmpty()) || sharesCredit(sides[index], publisher)
 
         val kept = sides.indices.toMutableList()
@@ -516,7 +605,8 @@ internal class TitleParser(
                 (piped(index) || Text.words(side).size > 1)
             val signature = others.size > 1 && index == sides.lastIndex && Text.fold(side) == uploader &&
                 Text.fold(publisher) != uploader && (piped(index) || others.any { sharesCredit(sides[it], publisher) })
-            if (genre || signature) kept -= index
+            val date = others.size > 1 && DATE.matches(side)
+            if (genre || signature || date) kept -= index
         }
         // Only a list that runs to the end of the title: a dash after a pipe is still a dash.
         val pipes = sides.indices.reversed().takeWhile { it > 0 && piped(it) }
@@ -729,7 +819,11 @@ internal class TitleParser(
         val table = weights.asMap()
         fun sum(features: Map<String, Double>): Double =
             features.entries.sumOf { (name, value) -> (table[name] ?: 0.0) * value }
-        val artist = hypothesis.artistRaw.trim()
+        val typedArtist = hypothesis.artistRaw.trim()
+        // A bracket that names the account or the release's acts says who reworked this side, so it is the
+        // song: "Act - Song (Maker & Other)" from Maker. The names in it are no evidence for the side.
+        val signed = signedGroup(typedArtist, uploader, publisher)
+        val artist = signed ?: typedArtist
         if (artist.isEmpty()) {
             // Worth keeping, and sometimes the right answer: "You Oughta Know - 2015 (Remastered)"
             // has a dash inside the song, and the act is in the metadata, not in the title.
@@ -757,14 +851,16 @@ internal class TitleParser(
             hypothesis.source != IdentitySource.DASH_FLIP && hasLabelPrefix(reading, uploader, publisher)
         ) add("labelPrefix", if (hypothesis.artistSide == 1) 1.0 else -1.0)
 
-        if (foldedUploader.isNotEmpty() && foldedArtist == foldedUploader) add("uploaderEqual")
-        else if (foldedUploader.isNotEmpty() && credits.any { it == foldedUploader }) {
+        val account = AccountNames.of(uploader)
+        // Spelled another way at the end of a longer title, the account is its channel: "Act - Song | My Tube".
+        val ownName = artist in account &&
+            (foldedArtist == foldedUploader || reading.sides.size <= 2 ||
+                hypothesis.artistSide == 0 && Text.sameLetters(artist, uploader))
+        if (ownName) add("uploaderEqual")
+        else if (account.holdsAny(credits.filter { it != foldedArtist })) {
             add("uploaderCredit")
         }
-        // A bracket that names the release's acts says who reworked this side, so it is the song:
-        // "Act - Song (Maker & Other)" from Maker.
-        val signed = signedGroup(artist, publisher)
-        if (!publisher.isNullOrBlank() && !signed && sharesCredit(artist, publisher)) add("publisherCredit")
+        if (!publisher.isNullOrBlank() && signed == null && sharesCredit(artist, publisher)) add("publisherCredit")
         if (publisher != null && Text.fold(publisher) == foldedUploader) {
             add("publisherEchoesUploader")
         }
@@ -774,9 +870,21 @@ internal class TitleParser(
         // pays "titleIsKnownArtist" for the same fact, which would count one observation twice.
         val bracketOnAct = adjacency(hypothesis, reading) == -1.0
         val knownAsAct = !bracketOnAct && model.knownArtists.contains(foldedArtist)
-        val knownCreditAsAct = !bracketOnAct && credits.any { model.knownArtists.contains(it) }
+        // One ordinary word in a list is weak: "Harbours & Kings" holds a known name and is a song.
+        // The guests behind a known act may be anybody, and a long list is no song.
+        val knownCredits = if (bracketOnAct) 0 else credits.count { it in model.knownArtists }
+        val knownShare = when {
+            knownCredits == 0 -> 0.0
+            knownCredits == credits.size || credits.any { ' ' in it && it in model.knownArtists } -> 1.0
+            else -> {
+                val hosts = Text.credits(GUESTS_FROM.replace(artist, ""))
+                if (hosts.size > 2 || hosts.isNotEmpty() && hosts.all { it in model.knownArtists }) 1.0
+                else knownCredits.toDouble() / credits.size
+            }
+        }
+        val knownCreditAsAct = knownShare > 0
         if (knownAsAct) add("knownWhole")
-        else if (knownCreditAsAct) add("knownCredit")
+        else if (knownCreditAsAct) add("knownCredit", knownShare)
         if (uploader.isNotEmpty() && uploaderWordsIn(artist, uploader)) {
             add("uploaderWordsInArtist")
         }
@@ -789,7 +897,7 @@ internal class TitleParser(
         val artistKnown = knownAsAct ||
             knownCreditAsAct ||
             sharesCredit(artist, publisher.orEmpty()) ||
-            (foldedUploader.isNotEmpty() && (foldedArtist == foldedUploader || credits.contains(foldedUploader)))
+            ownName || account.holdsAny(credits.filter { it != foldedArtist })
         // The side we would keep as a song is itself an act, whole or as one of several credits: the dash
         // is then the other way round. Credits count as well as the whole string, because the model knows
         // "Maker" and "Other" but not the credit list they are written in.
@@ -802,7 +910,8 @@ internal class TitleParser(
         // A bracket sits next to the song it belongs to. That is the one structural signal an upload
         // gives for free, and it decides the dash direction when nothing else does.
         adjacency(hypothesis, reading)?.let { add("bracketAdjacency", it) }
-        bracketNamesUploader(hypothesis, reading, uploader, publisher)
+        if (signed != null) add("bracketNamesUploader", -1.0)
+        else bracketNamesUploader(hypothesis, reading, uploader, publisher)
             ?.let { add("bracketNamesUploader", it) }
         // A song is never just a number, so a title side that is one means the dash is inside the song.
         if (VersionLexicon.bareNumber.matches(titleText)) add("titleIsBareNumber")
@@ -848,6 +957,11 @@ internal class TitleParser(
         // The stores write versions after a dash, and here as in a title that is a version.
         val release = dashVersionAsGroup(input.copy(title = typed))
         val dash = DASH_AFTER.find(release) ?: return release
+        // The upload title pasted into the release info of somebody's own edit says nothing about the song.
+        val ownEdit = Text.sameLetters(typed, input.title) && SpanScanner.scan(typed).any { group ->
+            group.isGroup && VersionReader.read(group.inner).any { credit -> credit.makers.any { vouched(it, input) } }
+        }
+        if (ownEdit) return null
         val first = release.substring(0, dash.range.first).trim()
         val last = release.substring(dash.range.last + 1).trim()
         fun isAct(side: String) = corroborated(side, input.uploader.orEmpty(), input.publisherArtist)
@@ -956,12 +1070,21 @@ internal class TitleParser(
         }
     }
 
-    private fun signedGroup(side: String, publisher: String?): Boolean {
-        if (publisher.isNullOrBlank() || '(' !in side && '[' !in side) return false
-        val groups = SpanScanner.scan(side).filter { it.isGroup }
-        val outside = groups.fold(side) { text, group -> text.replace(group.raw, " ") }
-        return outside.isNotBlank() && !sharesCredit(outside, publisher) &&
-            groups.any { Text.fold(it.inner) == Text.fold(publisher) }
+    /** [side] without its brackets when one of them is signed by the account or the release's acts, or null. */
+    private fun signedGroup(side: String, uploader: String, publisher: String?): String? {
+        if ('(' !in side && '[' !in side) return null
+        val account = AccountNames.of(uploader)
+        if (side in account) return null
+        val named = Text.credits(publisher.orEmpty())
+        val groups = SpanScanner.scan(side).filter { it.isGroup && !GUEST_GROUP.containsMatchIn(it.raw) }
+        val outside = Text.collapse(groups.fold(side) { text, group -> text.replace(group.raw, " ") })
+        val signed = groups.any { group ->
+            val acts = Text.credits(group.inner)
+            acts.isNotEmpty() && acts.all { it in named || account.holdsAny(listOf(it)) }
+        }
+        val acts = Text.credits(outside)
+        val actList = acts.size > 1 && acts.any { it in model.knownArtists }
+        return outside.takeIf { signed && !actList && it.isNotBlank() && !corroborated(it, uploader, publisher) }
     }
 
     /** Whether the text is an act the model knows, whole or as one of the credits in it. */
@@ -973,7 +1096,7 @@ internal class TitleParser(
     /** Whether [name] is the person a credit names, by its words or by one of its credits. */
     private fun names(credit: String, name: String): Boolean {
         if (credit.isBlank() || name.isBlank()) return false
-        return sharesCredit(credit, name) || uploaderWordsIn(credit, name)
+        return credit in AccountNames.of(name) || sharesCredit(credit, name) || uploaderWordsIn(credit, name)
     }
 
     /** "Maker(DJ)" uploading as "Maker - Song": the account is inside the act's name. */
@@ -998,7 +1121,8 @@ internal class TitleParser(
      */
     private fun corroborated(artist: String, uploader: String, publisher: String?): Boolean {
         if (Text.fold(artist).isEmpty()) return false
-        if (uploader.isNotEmpty() && (Text.fold(uploader) == Text.fold(artist) || sharesCredit(artist, uploader))) {
+        val account = AccountNames.of(uploader)
+        if (uploader.isNotEmpty() && (artist in account || account.holdsAny(Text.credits(artist)) || sharesCredit(artist, uploader))) {
             return true
         }
         return publisher != null && sharesCredit(artist, publisher)
@@ -1099,7 +1223,8 @@ internal class TitleParser(
                 // artist, and the first name is the one a service with a single field files under.
                 val listed = acts(releaseActs).map { it.trim() }.filter { it.isNotEmpty() }
                 val typed = Text.credits(GUEST_GROUP.replace(base, " "))
-                val channelFirst = listed.firstOrNull()?.let { Text.fold(it) == Text.fold(uploader) } == true &&
+                val account = AccountNames.of(uploader)
+                val channelFirst = listed.firstOrNull()?.let { it in account } == true && typed.none { it in account } &&
                     !uploaderWordsIn(base, uploader) && typed.none { it.isNotEmpty() && uploaderWordsIn(uploader, it) } &&
                     listed.any { Text.fold(it) in typed }
                 val typedFirst = if (channelFirst) listed.drop(1) + listed.first() else listed
@@ -1113,7 +1238,7 @@ internal class TitleParser(
         }
         // Who made the file when the title names nobody: the release credit minus whoever made this
         // version, then the account, then the version maker as the last honest answer.
-        val releaseAll = publisher?.let { removeCredits(it, last?.makers.orEmpty()) }
+        val releaseAll = publisher?.let { removeCredits(it, last?.makers.orEmpty()).ifBlank { it } }
             ?.takeIf { it.isNotBlank() }
         // A self-release lists the account among its credits, often spelled the way the label spells
         // it ("MAKER") rather than the way the account styles itself ("MAKΛR").
@@ -1153,7 +1278,7 @@ internal class TitleParser(
         val release = publisher?.takeIf { Text.credits(it).size > 1 } ?: return makers
         val namesMaker = Text.credits(release).any { credit ->
             last.makers.any { maker -> credit == Text.fold(maker) || sharesCredit(maker, credit) }
-        }
+        } || acts(release).any { credit -> last.makers.any { it in AccountNames.of(credit.trim()) } }
         return if (namesMaker) release else makers
     }
 
@@ -1277,13 +1402,11 @@ internal class TitleParser(
     private fun versionMaker(name: String, input: TitleInput): String? {
         fun known(credit: String): Boolean {
             val folded = Text.fold(credit)
-            return folded.isNotEmpty() && (folded in model.knownArtists ||
-                Text.sameLetters(credit, input.uploader.orEmpty()) ||
-                Text.sameLetters(credit, input.publisherArtist.orEmpty()))
+            return folded.isNotEmpty() && (folded in model.knownArtists || vouched(credit, input))
         }
-        if (Text.sameLetters(name, input.uploader.orEmpty()) || Text.sameLetters(name, input.publisherArtist.orEmpty())) {
-            return name
-        }
+        if (vouched(name, input) || Text.sameLetters(name, input.publisherArtist.orEmpty())) return name
+        // "Maker's Hardcore Style Bootleg" from Maker: the other words are what the version is called.
+        signerIn(name, input)?.let { return it }
         // "Hard Techno Remix", "Spanish Version" and "Piano Cover" say what kind, not who.
         if (Genres.describesVersion(name) && (Text.words(name).size > 1 || !known(name))) return null
         if (known(name)) return name
@@ -1303,6 +1426,18 @@ internal class TitleParser(
             if (known(maker)) return maker
         }
         return name
+    }
+
+    /** The account, or else an act the release info lists, where [name] holds it as whole words. */
+    private fun signerIn(name: String, input: TitleInput): String? {
+        val words = Text.words(name)
+        // "DJ Maker" is how Maker is called, not Maker and a word more.
+        if (words.size < 2 || words.size == 2 && Text.fold(words[0]) in setOf("dj", "mc")) return null
+        val runs = (words.size - 1 downTo 1).flatMap { size ->
+            words.windowed(size).map { run -> POSSESSIVE_TAIL.replace(run.joinToString(" "), "") }
+        }.filter { AccountNames.letters(it).length >= 3 }
+        return runs.firstOrNull { it in AccountNames.of(input.uploader.orEmpty()) }
+            ?: runs.firstOrNull { vouched(it, input) }
     }
 
     private fun stripDecorations(artist: String, corroborated: Boolean): String {
@@ -1338,7 +1473,7 @@ internal class TitleParser(
             // "Panda Eyes" on an upload whose genre field says "Panda Eyes" is the act, not a tag: every
             // word of it is a genre word, so there is no tagged name left underneath to strip down to.
             val isGenreItself = words.all { Text.fold(it) in tags }
-            if (!isGenreItself && words.size > 1 && Text.fold(words.last()) in tags) {
+            if (!isGenreItself && Text.fold(part) !in model.knownArtists && words.size > 1 && Text.fold(words.last()) in tags) {
                 words.dropLast(1).joinToString(" ")
             } else {
                 part
@@ -1435,7 +1570,7 @@ internal class TitleParser(
     }
 
     private companion object {
-        val POSSESSIVE_TAIL = Regex("(?i)['’]s$")
+        val POSSESSIVE_TAIL = Regex("(?i)(?:['’]s|(?<=s)['’])$")
         val TEMPO_TAG = Regex("[0-9]{2,3} bpm(?: .+)?")
         val VERSION_GENRES = setOf(
             "breakcore", "dnb", "drum and bass", "drumstep", "dubstep", "frenchcore", "hardstyle",
@@ -1458,8 +1593,8 @@ internal class TitleParser(
 
         /** The same advertising at the end, with no bracket around it. */
         private val BARE_PROMO = Regex(
-            "\\s+(?:[=~*|/•-]+\\s*)?(?:official\\s+(?:audio|(?:music\\s+|lyrics?\\s+)?video|visuali[sz]er)|" +
-                "free\\s*(?:dl|download)|out\\s+now)\\s*[!*.=~]*\\s*$",
+            "(?:\\s+|(?<=[)\\]])\\s*)(?:[^\\p{L}\\p{N}\\s()\\[\\]]+\\s*)?(?:official\\s+(?:audio|(?:music\\s+|lyrics?\\s+)?video|visuali[sz]er)|" +
+                "free\\s*(?:dl|download)|out\\s+now)[^\\p{L}\\p{N}()\\[\\]]*$",
             RegexOption.IGNORE_CASE,
         )
 
@@ -1468,6 +1603,29 @@ internal class TitleParser(
 
         /** The number a file was ripped with: "03 Song". A year or a "7 Seconds" is the song's own. */
         private val TRACK_NUMBER = Regex("^\\s*0\\d\\s*[-.)]?\\s+(?=\\p{L})")
+
+        /** The file the title was named after: "Song.wav". */
+        private val FILE_ENDING = Regex("(?<=\\S)\\.(?:wav|mp3|flac|aiff?|m4a|ogg)\\s*$", RegexOption.IGNORE_CASE)
+
+        /** The page a file was saved from: "Maker - Song - YouTube". */
+        private val SAVED_FROM = Regex("\\s+-\\s+YouTube\\.?\\s*$")
+
+        private val GUESTS_FROM = Regex("\\s*[(\\[]?\\b(?:feat|ft|featuring)\\b.*$", RegexOption.IGNORE_CASE)
+
+        private val STARRED_PROMO = Regex("\\s*\\*+\\s*(?:free|download|dl)\\s*\\*+\\s*$", RegexOption.IGNORE_CASE)
+
+        private val LEADING_GROUP = Regex("^\\s*[\\[【]([^\\[\\]【】]+)[\\]】]\\s*(?=[^\\s\\-–—|])")
+
+        private val NUMBERED = Regex("^\\s*\\d{1,3}[.)]\\s+(?=\\p{L})")
+
+        private val SIGNATURE = Regex("(?<!\\b(?:prod|produced|mixed|remixed|edited|covered|arranged|written)\\.?|[|/–—-])\\s+by\\s+(@?[\\p{L}\\p{N}][^()\\[\\]|]*)$", RegexOption.IGNORE_CASE)
+
+        /** "Song - Ft. Guest": the dash is not between an act and a song. */
+        private val GUEST_SIDE = Regex("\\s+[-–—]\\s+((?:feat|ft)\\.?\\s(?:(?!\\s-\\s)[^–—|])*)$", RegexOption.IGNORE_CASE)
+
+        private val AND = Regex("\\s+and\\s+", RegexOption.IGNORE_CASE)
+
+        private val DATE = Regex("\\d{1,4}[./-]\\d{1,2}[./-]\\d{1,4}")
 
         private val GUEST_GROUP = Regex("\\s*[(\\[]\\s*(?:feat|ft|featuring)\\b[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE)
 

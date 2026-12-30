@@ -347,9 +347,8 @@ object ScrobbleRules {
      */
     fun isXSeparated(name: String): Boolean = X_SEPARATED.containsMatchIn(name)
 
-    private fun credits(name: String): Set<String> = CREDIT_SPLIT.split(name)
-        .mapNotNull { part -> fold(part).takeIf { it.isNotEmpty() } }
-        .toSet()
+    private fun credits(name: String): Set<String> =
+        Text.creditNames(name).map(::fold).filter { it.isNotEmpty() }.toSet()
 
     private val ARTIST_TAIL = Regex(
         "\\s*\\((?:remixed|remix|prod\\.?|produced)\\b[^)]*\\)",
@@ -357,10 +356,5 @@ object ScrobbleRules {
     )
 
     /** The stylised x between credits: written with spaces, unlike "Xzibit" or "Skrillex". */
-    private val X_SEPARATED = Regex("\\s+(?:x|×)\\s+", RegexOption.IGNORE_CASE)
-
-    private val CREDIT_SPLIT = Regex(
-        "\\s*(?:,|;(?=\\s)|(?<=\\s);|&|\\bx\\b|×|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bvs\\.?\\b)\\s*",
-        RegexOption.IGNORE_CASE,
-    )
+    private val X_SEPARATED = Regex("\\s+(?:${Text.JOINING_X}|×)\\s+")
 }

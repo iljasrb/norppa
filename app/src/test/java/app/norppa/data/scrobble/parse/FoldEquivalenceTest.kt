@@ -24,10 +24,13 @@ class FoldEquivalenceTest {
         val combining = Regex("\\p{Mn}+")
         val nonWord = Regex("[^\\p{L}\\p{N}&]+")
         val separatorChars = Regex("[&×,;+/]")
-        val separatorWords = Regex("\\b(?:x|feat|ft|featuring|vs|b2b)\\b", RegexOption.IGNORE_CASE)
+        val separatorWords = Regex("\\b(?:feat|ft|featuring|vs|b2b)\\b", RegexOption.IGNORE_CASE)
         val stripped = Normalizer.normalize(Text.homoglyphs(name), Normalizer.Form.NFD)
         val plain = combining.replace(stripped, "").lowercase()
-        val separated = separatorWords.replace(separatorChars.replace(plain, " "), " ")
+        // An "x" joins only between two names, and is a letter of the name everywhere else.
+        val joiningX = Regex("(?<=[^\\s&×,;+/]\\s{1,24})x(?=\\s+[^\\s&×,;+/])")
+        val joined = joiningX.replace(plain, " ")
+        val separated = separatorWords.replace(separatorChars.replace(joined, " "), " ")
         return nonWord.replace(separated, " ").split(' ').filter { it.isNotEmpty() }.joinToString(" ")
     }
 
@@ -75,7 +78,7 @@ class FoldEquivalenceTest {
     fun theCharactersWithRules() {
         val cases = listOf(
             "Maker & Other", "Maker x Other", "Maker × Other", "Maker, Other", "Maker; Other",
-            "Maker / Other", "Maker + Other", "X", "x", "X X", "xXx", "a_x_b", "A_X_B",
+            "Maker / Other", "Maker + Other", "X", "x", "X X", "xXx", "Maker X", "X Maker", "X-Maker", "Maker X & Other", "Maker & X", "a_x_b", "A_X_B",
             "feat. Maker", "featuring Maker", "FEATURING Maker", "Maker feat Maker",
             "a feat b", "feat", "ft", "vs", "b2b", "B2B", "ft.", "ft5", "5ft", "ftward",
             "İstanbul", "İstanbul İI", "ıI", "ſ", "S", "ß", "ẞ", "K", "\u212A",

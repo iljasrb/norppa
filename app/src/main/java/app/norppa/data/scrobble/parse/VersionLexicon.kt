@@ -256,7 +256,7 @@ internal object VersionLexicon {
      * scrobbles a real name to a page that does not exist.
      */
     val joiners: Regex = Regex(
-        "\\s(?:x|×|&|\\+|/|vs\\.?|b2b)\\s|(?!(?<=\\d),(?=\\d)),\\s*",
+        "\\s(?:${Text.JOINING_X}|×|&|\\+|/|vs\\.?|b2b)\\s|(?!(?<=\\d),(?=\\d)),\\s*",
         RegexOption.IGNORE_CASE,
     )
 
@@ -266,7 +266,7 @@ internal object VersionLexicon {
      * one place and one date, not two acts.
      */
     val makerJoiners: Regex = Regex(
-        "\\s(?:x|×|&|\\+|/|vs\\.?|b2b)\\s",
+        "\\s(?:${Text.JOINING_X}|×|&|\\+|/|vs\\.?|b2b)\\s",
         RegexOption.IGNORE_CASE,
     )
 
@@ -284,7 +284,8 @@ internal object VersionLexicon {
     val junk: Regex = Regex(
         "\\b(?:free\\s*(?:dl|d/l|download|dwnld)|out\\s*now|support(?:ed)?\\s*by|premiere|premiering|" +
             "exclusive|promo|hq|320|128|wav|mp3|flac|mastered|master(?=\\s*$)|buy\\s*now|bandcamp|stream\\s*now|" +
-            "available\\s*now|download|must\\s*listen|listen\\s*now|new\\s*release|released\\s*on|" +
+            "available\\s*now|on\\s+(?:spotify|bandcamp|beatport|all\\s+(?:streaming\\s+)?platforms)|free\\s*release|" +
+            "tie\\s*-?breaker|full\\s*(?:track|stream(?:ing)?)|download|must\\s*listen|listen\\s*now|new\\s*release|released\\s*on|" +
             "played\\s*by|full\\s*song|preview|teaser|snippet|official\\s*(?:audio|video|visuali[sz]er)|" +
             "lyrics?\\s*video|music\\s*video|visuali[sz]er|clip\\s*officiel|for\\s*promotional\\s*use|" +
             "not\\s*for\\s*sale|djm?\\s*set|radio\\s*show|podcast|label\\s*release|" +
@@ -302,6 +303,9 @@ internal object VersionLexicon {
             "@\\S+|on\\s+\\S+))*\\W*$",
         RegexOption.IGNORE_CASE,
     )
+
+    /** A bracket that says what the upload shows, and nothing else. */
+    private val tag: Regex = Regex("\\s*(?:explicit(?:\\s+version)?|(?:with\\s+)?lyrics?|letra|(?:official\\s+)?m/?v)\\s*", RegexOption.IGNORE_CASE)
 
     /**
      * A bracket that says where the song comes from — a game, a film, a compilation — names neither the
@@ -430,7 +434,7 @@ internal object VersionLexicon {
         if (emoji.containsMatchIn(segment)) return "emoji"
         if (numberTag.matches(segment)) return "number"
         if (sourceCredit.containsMatchIn(segment)) return "source"
-        if (junk.containsMatchIn(segment) || request.matches(segment)) return "promo"
+        if (junk.containsMatchIn(segment) || request.matches(segment) || tag.matches(segment)) return "promo"
         // Uploaders often spell promo labels in mathematical alphabets or full-width Latin.
         if (segment.any { it.isHighSurrogate() || it in '\uFF01'..'\uFF5E' } &&
             junk.containsMatchIn(Normalizer.normalize(segment, Normalizer.Form.NFKC))

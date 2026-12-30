@@ -168,7 +168,7 @@ class ScrobbleModelMiner {
 
     private companion object {
         /** Keeps the vocabulary, and with it the APK, inside the budget the owner set. */
-        const val MAX_CATALOGUE_NAMES = 55_000
+        const val MAX_CATALOGUE_NAMES = 80_000
         const val ONE_MEGABYTE = 1_048_576L
     }
 }

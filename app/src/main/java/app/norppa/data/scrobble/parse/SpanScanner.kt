@@ -36,11 +36,13 @@ internal object SpanScanner {
 
     private val OPENERS = mapOf(
         '(' to SpanKind.PAREN, '[' to SpanKind.BRACKET, '{' to SpanKind.BRACE,
+        '（' to SpanKind.PAREN, '［' to SpanKind.BRACKET,
         '【' to SpanKind.CJK, '〖' to SpanKind.CJK, '「' to SpanKind.CJK, '『' to SpanKind.CJK,
         '〈' to SpanKind.ANGLE, '《' to SpanKind.ANGLE, '«' to SpanKind.ANGLE, '“' to SpanKind.QUOTE,
     )
     private val CLOSERS = mapOf(
         ')' to SpanKind.PAREN, ']' to SpanKind.BRACKET, '}' to SpanKind.BRACE,
+        '）' to SpanKind.PAREN, '］' to SpanKind.BRACKET,
         '】' to SpanKind.CJK, '〗' to SpanKind.CJK, '」' to SpanKind.CJK, '』' to SpanKind.CJK,
         '〉' to SpanKind.ANGLE, '》' to SpanKind.ANGLE, '»' to SpanKind.ANGLE, '”' to SpanKind.QUOTE,
     )

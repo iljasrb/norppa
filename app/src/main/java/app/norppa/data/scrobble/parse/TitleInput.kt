@@ -59,6 +59,8 @@ internal data class Hypothesis(
     val artistSides: Set<Int> = setOfNotNull(artistSide),
     /** The act was in a bracket behind the song, so no side of its own is it. */
     val inBracket: Boolean = false,
+    /** A bracket behind the song names the account and no version: what the account did is not said. */
+    val songSigned: Boolean = false,
 ) {
     val habit: DashHabit?
         get() = when {
