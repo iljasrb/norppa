@@ -103,9 +103,13 @@ class ScrobbleOutbox @Inject constructor(
         wake.update { it + 1 }
     }
 
-    /** Worth one try: a late "playing now" is noise, not history. */
+    /**
+     * Worth one try: a late "playing now" is noise, not history. A service that refused the sign-in would
+     * refuse this too, and a play it takes later clears the refusal.
+     */
     suspend fun nowPlaying(audio: ScrobbleTrack) {
-        destinations().forEach { dispatch(it.service, audio, nowPlaying = true, retrying = false) }
+        destinations().filter { accounts.account(it.service).error == null }
+            .forEach { dispatch(it.service, audio, nowPlaying = true, retrying = false) }
     }
 
     /**

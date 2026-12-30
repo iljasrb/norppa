@@ -146,7 +146,7 @@ class ListenBrainzClient @Inject constructor(
         }
     }
 
-    private fun userAgent(): String = "norppa/${BuildConfig.VERSION_NAME}"
+    private fun userAgent(): String = "norppa/${BuildConfig.VERSION_NAME} ( https://github.com/iljasrb/norppa )"
 
     private companion object {
         const val HOST = "https://api.listenbrainz.org"
