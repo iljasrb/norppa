@@ -523,13 +523,13 @@ class PlaybackConnection @Inject constructor(
                     })
                 })
                 var next = upcoming()
-                if (generation != playingUnder || controller !== c) return@launch
+                if (generation != playingUnder || controller !== c || !localInCharge()) return@launch
                 if (next == null && index == queue.lastIndex && autoExtend && !recommenderExhausted && music.rateLimitedForMs() <= 0) {
                     appendRecommendations()
-                    if (generation != playingUnder || controller !== c) return@launch
+                    if (generation != playingUnder || controller !== c || !localInCharge()) return@launch
                     next = upcoming()
                 }
-                if (generation != playingUnder || controller !== c) return@launch
+                if (generation != playingUnder || controller !== c || !localInCharge()) return@launch
                 if (next == null) {
                     // Nothing after this track. Do not ask again on the next tick.
                     val held = music.rateLimitedForMs()
@@ -853,7 +853,7 @@ class PlaybackConnection @Inject constructor(
         mainScope.launch {
             val stream = music.refreshStream(track)
             val c = controller ?: return@launch
-            if (selections.pending || generation != refreshingUnder || item != c.currentMediaItemIndex || item !in 0 until c.mediaItemCount ||
+            if (!localInCharge() || selections.pending || generation != refreshingUnder || item != c.currentMediaItemIndex || item !in 0 until c.mediaItemCount ||
                 c.getMediaItemAt(item).mediaId != track.id.toString()
             ) return@launch
             if (stream == null) {
@@ -992,15 +992,23 @@ class PlaybackConnection @Inject constructor(
                 showMessage("Nothing is playing")
                 return@launch
             }
-            val alreadyCasting = cast.state.value.isConnected
-            val position =
-                if (alreadyCasting) cast.state.value.positionMs
-                else controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
-            val autoplay =
-                if (alreadyCasting) cast.state.value.isPlaying
-                else controller?.playWhenReady == true
+            val entry = logicalQueue.current
+            val route = cast.state.value
+            val alreadyCasting = route.isConnected
             _state.update { it.copy(preparing = true, message = null) }
             val stream = (streamLookup(device.protocol)(track) as? StreamLookup.Ready)?.stream
+            // A lookup may outlive a natural transition, seek, pause or receiver switch.
+            val current = cast.state.value
+            if (!canHandOff(entry, logicalQueue.current, route, current, selections.pending)) {
+                if (!selections.pending) _state.update { it.copy(preparing = false) }
+                return@launch
+            }
+            val position =
+                if (alreadyCasting) current.positionMs
+                else controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            val autoplay =
+                if (alreadyCasting) current.isPlaying
+                else controller?.playWhenReady == true
             if (stream == null) {
                 _state.update { it.copy(preparing = false) }
                 showMessage("Couldn't find a playable stream")
@@ -1026,7 +1034,12 @@ class PlaybackConnection @Inject constructor(
                     autoplay,
                     1f,
                     refresh = { music.refreshStream(track, replacing = stream)?.url },
+                    shouldCommit = { logicalQueue.current === entry },
                 )
+            if (logicalQueue.current !== entry) {
+                if (!selections.pending) _state.update { it.copy(preparing = false) }
+                return@launch
+            }
             _state.update { it.copy(preparing = false) }
             Log.d("NorppaCast", "PlaybackConnection: castTo result ok=$ok")
             if (!ok) {
@@ -1111,7 +1124,9 @@ class PlaybackConnection @Inject constructor(
             index < queue.lastIndex -> playAt(index + 1)
             autoExtend && allowRecommendations -> selections.launch {
                 _state.update { it.copy(preparing = false) }
+                val under = generation
                 if (appendRecommendations()) playAt(index + 1)
+                else if (under == generation && repeatAll && recommenderExhausted) playAt(0)
             }
             repeatAll -> playAt(0)
         }
@@ -1339,3 +1354,13 @@ fun Track.toCastMedia(stream: PlayableStream): CastMedia =
         hls = stream.hls,
         licenseUri = stream.licenseUri,
     )
+
+/** A different occurrence of the same track is a new playback request. */
+internal fun canHandOff(
+    requested: QueueEntry?,
+    playing: QueueEntry?,
+    before: CastState,
+    now: CastState,
+    selecting: Boolean,
+): Boolean = requested != null && requested === playing && !selecting &&
+    before.mediaGeneration == now.mediaGeneration && before.device == now.device && before.status == now.status

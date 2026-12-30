@@ -1,5 +1,7 @@
 package app.norppa.playback
 
+import app.norppa.cast.CastState
+import app.norppa.cast.CastConnectionStatus
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
 import org.junit.Assert.*
@@ -54,5 +56,35 @@ class PlaybackQueueTest {
         queue.start(listOf(b), 0, null, false, false)
         assertNull(queue.resume(entry, paused))
         assertFalse(queue.resumed("2"))
+    }
+
+    @Test fun delayedHandoffRejectsAnotherPlayOrRouteButAllowsPausesAndSeeks() {
+        val requested = QueueEntry(a)
+        val before = CastState(isPlaying = true)
+        val paused = before.copy(isPlaying = false, positionMs = 18000L)
+        assertTrue(canHandOff(requested, requested, before, paused, false))
+        assertFalse(canHandOff(requested, QueueEntry(a), before, paused, false))
+        assertFalse(canHandOff(requested, requested, before, paused, true))
+        assertFalse(canHandOff(requested, requested, before, paused.copy(mediaGeneration = 2L), false))
+        assertFalse(canHandOff(requested, requested, before, paused.copy(status = CastConnectionStatus.CONNECTING), false))
+    }
+
+    @Test fun upcomingEditsNeverReplaceThePlayingOccurrenceOrPast() {
+        val random = kotlin.random.Random(917)
+        val original = List(48) { Track(id = it.toLong()) }
+        queue.start(original, 10, null, false, false)
+        val current = queue.current
+        repeat(2000) {
+            val from = random.nextInt(11, original.size)
+            val to = random.nextInt(11, original.size)
+            when (random.nextInt(3)) {
+                0 -> queue.move(from, to)
+                1 -> queue.insert(to, queue.remove(from))
+                else -> queue.shuffleUpcoming()
+            }
+            assertSame(current, queue.current)
+            assertEquals(original.take(11), queue.tracks.take(11))
+            assertEquals(original, queue.tracks.sortedBy { it.id })
+        }
     }
 }

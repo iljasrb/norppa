@@ -129,7 +129,11 @@ class SleepTimer @Inject constructor(
         run(SleepPlan.of(options, System.currentTimeMillis()))
     }
 
-    fun cancel() = end()
+    fun cancel() {
+        end()
+        // Pausing during the fade must not leave the next play attenuated.
+        fadeTo(1f)
+    }
 
     /** A track played to its end. True when the music has to stop here. */
     fun trackEnded(): Boolean {
@@ -178,16 +182,14 @@ class SleepTimer @Inject constructor(
     private fun stop() {
         val host = host
         val wasPlaying = host?.isPlaying == true
-        if (wasPlaying) host?.pause()
+        if (wasPlaying) host.pause()
         // The volume comes back once nothing can be heard of it.
         scope.launch {
             if (wasPlaying) delay(400)
             if (_plan.value == null) fadeTo(1f)
         }
-        val fadedNow = faded
         end()
-        faded = fadedNow
-        if (wasPlaying) host?.say("Sleep timer ended")
+        if (wasPlaying) host.say("Sleep timer ended")
     }
 
     private fun end() {
@@ -195,7 +197,6 @@ class SleepTimer @Inject constructor(
         job = null
         listen(false)
         set(null)
-        if (host?.isPlaying == true) fadeTo(1f)
     }
 
     // ---- shaking ----
