@@ -95,7 +95,7 @@ class CastManager @Inject constructor(
     private var proxy: CastProxyServer? = null
     private var mediaGeneration = 0L
 
-    private val enabledJob =
+    init {
         scope.launch {
             settings.castEnabled.collect { enabled ->
                 if (!enabled) {
@@ -107,6 +107,7 @@ class CastManager @Inject constructor(
                 }
             }
         }
+    }
 
     fun startDiscovery() {
         if (!settings.castEnabled.value || !discovering.compareAndSet(false, true)) return

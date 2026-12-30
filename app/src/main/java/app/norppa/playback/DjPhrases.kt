@@ -71,8 +71,6 @@ private fun fitBeats(onsets: DoubleArray, bpm: Double): Pair<Double, Double>? {
     return if (best / total < .1) null else period to phase
 }
 
-private fun median(values: List<Double>) = values.sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }
-
 /** Dance music changes on 32-beat lines. Find them from every change in the
  * window, then classify the lines where the kick and bass return or run out. */
 internal fun findPhrases(

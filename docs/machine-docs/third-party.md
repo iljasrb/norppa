@@ -74,8 +74,7 @@ animation are used as they come: `QueuePane` owns the queue, the library owns th
 
 ## Anything else
 
-No other third-party code, data or model ships in smart scrobbling. The labeller in
-`tools/scrobble-labeller/` is not in the APK and is not required to build it.
+No other third-party code, data or model ships in smart scrobbling.
 
 ## Lyrics
 

@@ -14,16 +14,12 @@ data class User(
     val permalink_url: String? = null,
     val avatar_url: String? = null,
     val full_name: String? = null,
-    val first_name: String? = null,
-    val last_name: String? = null,
     val description: String? = null,
     val followers_count: Long = 0L,
     val followings_count: Long = 0L,
     val track_count: Long? = null,
     val playlist_count: Long? = null,
     val likes_count: Long? = null,
-    val reposts_count: Long? = null,
-    val comments_count: Long? = null,
     val verified: Boolean = false,
     val city: String? = null,
     val country_code: String? = null,
@@ -38,12 +34,6 @@ data class User(
     val pageUrl: String
         get() = permalink_url ?: permalink?.takeIf { it.isNotBlank() }?.let { "https://soundcloud.com/$it" }
             ?: "https://soundcloud.com/users/$id"
-
-    /**
-     * `users/{urn}/web-profiles` is keyed by urn and refuses a bare id, so the urn is built from the
-     * id when the payload did not carry one.
-     */
-    val userUrn: String get() = urn?.takeIf { it.isNotBlank() } ?: "soundcloud:users:$id"
 
     /** Where the account says it is, as one line: "Berlin, DE". */
     val place: String?
@@ -114,7 +104,6 @@ data class Track(
     val media: Media? = null,
     val track_authorization: String? = null,
     val policy: String? = null,
-    val monetization_model: String? = null,
     val access: String? = null,
     val streamable: Boolean = true,
     /** The artist published a file for download, and SoundCloud still has quota for it. */
@@ -196,7 +185,6 @@ data class Playlist(
 @Serializable
 data class Selection(
     val urn: String = "",
-    val query_urn: String? = null,
     val title: String = "",
     val description: String? = null,
     val style: String? = null,
