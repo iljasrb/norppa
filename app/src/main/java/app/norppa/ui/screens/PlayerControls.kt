@@ -92,6 +92,8 @@ import app.norppa.ui.components.collectIsHeldAsState
 import app.norppa.ui.components.pressScale
 import app.norppa.ui.components.rememberHaptics
 import app.norppa.ui.theme.Motion
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import kotlin.math.roundToInt
 
 // ---------------------------------------------------------------------------------------------
@@ -139,6 +141,7 @@ internal fun SeekBlock(
         // The value belongs to the player; the slider only reports where the finger wants it.
         var lastDrag by remember { mutableStateOf(0f) }
         val slider = remember { SliderState() }
+        var width by remember { mutableStateOf(0) }
         // Animate the slider directly, without rebuilding labels every frame.
         val currentFraction by rememberUpdatedState(fraction)
         LaunchedEffect(slider) {
@@ -164,12 +167,15 @@ internal fun SeekBlock(
                 onValueChangeFinished()
             },
             thumb = {
-                SliderDefaults.Thumb(interaction, enabled = enabled, thumbSize = DpSize(4.dp, 32.dp))
+                Box {
+                    SeekTime(positionLabel, seeking, { slider.value }, { width })
+                    SliderDefaults.Thumb(interaction, enabled = enabled, thumbSize = DpSize(4.dp, 32.dp))
+                }
             },
             track = {
                 // The played part waves while it plays and lies flat when it does not. It ends half a
                 // gap short of the value, which leaves the thumb in the middle of the gap.
-                BoxWithConstraints {
+                BoxWithConstraints(Modifier.onSizeChanged { width = it.width }) {
                     val halfGap = SeekGap / 2 / maxWidth
                     LinearWavyProgressIndicator(
                         progress = { (slider.value - halfGap).coerceAtLeast(0f) },
@@ -203,6 +209,29 @@ internal fun SeekBlock(
                 modifier = if (chapter == null) Modifier.weight(1f) else Modifier,
             )
         }
+    }
+}
+
+/** The time under the finger, above the thumb and inside the ends of the bar. Takes no room of its own. */
+@Composable
+private fun SeekTime(label: String, shown: Boolean, fraction: () -> Float, width: () -> Int) {
+    val visible by animateFloatAsState(if (shown) 1f else 0f, Motion.fastEffects(), label = "Seek time")
+    if (visible == 0f) return
+    Surface(
+        Modifier
+            .layout { measurable, _ ->
+                val bubble = measurable.measure(Constraints())
+                val at = fraction().let { if (layoutDirection == LayoutDirection.Ltr) it else 1 - it } * width()
+                val left = (at - bubble.width / 2f).coerceIn(0f, (width() - bubble.width).coerceAtLeast(0).toFloat())
+                layout(0, 0) { bubble.place((left - at).roundToInt(), -bubble.height - 6.dp.roundToPx()) }
+            }
+            .graphicsLayer { alpha = visible }
+            .clearAndSetSemantics {},
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+    ) {
+        Text(label, Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = MaterialTheme.typography.titleLarge, maxLines = 1)
     }
 }
 
