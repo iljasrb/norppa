@@ -14,6 +14,7 @@ import app.norppa.data.model.Playlist
 import app.norppa.data.model.Selection
 import app.norppa.data.model.StreamItem
 import app.norppa.data.model.Track
+import app.norppa.data.model.Transcoding
 import app.norppa.data.model.User
 import app.norppa.data.model.WebProfile
 import app.norppa.data.model.asPosts
@@ -52,6 +53,7 @@ data class PlayableStream(
     val url: String,
     val hls: Boolean,
     val licenseUri: String? = null,
+    val preset: String? = null,
 ) {
     val isDrm: Boolean get() = licenseUri != null
 }
@@ -456,8 +458,28 @@ class MusicRepository @Inject constructor(
         return fetchStream(current)
     }
 
-    private suspend fun fetchStream(track: Track): StreamLookup {
+    // A cached local AAC playlist must not hide an MP3 a file-only renderer can play.
+    internal suspend fun lookupDlnaStream(track: Track): StreamLookup = withContext(Dispatchers.IO) {
+        if (!canAttempt(track) || rateLimitedForMs() > 0) return@withContext lookupStream(track)
+        val source = if (track.kind == "device-track" || track.isGoPlusLocked) {
+            attempt { api.track(track.id) } ?: return@withContext StreamLookup.RetryLater
+        } else track
+        val formats = source.media?.transcodings.orEmpty()
+        if (formats.none { it.isFullMp3() } && !source.isDrm) return@withContext lookupStream(source)
+        val cached = streams[source.id]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.stream
+        val fallback = streamBeforeNetwork(source, offline[source.id], cached, limited = false)
+        if (fallback is StreamLookup.Ready && !fallback.stream.hls) return@withContext fallback
+        val result = fetchStream(source, preferDlna = true)
+        if (result is StreamLookup.Ready) result else fallback ?: result
+    }
+
+    private suspend fun fetchStream(
+        track: Track,
+        preferDlna: Boolean = false,
+        replacing: PlayableStream? = null,
+    ): StreamLookup {
         if (track.isGoPlusLocked) return StreamLookup.Unavailable
+        val updateLocalCache = !preferDlna && replacing == null
         val candidates = track.media?.transcodings.orEmpty()
             // Go+ is decided by the server, not by us: a non-entitled account is only ever offered a
             // "snipped" ~30 s rendition, so those are dropped here rather than played as a taster.
@@ -471,8 +493,10 @@ class MusicRepository @Inject constructor(
                     else -> false
                 }
             }
+            .filter { replacing == null || it.matchesStream(replacing) }
             .sortedWith(
                 compareBy(
+                    { candidate -> if (preferDlna) candidate.dlnaRank() else 0 },
                     // Whatever failed before goes last; whatever played goes first.
                     { candidate -> presetScore[candidate.preset.orEmpty()] ?: 0 },
                     { candidate -> presetRank(candidate) },
@@ -504,9 +528,10 @@ class MusicRepository @Inject constructor(
                 val encrypted = candidate.format.protocol == "ctr-encrypted-hls"
                 val ticket = response.body()?.licenseAuthToken
                 if (encrypted && ticket.isNullOrBlank()) continue
-                score(candidate.preset.orEmpty(), -1)
+                if (updateLocalCache) score(candidate.preset.orEmpty(), -1)
                 val stream = PlayableStream(
                     url = url,
+                    preset = candidate.preset,
                     hls = candidate.format.protocol != "progressive",
                     licenseUri = ticket?.let { "$LICENSE_HOST/playback/widevine?license_token=$it" }
                         .takeIf { encrypted },
@@ -516,10 +541,10 @@ class MusicRepository @Inject constructor(
                     "fresh ${track.id} ${url.substringBefore('?')}",
                 )
                 // Encrypted streams carry a one-shot ticket, so they skip the caches.
-                if (!stream.isDrm) rememberStream(track.id, stream)
+                if (!stream.isDrm && updateLocalCache) rememberStream(track.id, stream)
                 return StreamLookup.Ready(stream)
             }
-            score(candidate.preset.orEmpty(), +1)
+            if (updateLocalCache) score(candidate.preset.orEmpty(), +1)
         }
         if (transientFailure) return StreamLookup.RetryLater
         eventLog.diagnostic(DiagnosticEvent.NO_PLAYABLE_STREAM)
@@ -547,10 +572,10 @@ class MusicRepository @Inject constructor(
      * carry a short-lived `track_authorization`, and api-v2 hands out the same signed URL for the
      * same transcoding otherwise.
      */
-    suspend fun refreshStream(track: Track): PlayableStream? = withContext(Dispatchers.IO) {
-        forgetStream(track.id)
+    suspend fun refreshStream(track: Track, replacing: PlayableStream? = null): PlayableStream? = withContext(Dispatchers.IO) {
+        if (replacing == null) forgetStream(track.id)
         val fresh = runCatching { api.track(track.id) }.getOrNull()
-        (fetchStream(fresh ?: track) as? StreamLookup.Ready)?.stream
+        (fetchStream(fresh ?: track, replacing = replacing) as? StreamLookup.Ready)?.stream
     }
 
     /**
@@ -703,3 +728,22 @@ class MusicRepository @Inject constructor(
         const val REPOST_PAGES = 7
     }
 }
+
+private fun Transcoding.isFullMp3() = format.protocol == "progressive" &&
+    (format.mimeType == null || format.mimeType.substringBefore(';').trim().equals("audio/mpeg", true)) &&
+    snipped != true && !url.contains("/preview/")
+
+internal fun Transcoding.dlnaRank(): Int = when {
+    isFullMp3() -> 0
+    format.protocol == "hls" -> 1
+    format.protocol == "progressive" -> 2
+    else -> 3
+}
+
+// The proxy keeps the original response type and, for HLS, the receiver's segment IDs.
+internal fun Transcoding.matchesStream(stream: PlayableStream): Boolean =
+    (stream.preset == null || preset == stream.preset) && format.protocol == when {
+        stream.isDrm -> "ctr-encrypted-hls"
+        stream.hls -> "hls"
+        else -> "progressive"
+    }

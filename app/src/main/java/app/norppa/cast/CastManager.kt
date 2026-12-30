@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 /** Serialises cast operations; a remote stop marks itself so a receiver 'ended' is not misread. */
 internal class CastOperationLock {
@@ -464,6 +465,9 @@ class CastManager @Inject constructor(
             block(activeSession)
         } catch (error: CancellationException) {
             throw error
+        } catch (error: DlnaControlRejected) {
+            // A renderer can reject a transport action and keep playing the current URI.
+            Log.w("NorppaCast", "Receiver rejected control", error)
         } catch (error: Exception) {
             Log.w("NorppaCast", "Receiver control request failed", error)
             val lastState = _state.value
@@ -560,9 +564,19 @@ class CastManager @Inject constructor(
     private suspend fun discoverDlna(addresses: List<InetAddress>, generation: Long) {
         val locations =
             withContext(Dispatchers.IO) {
-                addresses
-                    .filterIsInstance<Inet4Address>()
-                    .flatMap(::searchSsdp)
+                addresses.filterIsInstance<Inet4Address>()
+                    .map { address ->
+                        async {
+                            try {
+                                searchSsdp(address)
+                            } catch (error: java.io.IOException) {
+                                Log.w("NorppaCast", "SSDP unavailable on $address", error)
+                                emptyList()
+                            }
+                        }
+                    }
+                    .awaitAll()
+                    .flatten()
                     .distinct()
                     .take(MAX_DLNA_DEVICES)
             }
@@ -623,10 +637,13 @@ class CastManager @Inject constructor(
         DatagramSocket(null).use { socket ->
             socket.reuseAddress = true
             socket.bind(InetSocketAddress(localAddress, 0))
-            socket.soTimeout = SSDP_TIMEOUT_MS
+            val start = TimeSource.Monotonic.markNow()
             repeat(2) { requests.forEach { bytes -> socket.send(DatagramPacket(bytes, bytes.size, target)) } }
-            while (true) {
-                val buffer = ByteArray(65_507)
+            val buffer = ByteArray(65_507)
+            while (locations.size < MAX_DLNA_DEVICES) {
+                val remaining = SSDP_TIMEOUT_MS - start.elapsedNow().inWholeMilliseconds
+                if (remaining <= 0) break
+                socket.soTimeout = remaining.toInt()
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     socket.receive(packet)
@@ -651,6 +668,7 @@ class CastManager @Inject constructor(
             listOf(
                 "urn:schemas-upnp-org:device:MediaRenderer:1",
                 "urn:schemas-upnp-org:device:ZonePlayer:1",
+                "urn:schemas-upnp-org:service:AVTransport:1",
             )
     }
 }

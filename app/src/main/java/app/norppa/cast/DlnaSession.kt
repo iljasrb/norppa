@@ -2,6 +2,7 @@ package app.norppa.cast
 
 import android.util.Log
 import android.util.Xml
+import app.norppa.data.remote.attempt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -10,6 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,30 +51,95 @@ internal suspend fun fetchDlnaDescriptor(location: String): DlnaDescriptor =
             val locationUri = validatedLocalHttpUri(location)
             val response = localHttpRequest(locationUri, "GET")
             check(response.status in 200..299) { "DLNA descriptor fetch failed with HTTP ${response.status}" }
-            val document = parseXml(response.body)
-            val device = document.elements("device").firstOrNull() ?: error("Missing DLNA device")
-            val isSonos = device.text("manufacturer")?.contains("Sonos", ignoreCase = true) == true
-            // Sonos friendlyName is "<ip> - <model> - RINCON_…"; roomName is what users recognize.
-            val name =
-                device.text("roomName")?.trim()?.takeIf { isSonos && it.isNotEmpty() }
-                    ?: device.text("friendlyName")?.trim()?.takeIf(String::isNotEmpty)
-                    ?: error("Missing DLNA name")
-            val id = device.text("UDN")?.trim()?.takeIf(String::isNotEmpty) ?: locationUri.toString()
-            val services = document.elements("service")
-            val avTransport =
-                services.firstOrNull { it.text("serviceType")?.contains(":AVTransport:") == true }
-                    ?: error("Missing AVTransport service")
-            val renderingControl = services.firstOrNull { it.text("serviceType")?.contains(":RenderingControl:") == true }
-            val avTransportType = requireNotNull(avTransport.text("serviceType"))
-            val avTransportUrl = resolveLocalControlUrl(locationUri, requireNotNull(avTransport.text("controlURL")))
-            val renderingType = renderingControl?.text("serviceType")
-            val renderingUrl = renderingControl?.text("controlURL")?.let { resolveLocalControlUrl(locationUri, it) }
-            DlnaDescriptor(id, name, avTransportType, avTransportUrl, renderingType, renderingUrl, isSonos)
+            parseDlnaDescriptor(locationUri, parseXml(response.body))
         } catch (error: Exception) {
             Log.w("NorppaCast", "fetchDlnaDescriptor failed: ${error.message}")
             throw error
         }
     }
+
+internal fun parseDlnaDescriptor(location: URI, document: Document): DlnaDescriptor {
+    val root = document.documentElement
+    val devices = document.elements("device")
+    val parent = devices.firstOrNull() ?: error("Missing DLNA device")
+    fun Element.service(name: String) = children("serviceList").flatMap { it.children("service") }
+        .firstOrNull { it.field("serviceType")?.contains(":$name:") == true }
+
+    // Bridges can expose a server and a renderer with separate transport controls.
+    val device = devices.firstOrNull {
+        it.field("deviceType")?.contains(":MediaRenderer:") == true && it.service("AVTransport") != null
+    } ?: devices.firstOrNull { it.service("AVTransport") != null } ?: error("Missing AVTransport service")
+    val sonos = parent.field("manufacturer")?.contains("Sonos", true) == true
+    val identity = if (sonos) parent else device
+    val name = identity.field("roomName")?.takeIf { sonos }
+        ?: identity.field("friendlyName") ?: parent.field("friendlyName") ?: error("Missing DLNA name")
+    val base = root.field("URLBase")?.let { validatedLocalHttpUri(location.resolve(it).toString()) } ?: location
+    val transport = requireNotNull(device.service("AVTransport"))
+    val rendering = device.service("RenderingControl")
+    return DlnaDescriptor(
+        identity.field("UDN") ?: parent.field("UDN") ?: location.toString(),
+        name,
+        requireNotNull(transport.field("serviceType")),
+        resolveLocalControlUrl(base, requireNotNull(transport.field("controlURL"))),
+        rendering?.field("serviceType"),
+        rendering?.field("controlURL")?.let { resolveLocalControlUrl(base, it) },
+        sonos,
+    )
+}
+
+private fun Element.children(name: String): List<Element> =
+    (0 until childNodes.length).mapNotNull { childNodes.item(it) as? Element }
+        .filter { (it.localName ?: it.nodeName) == name }
+
+private fun Element.field(name: String) = children(name).firstOrNull()?.textContent?.trim()?.takeIf(String::isNotEmpty)
+
+internal fun dlnaMetadata(mediaUrl: String, media: CastMedia): String = buildString {
+    append("""<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="0" restricted="1">""")
+    append("<dc:title>${xmlEscape(media.title)}</dc:title>")
+    media.artist?.let {
+        append("<dc:creator>${xmlEscape(it)}</dc:creator>")
+        append("<upnp:artist>${xmlEscape(it)}</upnp:artist>")
+    }
+    append("<upnp:class>object.item.audioItem.musicTrack</upnp:class>")
+    media.artworkUrl?.let { append("<upnp:albumArtURI>${xmlEscape(it)}</upnp:albumArtURI>") }
+    val mime = xmlEscape(media.mimeType.substringBefore(';').trim())
+    append("""<res protocolInfo="http-get:*:$mime:*" """)
+    // Sonos treats an explicit zero duration as an endless track.
+    if (media.durationMs >= 1000L) append("""duration="${formatDlnaTime(media.durationMs)}" """)
+    append(">${xmlEscape(mediaUrl)}</res></item></DIDL-Lite>")
+}
+
+internal class DlnaControlRejected(action: String, status: Int) :
+    IllegalStateException("SOAP $action rejected with HTTP $status")
+
+internal fun CastSessionState.dlnaEnded(
+    stopped: Boolean,
+    status: String?,
+    position: Long,
+    duration: Long,
+    lastPlaying: Long?,
+    interval: Long,
+): Boolean {
+    if (!stopped || status.equals("ERROR_OCCURRED", true)) return false
+    if (hasEnded) return true
+    if (duration <= 0L) return isPlaying && (lastPlaying ?: 0L) > 0L && status.equals("OK", true)
+    return castPlaybackEndedNearDuration(isPlaying, stopped, position, duration, lastPlaying ?: position, interval)
+}
+
+internal suspend fun startDlnaPlayback(
+    positionMs: Long,
+    autoplay: Boolean,
+    seek: suspend (Long) -> Unit,
+    play: suspend () -> Unit,
+): Long {
+    // Some renderers only support Seek in PLAYING. Never start a paused handoff to seek.
+    var positioned = positionMs <= 0L || attempt { seek(positionMs) } != null
+    if (autoplay) {
+        play()
+        if (!positioned) positioned = attempt { seek(positionMs) } != null
+    }
+    return if (positioned) positionMs else 0L
+}
 
 internal class DlnaSession(
     private val scope: CoroutineScope,
@@ -94,6 +161,7 @@ internal class DlnaSession(
     @Volatile private var seekGeneration = 0L
 
     private var restartPending = false
+    private var pendingSeekMs: Long? = null
 
     @Volatile private var stopRequested = false
 
@@ -129,15 +197,7 @@ internal class DlnaSession(
         lastPlayingPositionMs = null
         lastPlayingTrackUri = null
         stopRequested = false
-        val mimeType = media.mimeType.substringBefore(';').trim()
-        // Sonos reports 0:00:00 for a zero duration and then never ends the track, so the attribute is omitted when unknown.
-        val durationAttribute = if (media.durationMs > 0L) " duration=\"${formatDlnaTime(media.durationMs)}\"" else ""
-        val didl =
-            """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="0" restricted="1"><dc:title>${xmlEscape(
-                media.title,
-            )}</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="http-get:*:${xmlEscape(
-                mimeType,
-            )}:*"$durationAttribute>${xmlEscape(mediaUrl)}</res></item></DIDL-Lite>"""
+        val didl = dlnaMetadata(mediaUrl, media)
         val setUriResult =
             runCatching {
                 soap(
@@ -163,16 +223,15 @@ internal class DlnaSession(
         }
         Log.d("NorppaCast", "SetAVTransportURI done")
         normalizeSonosPlayMode()
-        if (positionMs > 0L) {
-            seekTo(positionMs)
-        }
-        if (autoplay) play()
+        pendingSeekMs = null
+        val startPosition = startDlnaPlayback(positionMs, autoplay, ::seekTo, ::play)
+        if (!autoplay && positionMs > 0L && startPosition == 0L) pendingSeekMs = positionMs
         _state.value =
             CastSessionState(
                 connected = true,
                 isPlaying = autoplay,
                 isBuffering = autoplay,
-                positionMs = positionMs,
+                positionMs = startPosition,
                 durationMs = media.durationMs,
                 volume = readVolume(logFailure = false) ?: _state.value.volume,
                 mediaGeneration = mediaGeneration,
@@ -209,6 +268,8 @@ internal class DlnaSession(
                 "<InstanceID>0</InstanceID><Speed>1</Speed>",
                 logFailure = false,
             )
+            pendingSeekMs?.let { target -> attempt { seekTo(target) } }
+            _state.update { it.copy(isPlaying = true, isBuffering = true, hasEnded = false) }
             Unit
         }
 
@@ -216,6 +277,7 @@ internal class DlnaSession(
         withContext(Dispatchers.IO) {
             Log.d("NorppaCast", "pause")
             soap(descriptor.avTransportUrl, descriptor.avTransportType, "Pause", "<InstanceID>0</InstanceID>", logFailure = false)
+            _state.update { it.copy(isPlaying = false, isBuffering = false) }
             Unit
         }
 
@@ -223,6 +285,7 @@ internal class DlnaSession(
         withContext(Dispatchers.IO) {
             Log.d("NorppaCast", "seekTo positionMs=$positionMs")
             synchronized(seekLock) {
+                pendingSeekMs = null
                 seekGeneration++
                 restartPending = false
                 lastPlayingPositionMs = null
@@ -234,6 +297,7 @@ internal class DlnaSession(
                     "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>${formatDlnaTime(positionMs)}</Target>",
                     logFailure = false,
                 )
+                _state.update { it.copy(positionMs = positionMs, hasEnded = false) }
             }
             Unit
         }
@@ -275,15 +339,9 @@ internal class DlnaSession(
         synchronized(seekLock) {
             val pollIntervalMs = lastPoll?.elapsedNow()?.inWholeMilliseconds?.coerceAtLeast(POLL_INTERVAL_MS) ?: POLL_INTERVAL_MS
             lastPoll = TimeSource.Monotonic.markNow()
+            val current = _state.value
             val pollGeneration = mediaGeneration
             val pollSeekGeneration = seekGeneration
-            val position =
-                soap(
-                    descriptor.avTransportUrl,
-                    descriptor.avTransportType,
-                    "GetPositionInfo",
-                    "<InstanceID>0</InstanceID>",
-                )
             val transport =
                 soap(
                     descriptor.avTransportUrl,
@@ -291,14 +349,20 @@ internal class DlnaSession(
                     "GetTransportInfo",
                     "<InstanceID>0</InstanceID>",
                 )
-            if (pollGeneration != mediaGeneration || pollSeekGeneration != seekGeneration) return@synchronized
-            val current = _state.value
-            val positionMs = position.text("RelTime")?.let(::parseDlnaTime) ?: current.positionMs
-            val durationMs = position.text("TrackDuration")?.let(::parseDlnaTime)?.takeIf { it > 0L } ?: current.durationMs
-            val trackUri = position.text("TrackURI")
             val transportState = transport.text("CurrentTransportState")
+            val stopped = transportState == "STOPPED" || transportState == "NO_MEDIA_PRESENT"
+            // Some devices discard position data as soon as the track ends.
+            val position = if (transportState == "NO_MEDIA_PRESENT") null else try {
+                soap(descriptor.avTransportUrl, descriptor.avTransportType, "GetPositionInfo", "<InstanceID>0</InstanceID>")
+            } catch (error: Exception) {
+                if (!stopped) throw error
+                null
+            }
+            if (pollGeneration != mediaGeneration || pollSeekGeneration != seekGeneration) return@synchronized
+            val positionMs = position?.text("RelTime")?.let(::parseDlnaTime) ?: current.positionMs
+            val durationMs = position?.text("TrackDuration")?.let(::parseDlnaTime)?.takeIf { it > 0L } ?: current.durationMs
+            val trackUri = position?.text("TrackURI")
             val transportStatus = transport.text("CurrentTransportStatus")
-            val transportOk = transportStatus.equals("OK", ignoreCase = true)
             val volume =
                 if (lastVolumePoll?.elapsedNow()?.inWholeMilliseconds?.let { it >= VOLUME_POLL_INTERVAL_MS } != false) {
                     lastVolumePoll = TimeSource.Monotonic.markNow()
@@ -348,9 +412,6 @@ internal class DlnaSession(
                 lastPlayingPositionMs = positionMs
                 lastPlayingTrackUri = trackUri
             }
-            val endedWithoutDuration =
-                durationMs <= 0L && wasPlaying && transportState == "STOPPED" &&
-                    (lastPlayingPositionMs ?: 0L) > 0L && transportOk
             val updated =
                 CastSessionState(
                     connected = true,
@@ -359,21 +420,12 @@ internal class DlnaSession(
                     positionMs = positionMs,
                     durationMs = durationMs,
                     volume = volume,
-                    hasEnded =
-                        !stopRequested && (
-                            (current.hasEnded && transportState == "STOPPED") ||
-                                castPlaybackEndedNearDuration(
-                                    current.isPlaying,
-                                    transportState == "STOPPED",
-                                    positionMs,
-                                    durationMs,
-                                    lastPlayingPositionMs = lastPlayingPositionMs ?: positionMs,
-                                    pollIntervalMs = pollIntervalMs,
-                                ) || endedWithoutDuration || restarted
-                        ),
+                    hasEnded = !stopRequested && (restarted || current.dlnaEnded(
+                        stopped, transportStatus, positionMs, durationMs, lastPlayingPositionMs, pollIntervalMs,
+                    )),
                     mediaGeneration = pollGeneration,
                 )
-            _state.value = updated
+            if (!_state.compareAndSet(current, updated)) return@synchronized
             if (isPlaying != current.isPlaying || isBuffering != current.isBuffering || positionMs != current.positionMs) {
                 Log.d("NorppaCast", "poll state=$transportState pos=$positionMs dur=$durationMs ended=${updated.hasEnded}")
             }
@@ -446,7 +498,11 @@ internal class DlnaSession(
                 throw error
             }
         if (response.status !in 200..299) {
-            val error = IllegalStateException("SOAP $action failed with HTTP ${response.status}")
+            val error = if (response.status == 500 && action in setOf("Seek", "Pause")) {
+                DlnaControlRejected(action, response.status)
+            } else {
+                IllegalStateException("SOAP $action failed with HTTP ${response.status}")
+            }
             if (logFailure) {
                 Log.w("NorppaCast", "SOAP $action request failed: ${error.message}", error)
             }
@@ -666,13 +722,7 @@ private fun Document.elements(localName: String): List<Element> {
     return (0 until nodes.length).mapNotNull { nodes.item(it) as? Element }
 }
 
-private fun Element.text(localName: String): String? {
-    val namespaced = getElementsByTagNameNS("*", localName)
-    val nodes = if (namespaced.length > 0) namespaced else getElementsByTagName(localName)
-    return nodes.item(0)?.textContent
-}
-
-private fun Document.text(localName: String): String? = elements(localName).firstOrNull()?.textContent
+private fun Document.text(localName: String): String? = elements(localName).firstOrNull()?.textContent?.trim()
 
 private fun xmlEscape(value: String): String =
     buildString(value.length) {

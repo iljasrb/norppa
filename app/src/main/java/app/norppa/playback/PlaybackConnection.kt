@@ -575,7 +575,7 @@ class PlaybackConnection @Inject constructor(
         from: Int,
         skipDrm: Boolean = false,
         proposed: List<Track>? = null,
-        lookup: suspend (Track) -> StreamLookup = music::lookupStream,
+        lookup: suspend (Track) -> StreamLookup = streamLookup(cast.state.value.device?.protocol),
     ): Resolved? {
         val under = generation
         return logicalQueue.resolveAt(
@@ -977,6 +977,12 @@ class PlaybackConnection @Inject constructor(
         }
     }
 
+    private fun streamLookup(protocol: CastProtocol?): suspend (Track) -> StreamLookup =
+        when (protocol) {
+            CastProtocol.DLNA, CastProtocol.SONOS -> music::lookupDlnaStream
+            else -> music::lookupStream
+        }
+
     /** Starts casting the current track to [device]; the local player pauses and stays loaded. */
     fun castTo(device: CastDevice) {
         mainScope.launch {
@@ -994,7 +1000,7 @@ class PlaybackConnection @Inject constructor(
                 if (alreadyCasting) cast.state.value.isPlaying
                 else controller?.playWhenReady == true
             _state.update { it.copy(preparing = true, message = null) }
-            val stream = withContext(Dispatchers.IO) { music.resolveStream(track) }
+            val stream = (streamLookup(device.protocol)(track) as? StreamLookup.Ready)?.stream
             if (stream == null) {
                 _state.update { it.copy(preparing = false) }
                 showMessage("Couldn't find a playable stream")
@@ -1019,7 +1025,7 @@ class PlaybackConnection @Inject constructor(
                     position,
                     autoplay,
                     1f,
-                    refresh = { music.refreshStream(track)?.url },
+                    refresh = { music.refreshStream(track, replacing = stream)?.url },
                 )
             _state.update { it.copy(preparing = false) }
             Log.d("NorppaCast", "PlaybackConnection: castTo result ok=$ok")
@@ -1048,7 +1054,7 @@ class PlaybackConnection @Inject constructor(
                     positionMs,
                     autoplay,
                     1f,
-                    refresh = { music.refreshStream(track)?.url },
+                    refresh = { music.refreshStream(track, replacing = stream)?.url },
                 )
             if (!ok) showMessage("Couldn't cast “${track.title}”")
         }

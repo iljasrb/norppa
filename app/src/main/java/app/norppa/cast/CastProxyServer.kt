@@ -60,7 +60,8 @@ internal class CastProxyServer(
     ) {
         val token =
             ByteArray(24).also(SecureRandom()::nextBytes)
-                .let(Base64.getUrlEncoder().withoutPadding()::encodeToString)
+                .let(Base64.getUrlEncoder().withoutPadding()::encodeToString) +
+                if (media.hls) ".m3u8" else ".mp3"
 
         val hls = media.hls
         @Volatile var upstreamUrl: String = validatedStreamUrl(media.streamUrl)
@@ -438,7 +439,7 @@ internal class CastProxyServer(
                 if (index >= 0 && index < freshManifest.size) stream.urlIds[id] = freshManifest[index]
             }
         stream.lastManifest = ManifestInfo(freshUrl, freshManifest)
-        return freshManifest[failedIndex]
+        return freshManifest.getOrNull(failedIndex)
     }
 
     /** Fetches a manifest (following one level of variant playlists) and lists its URIs in order. */
@@ -488,7 +489,7 @@ internal class CastProxyServer(
                 append("Access-Control-Allow-Origin: *\r\n")
                 append("Connection: close\r\n")
                 append("transferMode.dlna.org: Streaming\r\n")
-                append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n")
+                append("contentFeatures.dlna.org: DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n")
                 append("\r\n")
             }.toByteArray(Charsets.US_ASCII),
         )
