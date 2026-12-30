@@ -141,7 +141,7 @@ internal fun PlaybackSettingsScreen(
             SettingSwitch(
                 title = "Autoplay similar tracks",
                 icon = Icons.Filled.Radio,
-                description = "When you pick a single track from search or a feed.",
+                description = "For single tracks from search or feeds.",
                 checked = stationMode,
                 onCheckedChange = viewModel::setStationMode,
             )
@@ -177,7 +177,6 @@ internal fun PlayerSettingsScreen(
             val feedback by viewModel.haptics.collectAsStateWithLifecycle()
             SettingSwitch(
                 title = "Haptic feedback",
-                description = "Vary touch feedback by action on supported phones.",
                 icon = Icons.Filled.Vibration,
                 checked = feedback,
                 onCheckedChange = viewModel::setHaptics,
@@ -189,7 +188,7 @@ internal fun PlayerSettingsScreen(
                 onCheckedChange = viewModel::setCoverColour,
             )
             SettingSwitch(
-                title = "Blurred cover in the background",
+                title = "Blurred cover background",
                 icon = Icons.Filled.BlurOn,
                 checked = coverBackdrop,
                 onCheckedChange = viewModel::setCoverBackdrop,
@@ -202,9 +201,9 @@ internal fun PlayerSettingsScreen(
                 onCheckedChange = viewModel::setLyrics,
             )
             SettingSwitch(
-                title = "Lyrics word by word",
+                title = "Word-by-word lyrics",
                 icon = Icons.Filled.Mic,
-                description = "Where there are any. Also sends the album and length, to betterlyrics.org.",
+                description = "Sends artist, title, album and duration to betterlyrics.org.",
                 checked = wordLyrics,
                 onCheckedChange = viewModel::setWordLyrics,
                 enabled = lyrics,
@@ -216,9 +215,8 @@ internal fun PlayerSettingsScreen(
                 onCheckedChange = viewModel::setTimedComments,
             )
             SettingSwitch(
-                title = "Tracklists in mixes",
+                title = "Show current track in mixes",
                 icon = Icons.Filled.FormatListNumbered,
-                description = "Shows which track of a mix is playing.",
                 checked = tracklists,
                 onCheckedChange = viewModel::setTracklists,
             )
@@ -241,13 +239,13 @@ internal fun LibrarySettingsScreen(
             SettingSwitch(
                 title = "History from this device only",
                 icon = Icons.Filled.History,
-                description = "Turn off to load SoundCloud history and report new plays while signed in.",
+                description = "Turn off to sync plays with SoundCloud when signed in.",
                 checked = deviceRecents,
                 onCheckedChange = viewModel::setDeviceRecents,
             )
             if (viewModel.hasAccounts) {
                 SettingSwitch(
-                    title = "Separate downloads for each account",
+                    title = "Separate downloads by account",
                     icon = Icons.Filled.Download,
                     checked = separateDownloads,
                     onCheckedChange = viewModel::setSeparateDownloads,
@@ -402,7 +400,7 @@ private fun LogExportSection(viewModel: SettingsViewModel) {
         SettingLink(
             title = "Export logs",
             icon = Icons.Filled.BugReport,
-            description = "Save a diagnostic summary or choose to include personal data.",
+            description = "Excludes personal data by default.",
             enabled = !exportState.saving,
             onClick = { choosing = true },
         )

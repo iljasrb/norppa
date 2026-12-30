@@ -414,7 +414,12 @@ class MusicRepository @Inject constructor(
      */
     suspend fun resolveStream(track: Track): PlayableStream? = (lookupStream(track) as? StreamLookup.Ready)?.stream
 
+    internal fun canAttempt(track: Track) = !track.isGoPlusLocked ||
+        (track.policy.equals("SNIP", true) && session.accessToken != null)
+
+    // A guest or cached listing may only contain a preview. Ask again using the active account.
     internal suspend fun lookupStream(track: Track): StreamLookup = withContext(Dispatchers.IO) {
+        if (track.isGoPlusLocked && canAttempt(track)) return@withContext freshLookup(track.id)
         val cached = streams[track.id]?.let { entry ->
             if (entry.expiresAt > System.currentTimeMillis()) entry.stream
             else {
@@ -445,7 +450,14 @@ class MusicRepository @Inject constructor(
         mine.await()
     }
 
+    internal suspend fun freshLookup(id: Long): StreamLookup {
+        if (rateLimitedForMs() > 0) return StreamLookup.RetryLater
+        val current = attempt { api.track(id) } ?: return StreamLookup.RetryLater
+        return fetchStream(current)
+    }
+
     private suspend fun fetchStream(track: Track): StreamLookup {
+        if (track.isGoPlusLocked) return StreamLookup.Unavailable
         val candidates = track.media?.transcodings.orEmpty()
             // Go+ is decided by the server, not by us: a non-entitled account is only ever offered a
             // "snipped" ~30 s rendition, so those are dropped here rather than played as a taster.
@@ -489,9 +501,10 @@ class MusicRepository @Inject constructor(
             }
             val url = response.body()?.url
             if (!url.isNullOrBlank()) {
-                score(candidate.preset.orEmpty(), -1)
                 val encrypted = candidate.format.protocol == "ctr-encrypted-hls"
                 val ticket = response.body()?.licenseAuthToken
+                if (encrypted && ticket.isNullOrBlank()) continue
+                score(candidate.preset.orEmpty(), -1)
                 val stream = PlayableStream(
                     url = url,
                     hls = candidate.format.protocol != "progressive",

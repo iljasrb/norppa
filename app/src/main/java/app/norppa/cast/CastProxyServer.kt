@@ -54,7 +54,7 @@ internal class CastProxyServer(
     private data class ManifestInfo(val sourceUrl: String, val uris: List<String>)
 
     private class Stream(
-        val media: CastMedia,
+        media: CastMedia,
         /** Re-resolves this track's stream when its signed URL expires; null disables retry. */
         val refresh: (suspend () -> String?)?,
     ) {
@@ -62,6 +62,7 @@ internal class CastProxyServer(
             ByteArray(24).also(SecureRandom()::nextBytes)
                 .let(Base64.getUrlEncoder().withoutPadding()::encodeToString)
 
+        val hls = media.hls
         @Volatile var upstreamUrl: String = validatedStreamUrl(media.streamUrl)
 
         @Volatile var active = true
@@ -270,7 +271,7 @@ internal class CastProxyServer(
 
     /** The URL handed to the receiver: the manifest for HLS, the file itself for progressive. */
     private fun serveEntry(socket: Socket, stream: Stream, range: String?, head: Boolean) {
-        if (stream.media.hls) {
+        if (stream.hls) {
             serveManifest(socket, stream, stream.upstreamUrl, head, allowRefresh = true)
         } else {
             serveFetched(socket, stream, stream.upstreamUrl, range, head, allowRefresh = true)
@@ -495,54 +496,9 @@ internal class CastProxyServer(
         output.flush()
     }
 
-    /**
-     * Rewrites every URI in an m3u8 — segment lines, variant playlist lines and `URI="..."`
-     * attributes (keys, maps, alternative renditions) — through [map], which receives the
-     * absolute upstream URL and returns what the receiver should see.
-     */
-    private fun rewriteManifest(text: String, baseUrl: String, map: (String) -> String): String {
-        val base = URI(baseUrl)
-        val resolve: (String) -> String = { raw ->
-            runCatching { base.resolve(raw.trim()).toString() }.getOrDefault(raw.trim())
-        }
-        val out = StringBuilder(text.length + 256)
-        val lines = text.split('\n')
-        lines.forEachIndexed { index, line ->
-            val trimmed = line.trim()
-            when {
-                trimmed.isEmpty() -> out.append(line)
-                trimmed.startsWith("#") -> {
-                    val uriRegex = Regex("""URI="([^"]*)"""")
-                    val replaced = uriRegex.replace(line) { match ->
-                        val absolute = resolve(match.groupValues[1])
-                        "URI=\"${map(absolute)}\""
-                    }
-                    out.append(replaced)
-                }
-                else -> out.append(map(resolve(trimmed)))
-            }
-            if (index < lines.lastIndex) out.append('\n')
-        }
-        return out.toString()
-    }
-
-    /** The ordered absolute URIs of a manifest, without rewriting. */
-    private fun manifestUris(text: String, baseUrl: String): List<String> {
-        val base = URI(baseUrl)
-        val uris = mutableListOf<String>()
-        text.split('\n').forEach { line ->
-            val trimmed = line.trim()
-            when {
-                trimmed.isEmpty() -> Unit
-                trimmed.startsWith("#") -> {
-                    Regex("""URI="([^"]*)"""").findAll(line).forEach { match ->
-                        uris.add(runCatching { base.resolve(match.groupValues[1]).toString() }.getOrDefault(match.groupValues[1]))
-                    }
-                }
-                else -> uris.add(runCatching { base.resolve(trimmed).toString() }.getOrDefault(trimmed))
-            }
-        }
-        return uris
+    /** Refresh must count the same network resources as the initial playlist rewrite. */
+    private fun manifestUris(text: String, baseUrl: String): List<String> = buildList {
+        rewriteManifest(text, baseUrl) { url -> add(url); url }
     }
 
     private fun proxyFetchUrl(stream: Stream, absoluteUpstreamUrl: String): String {
@@ -678,4 +634,37 @@ private fun readAsciiLine(input: BufferedInputStream, maxLength: Int): String? {
         bytes += value.toByte()
     }
     return null
+}
+
+/**
+ * Rewrites every URI in an m3u8 — segment lines, variant playlist lines and `URI="..."`
+ * attributes (keys, maps, alternative renditions) — through [map], which receives the
+ * absolute upstream URL and returns what the receiver should see.
+ */
+internal fun rewriteManifest(text: String, baseUrl: String, map: (String) -> String): String {
+    val base = URI(baseUrl)
+    val resolve: (String) -> String = { raw ->
+        runCatching { base.resolve(raw.trim()).toString() }.getOrDefault(raw.trim())
+    }
+    val out = StringBuilder(text.length + 256)
+    val lines = text.split('\n')
+    lines.forEachIndexed { index, line ->
+        val trimmed = line.trim()
+        when {
+            trimmed.isEmpty() -> out.append(line)
+            trimmed.startsWith("#") -> {
+                val uriRegex = Regex("""URI="([^"]*)"""")
+                val replaced = uriRegex.replace(line) { match ->
+                    // Widevine initialization data is embedded, not a network resource.
+                    if (match.groupValues[1].startsWith("data:", true)) return@replace match.value
+                    val absolute = resolve(match.groupValues[1])
+                    "URI=\"${map(absolute)}\""
+                }
+                out.append(replaced)
+            }
+            else -> out.append(map(resolve(trimmed)))
+        }
+        if (index < lines.lastIndex) out.append('\n')
+    }
+    return out.toString()
 }

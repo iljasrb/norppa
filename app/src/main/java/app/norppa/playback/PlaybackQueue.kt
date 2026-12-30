@@ -60,6 +60,7 @@ internal class PlaybackQueue {
         lookup: suspend (Track) -> StreamLookup,
         skipDrm: Boolean = false,
         proposed: List<Track>? = null,
+        canAttempt: (Track) -> Boolean = { !it.isGoPlusLocked },
         stillCurrent: () -> Boolean = { true },
         onLicensed: (Track) -> Unit = {},
         onRemoved: () -> Unit = {},
@@ -68,7 +69,7 @@ internal class PlaybackQueue {
         var scanned = 0
         while (scanned < MAX_LOOKAHEAD) {
             val track = (proposed ?: tracks).getOrNull(at) ?: break
-            if (!track.isGoPlusLocked) {
+            if (canAttempt(track)) {
                 scanned++
                 // The repository checks downloaded files before enforcing the network quota.
                 val result = lookup(track)
@@ -105,6 +106,8 @@ internal class PlaybackQueue {
     }
 
     fun shuffleUpcoming() = replace(entries.take(index + 1) + entries.drop(index + 1).shuffled())
+
+    fun appendTracks(list: List<Track>) = replace(entries + list.map { QueueEntry(it) })
 
     fun appendRecommendations(list: List<Track>) =
         replace(entries + list.map { QueueEntry(it, automatic = true) })

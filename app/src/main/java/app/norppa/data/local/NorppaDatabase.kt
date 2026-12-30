@@ -304,6 +304,9 @@ interface NorppaDb {
     @Query("SELECT * FROM track_cache WHERE id IN (:ids)")
     suspend fun tracks(ids: List<Long>): List<TrackEntity>
 
+    @Query("SELECT trackId FROM play_history WHERE owner = :owner UNION SELECT trackId FROM liked_track WHERE owner = :owner")
+    suspend fun familiarTrackIds(owner: Long): List<Long>
+
     /** Everything that says something about the listener's taste: what they liked and what they played, latest first. */
     @Query(
         "SELECT t.* FROM track_cache t JOIN (" +

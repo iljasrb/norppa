@@ -241,7 +241,9 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun download(track: Track) {
-        viewModelScope.launch { downloads.download(track) }
+        viewModelScope.launch {
+            if (!downloads.download(track)) playback.showMessage("Couldn’t save this track for offline playback")
+        }
     }
 
     fun removeDownload(trackId: Long) = downloads.remove(trackId)

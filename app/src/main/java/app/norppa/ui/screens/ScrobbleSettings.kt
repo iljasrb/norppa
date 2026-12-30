@@ -39,14 +39,14 @@ internal fun ScrobbleSettings(viewModel: ScrobblingViewModel, enabled: Boolean) 
     SettingsGroup("Artist and title") {
         SettingSwitch(
             title = "Smart scrobbling",
-            description = "Tidy up names, and check unclear ones with MusicBrainz.",
+            description = "Checks unclear names with MusicBrainz.",
             checked = smartScrobble,
             onCheckedChange = viewModel::setSmartScrobble,
             enabled = enabled,
         )
         SettingSwitch(
             title = "Credit the remixer",
-            description = "Scrobble edits and remixes under whoever made them.",
+            description = "Applies to edits and remixes.",
             checked = useVersionArtist,
             onCheckedChange = viewModel::setUseVersionArtist,
             enabled = enabled && smartScrobble,
@@ -60,7 +60,7 @@ internal fun ScrobbleSettings(viewModel: ScrobblingViewModel, enabled: Boolean) 
         )
         SettingSwitch(
             title = "Scrobble the tracks in a mix",
-            description = "Instead of the mix itself, when its description has a tracklist with times.",
+            description = "Requires timestamps in the mix description.",
             checked = chapters,
             onCheckedChange = viewModel::setScrobbleChapters,
             enabled = enabled,

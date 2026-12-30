@@ -34,22 +34,37 @@ private val creditSeparator = Regex("""(?i)\s+(?:feat\.?|ft\.?|featuring|x|&)\s+
 
 private fun credits(name: String) = creditSeparator.split(name).map(Text::fold).filter { it.isNotBlank() }
 
-/** Of what the search found, the words that belong to this recording and not to another version of it. */
+private val uploadSuffix = Regex(
+    """(?i)\s*[\[(](?:official (?:music )?(?:audio|video)|lyrics?|lyric video|(?:feat\.?|ft\.?|featuring)\s+[^\])]+)[\])]\s*$"""
+)
+
+private fun recordingTitle(title: String) = title.replace(uploadSuffix, "").trim()
+
+/** Keep version labels and require a matching credit even for a close spelling. */
 internal fun bestLyrics(found: List<LrcLibEntry>, artist: String, title: String, durationMs: Long): String? {
-    val wantedTitle = Text.fold(title)
+    val wantedTitle = Text.fold(recordingTitle(title))
     val wantedArtist = Text.fold(artist)
+    if (wantedTitle.isBlank() || wantedArtist.isBlank()) return null
     val acts = credits(artist)
-    fun off(entry: LrcLibEntry) = abs((entry.duration ?: 0.0) * 1_000 - durationMs)
-    return found.filter { entry ->
-        val by = Text.fold(entry.artistName.orEmpty())
-        !entry.instrumental && !entry.syncedLyrics.isNullOrBlank() &&
-            Text.fold(entry.trackName.orEmpty()) == wantedTitle &&
-            by.isNotEmpty() && wantedArtist.isNotEmpty() &&
-            (by == wantedArtist || by in acts || wantedArtist in credits(entry.artistName.orEmpty())) &&
-            // Lines timed for another edit would run away from the song.
-            off(entry) <= MAX_OFF_MS
-    }.minWithOrNull(compareBy<LrcLibEntry> { Text.fold(it.artistName.orEmpty()) != wantedArtist }
-        .thenBy(::off))?.syncedLyrics
+    data class Match(val lyrics: String, val distance: Int, val partialCredit: Boolean, val off: Double)
+    return found.mapNotNull { entry ->
+        val lyrics = entry.syncedLyrics?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val off = abs((entry.duration ?: 0.0) * 1_000 - durationMs)
+        if (entry.instrumental || !off.isFinite() || off > MAX_OFF_MS) return@mapNotNull null
+        val name = entry.artistName.orEmpty()
+        val by = Text.fold(name)
+        if (by.isEmpty() || (by != wantedArtist && by !in acts && wantedArtist !in credits(name))) {
+            return@mapNotNull null
+        }
+        val candidate = Text.fold(recordingTitle(entry.trackName.orEmpty()))
+        val distance = when {
+            candidate == wantedTitle -> 0
+            wantedTitle.length !in 8..160 || abs(candidate.length - wantedTitle.length) > 2 -> return@mapNotNull null
+            else -> Text.levenshtein(candidate, wantedTitle)
+        }
+        if (distance > minOf(2, wantedTitle.length / 8)) return@mapNotNull null
+        Match(lyrics, distance, by != wantedArtist, off)
+    }.minWithOrNull(compareBy<Match> { it.distance }.thenBy { it.partialCredit }.thenBy { it.off })?.lyrics
 }
 
 private const val MAX_OFF_MS = 3_000.0
@@ -89,8 +104,7 @@ class LyricsRepository @Inject constructor(
             if (words == null && cached != null) return@withContext cached
             val lrc = words?.takeIf { it.isNotBlank() && parseLrc(it)?.byWord == true }
                 ?: kept?.lrc?.takeIf { cached != null }
-                ?: bestLyrics(attempt { search(artist, title) } ?: return@withContext null,
-                    artist, title, durationMs).orEmpty()
+                ?: (attempt { findLines(artist, title, durationMs) } ?: return@withContext null)
             if (words != null) attempt { db.putLyrics(LyricsEntity(trackId, key, lrc, now)) }
             parseLrc(lrc)
         }
@@ -125,9 +139,18 @@ class LyricsRepository @Inject constructor(
         .header("User-Agent", "norppa/${BuildConfig.VERSION_NAME} (https://github.com/iljasrb/norppa)")
         .build()
 
-    private suspend fun search(artist: String, title: String): List<LrcLibEntry> {
+    private suspend fun findLines(artist: String, title: String, durationMs: Long): String {
+        bestLyrics(search(artist, title), artist, title, durationMs)?.let { return it }
+        // A strict title query cannot return misspellings. Limit the retry to the primary act.
+        val primary = creditSeparator.split(artist, limit = 2).first().trim()
+        val cleaned = recordingTitle(title)
+        val retry = search(primary, cleaned.takeIf { it != title || primary != artist })
+        return bestLyrics(retry, artist, title, durationMs).orEmpty()
+    }
+
+    private suspend fun search(artist: String, title: String?): List<LrcLibEntry> {
         val url = "https://lrclib.net/api/search".toHttpUrl().newBuilder()
-            .addQueryParameter("track_name", title)
+            .apply { if (!title.isNullOrBlank()) addQueryParameter("track_name", title) }
             .addQueryParameter("artist_name", artist)
             .build()
         return client.newCall(request(url)).await().use { response ->

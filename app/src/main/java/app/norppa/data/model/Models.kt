@@ -130,6 +130,12 @@ data class Track(
     val isGoPlusLocked: Boolean get() = policy.equals("SNIP", true) || policy.equals("BLOCK", true)
     val isDrm: Boolean
         get() = media?.transcodings?.any { it.format.protocol?.contains("encrypted") == true } == true
+    /** Unknown metadata is resolved at download time. A preview never counts as a clear alternative. */
+    val requiresOnlineLicense: Boolean
+        get() = isDrm && media?.transcodings.orEmpty().none {
+            it.snipped != true && !it.url.contains("/preview/") &&
+                (it.format.protocol == "hls" || it.format.protocol == "progressive")
+        }
     val artist: String get() = user?.username ?: ""
 }
 

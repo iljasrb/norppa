@@ -13,6 +13,7 @@ internal data class CastSessionState(
     val durationMs: Long = 0L,
     val volume: Float = 1f,
     val hasEnded: Boolean = false,
+    val licensedLoadFailed: Boolean = false,
     val mediaGeneration: Long = 0L,
 )
 

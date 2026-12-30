@@ -14,6 +14,13 @@ class PlaylistOrderTest {
         assertNull(checkedPlaylistOrder(current, current, listOf(2L, 1L, 1L)))
     }
 
+    @Test fun longDragPreservesHiddenSlots() {
+        val all = listOf(1L, 9L, 2L, 3L, 4L)
+        val visible = listOf(1L, 2L, 3L, 4L)
+        assertEquals(listOf(2L, 9L, 3L, 4L, 1L), movedTrackIds(all, visible, 0, 3))
+        assertEquals(listOf(4L, 9L, 1L, 2L, 3L), movedTrackIds(all, visible, 3, -3))
+    }
+
     @Test fun hiddenTracksAndDuplicatesStayInThePlaylist() {
         val all = listOf(1L, 9L, 2L, 1L)
         val rows = listOf(1L, 2L, 1L)

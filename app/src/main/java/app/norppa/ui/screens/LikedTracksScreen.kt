@@ -193,6 +193,7 @@ fun LikedTracksScreen(
             else -> itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
                 TrackRow(
                     track = track,
+                    plays = false,
                     modifier = itemMotion(),
                     isCurrent = playbackState.current?.id == track.id,
                     isPlaying = playbackState.isPlaying,

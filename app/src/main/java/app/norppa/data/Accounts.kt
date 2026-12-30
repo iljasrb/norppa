@@ -34,6 +34,7 @@ class Accounts @Inject constructor(
     private val webBridge: WebBridge,
     private val searches: SearchHistoryStore,
     private val lastPlayed: LastPlayedStore,
+    private val dailyPick: DailyPick,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val lock = Mutex()
@@ -79,6 +80,7 @@ class Accounts @Inject constructor(
             db.deleteBlocks(profile)
             searches.erase(profile)
             lastPlayed.erase(profile)
+            dailyPick.erase(profile)
         }
     }
 }

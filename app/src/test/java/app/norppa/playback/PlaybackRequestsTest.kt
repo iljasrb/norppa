@@ -1,5 +1,8 @@
 package app.norppa.playback
 
+import app.norppa.data.model.Format
+import app.norppa.data.model.Media
+import app.norppa.data.model.Transcoding
 import app.norppa.data.model.Track
 import app.norppa.data.repo.PlayableStream
 import app.norppa.data.repo.StreamLookup
@@ -22,6 +25,26 @@ class PlaybackRequestsTest {
         assertEquals(StreamLookup.RetryLater, streamBeforeNetwork(track, null, null, limited = true))
         assertEquals(StreamLookup.Unavailable, streamBeforeNetwork(track.copy(policy = "SNIP"), ready.stream, null, true))
         assertNull(streamBeforeNetwork(track, null, null, limited = false))
+    }
+
+    @Test fun protectedDownloadsNeedAFullClearAlternative() {
+        val drm = Transcoding(format = Format(protocol = "ctr-encrypted-hls"))
+        val clear = Transcoding(format = Format(protocol = "hls"))
+        fun requiresLicense(vararg sources: Transcoding) = Track(1, media = Media(sources.toList())).requiresOnlineLicense
+        assertTrue(requiresLicense(drm))
+        assertTrue(requiresLicense(drm, clear.copy(snipped = true)))
+        assertTrue(requiresLicense(drm, clear.copy(url = "/preview/track")))
+        assertFalse(requiresLicense(drm, clear))
+        assertFalse(requiresLicense(clear))
+    }
+
+    @Test fun licensedReceiverAndEntitlementChecks() = runBlocking {
+        val licensed = StreamLookup.Ready(PlayableStream("hls", true, "license"))
+        val list = listOf(Track(4, policy = "SNIP"), Track(5))
+        val lookup: suspend (Track) -> StreamLookup = { if (it.id == 4L) licensed else ready }
+        assertEquals(5L, queue.resolveAt(0, lookup, proposed = list)?.track?.id)
+        assertEquals(4L, queue.resolveAt(0, lookup, proposed = list, canAttempt = { true })?.track?.id)
+        assertEquals(5L, queue.resolveAt(0, lookup, skipDrm = true, proposed = list, canAttempt = { true })?.track?.id)
     }
 
     @Test fun delayedTapCannotReplaceNewerSelection() = runBlocking {

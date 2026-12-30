@@ -288,7 +288,7 @@ private val HandleSize = 48.dp
 
 /** The grab handle: the reorder modifier on it is what moves the row, and it says so to a screen reader. */
 @Composable
-private fun ReorderHandle(modifier: Modifier) {
+internal fun ReorderHandle(modifier: Modifier) {
     Box(
         modifier
             .size(HandleSize)

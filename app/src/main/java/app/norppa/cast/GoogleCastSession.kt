@@ -167,7 +167,12 @@ internal fun CastSessionState.withGoogleCastMedia(
         positionMs = positionMs,
         durationMs = durationMs,
         hasEnded = false,
+        licensedLoadFailed = false,
     )
+
+internal fun CastSessionState.licensedFailure() = copy(
+    isPlaying = false, isBuffering = false, hasEnded = true, licensedLoadFailed = true,
+)
 
 internal fun googleCastMediaInformation(
     mediaUrl: String,
@@ -175,6 +180,17 @@ internal fun googleCastMediaInformation(
 ): JsonObject =
     buildJsonObject {
         put("contentId", mediaUrl)
+        // AndroidX DefaultMediaItemConverter's wire format for Google's DRM receiver.
+        media.licenseUri?.let { license ->
+            put("hlsSegmentFormat", "FMP4")
+            put("customData", buildJsonObject {
+                put("exoPlayerConfig", buildJsonObject {
+                    put("withCredentials", false)
+                    put("protectionSystem", "widevine")
+                    put("licenseUrl", license)
+                })
+            })
+        }
         put("streamType", "BUFFERED")
         put("contentType", media.mimeType.substringBefore(';').trim())
         put("duration", media.durationMs / 1000.0)
@@ -224,6 +240,9 @@ internal class GoogleCastSession(
     private var currentLoadRequestId: Int? = null
 
     @Volatile
+    private var licensed = false
+
+    @Volatile
     private var closed = false
 
     override suspend fun load(
@@ -235,6 +254,8 @@ internal class GoogleCastSession(
         mediaGeneration: Long,
     ) = withContext(Dispatchers.IO) {
         check(!closed)
+        currentLoadRequestId = null
+        licensed = media.licenseUri != null
         this@GoogleCastSession.mediaGeneration = mediaGeneration
         if (!::socket.isInitialized) {
             connectSocket()
@@ -283,6 +304,11 @@ internal class GoogleCastSession(
                 put("currentTime", positionMs / 1000.0)
             }
         Log.d("NorppaCast", "LOAD response type=${response.type()}")
+        // A rejected item can be skipped without tearing down the receiver connection.
+        if (licensed && response.type() == "LOAD_FAILED") {
+            _state.value = _state.value.licensedFailure()
+            return@withContext
+        }
         check(response.type() == "MEDIA_STATUS") { "Cast load rejected: ${response.type()}" }
         updateMediaStatus(response, loadedMediaGeneration = mediaGeneration)
         if (pollingJob == null) {
@@ -478,9 +504,12 @@ internal class GoogleCastSession(
 
                     "LOAD_FAILED", "LOAD_CANCELLED" -> {
                         // A superseded load can report failure after replacement playback has started.
-                        Log.d("NorppaCast", "LOAD_FAILED/LOAD_CANCELLED payload=${message.payload}")
                         val requestId = payload["requestId"]?.jsonPrimitive?.intOrNull
-                        if (requestId != null && requestId == currentLoadRequestId) close()
+                        if (requestId != null && requestId == currentLoadRequestId) {
+                            if (licensed && payload.type() == "LOAD_FAILED") {
+                                _state.value = _state.value.licensedFailure()
+                            } else close()
+                        }
                     }
                 }
                 messages.tryEmit(message)
@@ -527,7 +556,7 @@ internal class GoogleCastSession(
         val idleReason = status["idleReason"]?.jsonPrimitive?.contentOrNull
         if (playerState == "IDLE" && idleReason == "ERROR") {
             Log.d("NorppaCast", "receiver reported IDLE/ERROR")
-            close()
+            if (licensed) _state.value = current.licensedFailure() else close()
             return
         }
         val duration =
@@ -604,7 +633,7 @@ internal class GoogleCastSession(
 
     private companion object {
         const val RECEIVER_ID = "receiver-0"
-        const val DEFAULT_MEDIA_RECEIVER_APP_ID = "CC1AD845"
+        const val DEFAULT_MEDIA_RECEIVER_APP_ID = "A12D4273"
         const val CONNECTION_NAMESPACE = "urn:x-cast:com.google.cast.tp.connection"
         const val HEARTBEAT_NAMESPACE = "urn:x-cast:com.google.cast.tp.heartbeat"
         const val RECEIVER_NAMESPACE = "urn:x-cast:com.google.cast.receiver"

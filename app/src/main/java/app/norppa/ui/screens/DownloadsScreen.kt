@@ -10,7 +10,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.Checkbox
+import app.norppa.ui.components.LocalTrackMenu
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -68,6 +70,8 @@ fun DownloadsScreen(
     val playback = LocalPlayback.current
     val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
     val bottom = LocalBottomInset.current
+    val selection = rememberSelection("downloads") { ids -> ids.forEach(viewModel::remove) }
+    val openMenu = LocalTrackMenu.current
     val completed = remember(state.items) { state.items.filter { it.download.state == Download.STATE_COMPLETED } }
     val done = completed.size
     val bytes = remember(completed) { completed.sumOf { it.download.contentLength.coerceAtLeast(0L) } }
@@ -94,8 +98,12 @@ fun DownloadsScreen(
                     append(done).append(" of ").append(state.items.size).append(" ready")
                     if (bytes > 0) append(", ").append(megabytes(bytes)).append(" MB")
                 },
-                onBack = onBack,
-            )
+                onBack = if (selection.editing) selection::finish else onBack,
+            ) {
+                if (state.items.isNotEmpty()) SelectionActions(selection,
+                    visible.mapNotNull { it.download.request.id.toLongOrNull() },
+                    completed.mapNotNull { it.track }, { actions.play(it, 0, false) })
+            }
         }
         item(key = "search") { SearchField(query, "Search downloads", { query = it }) }
         if (visible.isEmpty()) {
@@ -107,6 +115,7 @@ fun DownloadsScreen(
         }
         items(visible, key = { it.download.request.id }) { item ->
             val index = positions[item.download.request.id] ?: -1
+            val id = item.download.request.id.toLongOrNull()
             DownloadRow(
                 item = item,
                 modifier = itemMotion(),
@@ -117,7 +126,10 @@ fun DownloadsScreen(
                 } else {
                     null
                 },
-                onRemove = { viewModel.remove(item.download.request.id.toLongOrNull() ?: 0L) },
+                onRemove = { if (id != null) selection.pending = setOf(id) },
+                checked = if (selection.editing) id in selection.ids else null,
+                onToggle = { if (id != null) selection.toggle(id) },
+                onHold = item.track?.let { { openMenu(it) } },
             )
         }
     }
@@ -127,6 +139,9 @@ fun DownloadsScreen(
 private fun DownloadRow(
     item: DownloadItem,
     onRemove: () -> Unit,
+    checked: Boolean?,
+    onToggle: () -> Unit,
+    onHold: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onPlay: (() -> Unit)? = null,
     isCurrent: Boolean = false,
@@ -141,7 +156,9 @@ private fun DownloadRow(
     Column(
         modifier
             .fillMaxWidth()
-            .then(if (onPlay != null) Modifier.clickable(onClick = onPlay) else Modifier)
+            .combinedClickable(onLongClick = onHold, onClick = {
+                if (checked != null) onToggle() else onPlay?.invoke()
+            })
             .padding(horizontal = Dimens.screenPadding, vertical = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -191,7 +208,8 @@ private fun DownloadRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onRemove) {
+            if (checked != null) Checkbox(checked, onCheckedChange = { onToggle() })
+            else IconButton(onClick = onRemove) {
                 Icon(Icons.Filled.Delete, contentDescription = "Remove download", modifier = Modifier.size(20.dp))
             }
         }

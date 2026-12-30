@@ -643,12 +643,6 @@ fun AppRoot(
                         menuTrack = null
                         playback.addToQueue(target)
                     },
-                    onPlayNow = {
-                        menuTrack = null
-                        // The same decision a row tap makes: with station mode on, this seeds a
-                        // station; with it off, the queue is the one track.
-                        playback.play(listOf(target), 0, asStation = true)
-                    },
                     onStartStation = {
                         menuTrack = null
                         playback.startTrackStation(target)

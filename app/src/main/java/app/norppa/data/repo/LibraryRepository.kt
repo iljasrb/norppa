@@ -429,7 +429,10 @@ class LibraryRepository @Inject constructor(
     }
 
     suspend fun removeFromPlaylist(playlistId: Long, trackId: Long): Boolean =
-        editPlaylistTracks(playlistId) { current -> current.filterNot { it == trackId } }
+        removeFromPlaylist(playlistId, setOf(trackId))
+
+    suspend fun removeFromPlaylist(playlistId: Long, ids: Set<Long>): Boolean =
+        editPlaylistTracks(playlistId) { current -> current.filterNot { it in ids } }
 
     suspend fun addToPlaylist(playlistId: Long, trackIds: List<Long>): Boolean =
         editPlaylistTracks(playlistId) { current -> current + trackIds.filterNot(current::contains).distinct() }

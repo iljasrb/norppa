@@ -90,6 +90,7 @@ fun CollapsingHead(
     onBack: () -> Unit,
     /** Null while there is nothing to play. */
     onPlay: (() -> Unit)?,
+    pinnedActions: @Composable RowScope.() -> Unit = {},
     actions: @Composable RowScope.() -> Unit,
 ) {
     val haptics = rememberHaptics()
@@ -125,6 +126,7 @@ fun CollapsingHead(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).graphicsLayer { alpha = named.value }.clearAndSetSemantics {},
                 )
+                pinnedActions()
                 // Share the trailing slot. An exiting Play button must never be measured
                 // alongside the returning actions, which would push it towards the title.
                 if (state.collapsed) {

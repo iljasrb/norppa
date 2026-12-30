@@ -199,13 +199,14 @@ internal fun TrackActions(
                     downloading -> "Downloading, manage download"
                     cached -> "Saved offline, manage download"
                     canExport -> "Free download"
+                    track.requiresOnlineLicense -> "Offline playback unavailable for licensed tracks"
                     else -> "Download"
                 },
                 onClick = {
                     if (canExport || cached || downloading) downloadMenu = true else onDownload()
                 },
                 selected = cached || downloading,
-                enabled = export == null,
+                enabled = export == null && (cached || downloading || canExport || !track.requiresOnlineLicense),
                 menu = {
                     AppMenu(expanded = downloadMenu, onDismiss = { downloadMenu = false }) {
                         when {
@@ -223,7 +224,7 @@ internal fun TrackActions(
                                     onRemoveDownload()
                                 },
                             )
-                            else -> DropdownMenuItem(
+                            !track.requiresOnlineLicense -> DropdownMenuItem(
                                 text = { Text("Save for offline playback") },
                                 onClick = {
                                     downloadMenu = false

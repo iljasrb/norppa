@@ -2,6 +2,8 @@ package app.norppa.playback
 
 import android.content.Context
 import app.norppa.data.DjSettings
+import app.norppa.data.repo.MusicRepository
+import app.norppa.data.repo.StreamLookup
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -30,6 +32,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val bpmTag = Regex("""(?i)\b(\d{2,3})\s*bpm\b""")
+
+internal class DjLicenseUnavailable : Exception()
 
 internal class TransientDjRead : Exception()
 
@@ -62,6 +66,7 @@ internal class DjRetry {
 class DjAnalysis @Inject constructor(
     @ApplicationContext private val context: Context,
     private val sources: MediaSource.Factory,
+    private val music: MusicRepository,
 ) {
     // Media3 can announce the next item just before it publishes its trimmed position.
     internal val continuation = java.util.concurrent.atomic.AtomicReference<Pair<String, Long>?>()
@@ -123,6 +128,18 @@ class DjAnalysis @Inject constructor(
     }
 
     private suspend fun decode(item: MediaItem, offset: Long, scan: Scan, timeout: Long): Boolean {
+        // Each separate player needs its own one-shot license ticket. Leave the queue's
+        // ticket untouched, including when analysis times out or the license is denied.
+        val source = if (item.localConfiguration?.drmConfiguration == null) item else {
+            val id = item.mediaId.toLongOrNull() ?: return false
+            val lookup = withTimeoutOrNull(timeout) { music.freshLookup(id) }
+            val stream = (lookup as? StreamLookup.Ready)?.stream ?: throw DjLicenseUnavailable()
+            val license = stream.licenseUri ?: throw DjLicenseUnavailable()
+            item.buildUpon().setUri(stream.url).setDrmConfiguration(
+                MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
+                    .setLicenseUri(license).build()
+            ).build()
+        }
         val factory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean): AudioSink =
@@ -136,6 +153,11 @@ class DjAnalysis @Inject constructor(
             player.addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
                     when (error.errorCode) {
+                        PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED,
+                        PlaybackException.ERROR_CODE_DRM_LICENSE_EXPIRED,
+                        PlaybackException.ERROR_CODE_DRM_DEVICE_REVOKED,
+                        PlaybackException.ERROR_CODE_DRM_SCHEME_UNSUPPORTED ->
+                            scan.done.completeExceptionally(DjLicenseUnavailable())
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
                         PlaybackException.ERROR_CODE_TIMEOUT -> scan.done.completeExceptionally(TransientDjRead())
@@ -146,7 +168,7 @@ class DjAnalysis @Inject constructor(
                     if (playbackState == Player.STATE_ENDED) scan.done.complete(true)
                 }
             })
-            player.setMediaItem(item, offset)
+            player.setMediaItem(source, offset)
             player.prepare()
             player.play()
             withTimeoutOrNull(timeout) { scan.done.await() } ?: throw TransientDjRead()

@@ -37,15 +37,15 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 import javax.inject.Inject
 
-/** Swap visible neighbours while leaving missing uploads in their original slots. */
+/** Move a visible row while leaving missing uploads in their original slots. */
 internal fun movedTrackIds(original: List<Long>, visible: List<Long>, from: Int, by: Int): List<Long>? {
-    if (from !in visible.indices || by !in listOf(-1, 1) || from + by !in visible.indices) return null
+    if (from !in visible.indices || by == 0 || from + by !in visible.indices) return null
     val ids = visible.toHashSet()
     val slots = original.indices.filter { original[it] in ids }
     if (slots.map { original[it] } != visible) return null
+    val reordered = visible.toMutableList().apply { add(from + by, removeAt(from)) }
     return original.toMutableList().apply {
-        this[slots[from]] = visible[from + by]
-        this[slots[from + by]] = visible[from]
+        slots.forEachIndexed { index, slot -> this[slot] = reordered[index] }
     }
 }
 
@@ -131,8 +131,8 @@ class PlaylistViewModel @Inject constructor(
         val state = _state.value
         val list = state.playlist ?: return@write false
         if (!state.owned || state.tracks !== expected || from !in expected.indices ||
-            by !in listOf(-1, 1) || from + by !in expected.indices) return@write false
-        if (onDevice) return@write device.move(playlistKey, expected[from].id, by)
+            by == 0 || from + by !in expected.indices) return@write false
+        if (onDevice) return@write device.move(playlistKey, expected.map { it.id }, from, by)
         if (list.isSystem || session.userId == null || list.user?.id != session.userId) return@write false
         val visible = expected.map { it.id }
         val original = list.originalTrackIds ?: visible
@@ -170,18 +170,18 @@ class PlaylistViewModel @Inject constructor(
             .also { ok -> if (ok) _state.update { it.copy(deleted = true) } }
     }
 
-    /** Optimistic: the row disappears at once and comes back if the write is refused. */
-    fun removeTrack(track: Track) = write {
-        if (onDevice) return@write device.remove(playlistKey, track.id)
-        val before = _state.value.tracks
-        _state.update { it.copy(tracks = before.filter { t -> t.id != track.id }) }
-        library.removeFromPlaylist(playlistId, track.id).also { ok ->
-            if (!ok) _state.update { it.copy(tracks = before) }
-            else _state.update { state ->
-                state.copy(playlist = state.playlist?.copy(tracks = state.tracks,
-                    originalTrackIds = state.playlist.originalTrackIds?.filterNot { it == track.id }))
-            }
-        }
+    fun removeTracks(ids: Set<Long>) = write {
+        val state = _state.value
+        val list = state.playlist ?: return@write false
+        if (!state.owned || list.isSystem || ids.isEmpty()) return@write false
+        if (onDevice) return@write device.remove(playlistKey, ids)
+        if (session.userId == null || list.user?.id != session.userId) return@write false
+        if (!library.removeFromPlaylist(list.id, ids)) return@write false
+        music.forgetPlaylists()
+        val remaining = state.tracks.filterNot { it.id in ids }
+        _state.update { it.copy(tracks = remaining, playlist = list.copy(tracks = remaining,
+            originalTrackIds = list.originalTrackIds?.filterNot { id -> id in ids })) }
+        true
     }
 
     /**

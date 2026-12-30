@@ -184,9 +184,9 @@ class CastManager @Inject constructor(
                     device = device,
                     volume = volume.coerceIn(0f, 1f),
                     mediaGeneration = nextMediaGeneration,
-                    media = media,
+                    media = media.copy(licenseUri = null),
                 )
-            if (!isCastable(media)) {
+            if (!isCastable(media, device)) {
                 _state.value = CastState(error = CastError.UNSUPPORTED_STREAM, mediaGeneration = nextMediaGeneration)
                 return@withLock false
             }
@@ -242,7 +242,7 @@ class CastManager @Inject constructor(
                         volume = nextSession.state.value.volume,
                         hasEnded = false,
                         error = null,
-                        media = media,
+                        media = media.copy(licenseUri = null),
                     )
                 observeSessionState(nextSession, device, nextMediaGeneration)
                 if (autoplay) watchStreamRequest(nextProxy, nextMediaGeneration)
@@ -286,7 +286,7 @@ class CastManager @Inject constructor(
             Log.d("NorppaCast", "CastManager: replaceMedia track=${media.trackId} pos=$positionMs autoplay=$autoplay")
             val activeSession = session ?: return@withLock false
             val device = _state.value.device ?: return@withLock false
-            if (!isCastable(media)) {
+            if (!isCastable(media, device)) {
                 showError(CastError.UNSUPPORTED_STREAM)
                 return@withLock false
             }
@@ -327,7 +327,7 @@ class CastManager @Inject constructor(
                             hasEnded = false,
                             error = null,
                             mediaGeneration = nextMediaGeneration,
-                            media = media,
+                            media = media.copy(licenseUri = null),
                         )
                     observeSessionState(activeSession, device, nextMediaGeneration)
                     if (autoplay) watchStreamRequest(activeProxy, nextMediaGeneration)
@@ -389,7 +389,7 @@ class CastManager @Inject constructor(
                 delay(STREAM_REQUEST_TIMEOUT_MS)
                 val current = _state.value
                 if (proxy === activeProxy && current.isConnected && current.mediaGeneration == generation &&
-                    !activeProxy.hasMediaRequest
+                    !current.hasEnded && !activeProxy.hasMediaRequest
                 ) {
                     showError(CastError.STREAM_UNREACHABLE)
                 }
@@ -444,7 +444,7 @@ class CastManager @Inject constructor(
                             durationMs = playback.durationMs,
                             volume = playback.volume,
                             hasEnded = ended,
-                            error = _state.value.error.takeUnless {
+                            error = if (playback.licensedLoadFailed) CastError.PLAYBACK_FAILED else _state.value.error.takeUnless {
                                 it == CastError.STREAM_UNREACHABLE && proxy?.hasMediaRequest == true
                             },
                             mediaGeneration = expectedMediaGeneration,
@@ -498,8 +498,8 @@ class CastManager @Inject constructor(
         _state.value = finalState
     }
 
-    /** DRM streams never reach here: the caller skips them, a default receiver could not decrypt them anyway. */
-    private fun isCastable(media: CastMedia): Boolean =
+    private fun isCastable(media: CastMedia, device: CastDevice): Boolean =
+        (media.licenseUri == null || device.protocol == CastProtocol.GOOGLE_CAST) &&
         media.streamUrl.isNotBlank() && runCatching { validatedStreamUrl(media.streamUrl) }.isSuccess
 
     private fun localAddressFor(receiverAddress: InetAddress): InetAddress {

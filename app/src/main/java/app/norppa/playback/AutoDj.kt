@@ -71,9 +71,12 @@ internal class AutoDj(
                     }
                     attempted = item to next
                     // A seek or playlist edit cancels just this attempt, including a pending decoder.
+                    var fallback = "Normal transition"
                     val attempt = CoroutineScope(currentCoroutineContext()).launch {
                         try {
                             mix(options.forPair(duration, length))
+                        } catch (_: DjLicenseUnavailable) {
+                            fallback = "Analysis license unavailable · Normal transition"
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
@@ -83,7 +86,7 @@ internal class AutoDj(
                     attempt.join()
                     if (attempt.isCancelled) attempted = null
                     analysis.status.value = if (player.currentMediaItemIndex == index && !attempt.isCancelled) {
-                        "Normal transition"
+                        fallback
                     } else "Waiting for next track"
                 }
             }
@@ -93,7 +96,6 @@ internal class AutoDj(
     private fun MediaItem.skipReason(duration: Long, incoming: Boolean): String? {
         val subject = if (incoming) "Next track" else "Track"
         return djDurationReason(duration, incoming) ?: when {
-            localConfiguration?.drmConfiguration != null -> "$subject is DRM-protected"
             mediaMetadata.extras?.getBoolean("skipDj") == true -> "$subject excluded from mixing"
             else -> null
         }

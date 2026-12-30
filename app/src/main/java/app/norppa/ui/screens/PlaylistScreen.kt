@@ -1,5 +1,9 @@
 package app.norppa.ui.screens
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.Checkbox
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import app.norppa.ui.components.SearchField
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Row
@@ -137,7 +141,19 @@ fun PlaylistScreen(
     val visible = remember(state.tracks, query) {
         if (query.isBlank()) state.tracks else state.tracks.filter { it.matchesSearch(query) }
     }
-    val canMove = state.owned && !state.busy && playlist?.isSystem != true && query.isBlank()
+    val selection = rememberSelection("playlist", viewModel::removeTracks)
+    val editable = state.owned && playlist?.isSystem != true
+    val canMove = selection.editing && editable && !state.busy && query.isBlank()
+    // Each key identifies an occurrence, even if a playlist repeats a track.
+    var order by remember(visible, canMove) { mutableStateOf(visible.indices.toList()) }
+    val reorder = rememberReorderableLazyListState(list) { from, to ->
+        val start = order.indexOf(from.key as? Int ?: -1)
+        val end = order.indexOf(to.key as? Int ?: -1)
+        if (canMove && start >= 0 && end >= 0) {
+            order = order.toMutableList().apply { add(end, removeAt(start)) }
+            haptics(Haptic.STEP)
+        }
+    }
     val cover = playlist?.artwork_url ?: state.tracks.firstOrNull()?.artwork_url
     fun play(tracks: List<Track>, index: Int = 0) {
         if (playlist != null) actions.playFrom(playlist, tracks, index)
@@ -236,29 +252,38 @@ fun PlaylistScreen(
             state.loading -> item(key = "skeleton") { TrackListSkeleton(itemMotion()) }
             state.tracks.isEmpty() -> item { EmptyState(if (playlist == null) "This playlist could not be loaded" else "This playlist is empty") }
             visible.isEmpty() -> item { EmptyState("No matches") }
-            else -> itemsIndexed(visible, key = { index, track -> "${track.id}:$index" }) { index, track ->
-                TrackRow(
-                    track = track,
-                    modifier = itemMotion(),
-                    isCurrent = playbackState.current?.id == track.id,
-                    isPlaying = playbackState.isPlaying,
-                    onClick = { play(visible, index) },
-                    plays = false,
-                    place = if (album) places[track.id] ?: (index + 1) else null,
-                    // An album's own act is named once, at the top.
-                    byline = !album || track.user?.id != playlist?.user?.id,
-                    trailing = if (state.owned) {
-                        {
-                            RowMenu(
-                                onRemove = { viewModel.removeTrack(track) },
-                                up = if (canMove && index > 0) ({ viewModel.move(visible, index, -1) }) else null,
-                                down = if (canMove && index < visible.lastIndex) ({ viewModel.move(visible, index, 1) }) else null,
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                )
+            else -> itemsIndexed(order, key = { _, original -> original }) { index, original ->
+                val track = visible[original]
+                ReorderableItem(reorder, key = original, enabled = canMove) {
+                    TrackRow(
+                        track = track,
+                        isCurrent = playbackState.current?.id == track.id,
+                        isPlaying = playbackState.isPlaying,
+                        onClick = { if (selection.editing) selection.toggle(track.id) else play(visible, index) },
+                        plays = false,
+                        place = if (album) places[track.id] ?: (index + 1) else null,
+                        byline = !album || track.user?.id != playlist.user?.id,
+                        trailing = if (selection.editing) {
+                            {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(track.id in selection.ids, onCheckedChange = { selection.toggle(track.id) })
+                                    if (canMove) ReorderHandle(Modifier.draggableHandle(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        onDragStarted = { haptics(Haptic.LIFT) },
+                                        onDragStopped = {
+                                            haptics(Haptic.DROP)
+                                            val target = order.indexOf(original)
+                                            if (target >= 0 && target != original) {
+                                                viewModel.move(visible, original, target - original)
+                                            }
+                                            order = visible.indices.toList()
+                                        },
+                                    ))
+                                }
+                            }
+                        } else null,
+                    )
+                }
             }
         }
     }
@@ -270,9 +295,15 @@ fun PlaylistScreen(
         size = coverSize,
         corner = 24.dp,
         icon = Icons.Filled.Album,
-        onBack = onBack,
-        onPlay = visible.takeIf { it.isNotEmpty() }?.let { tracks -> { play(tracks) } },
+        onBack = if (selection.editing) selection::finish else onBack,
+        onPlay = visible.takeIf { it.isNotEmpty() && !selection.editing }?.let { tracks -> { play(tracks) } },
+        pinnedActions = {
+            if (editable && state.tracks.isNotEmpty()) {
+                SelectionActions(selection, visible.map { it.id }, state.tracks, { play(it) }, !state.busy)
+            }
+        },
     ) {
+            if (selection.editing) return@CollapsingHead
             // A playlist or album is a page on the site, so it can be shared.
             // A generated mix has no permalink and the button disappears with it.
             ShareButton(playlist?.permalink_url, playlist?.title)
@@ -342,31 +373,6 @@ fun PlaylistScreen(
                     }
                 }
             }
-    }
-}
-
-@Composable
-private fun RowMenu(onRemove: () -> Unit, up: (() -> Unit)?, down: (() -> Unit)?) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { open = true }) {
-            Icon(
-                Icons.Filled.MoreVert,
-                contentDescription = "Track options",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        AppMenu(expanded = open, onDismiss = { open = false }) {
-            if (up != null) DropdownMenuItem(text = { Text("Move up") }, onClick = { open = false; up() })
-            if (down != null) DropdownMenuItem(text = { Text("Move down") }, onClick = { open = false; down() })
-            DropdownMenuItem(
-                text = { Text("Remove from playlist") },
-                onClick = {
-                    open = false
-                    onRemove()
-                },
-            )
-        }
     }
 }
 

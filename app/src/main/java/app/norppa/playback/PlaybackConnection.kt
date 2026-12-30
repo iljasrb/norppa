@@ -1,8 +1,10 @@
 package app.norppa.playback
 
 import app.norppa.cast.CastDevice
+import app.norppa.cast.CastError
 import app.norppa.cast.CastManager
 import app.norppa.cast.CastMedia
+import app.norppa.cast.CastProtocol
 import app.norppa.cast.CastState
 import app.norppa.data.LastPlayed
 import app.norppa.data.DiagnosticEvent
@@ -578,6 +580,7 @@ class PlaybackConnection @Inject constructor(
         val under = generation
         return logicalQueue.resolveAt(
             from, lookup, skipDrm, proposed,
+            canAttempt = music::canAttempt,
             stillCurrent = { generation == under },
             onLicensed = { showMessage("“${it.title}” is licensed and can't be cast — skipping") },
             onRemoved = { _state.update { it.copy(queue = queue) } },
@@ -623,7 +626,7 @@ class PlaybackConnection @Inject constructor(
             offset += batch.size
             pages++
             batch.forEach { track ->
-                if (track.id != seedId && !track.isGoPlusLocked && blocked.allows(track) && seen.add(track.id)) out += track
+                if (track.id != seedId && music.canAttempt(track) && blocked.allows(track) && seen.add(track.id)) out += track
             }
             if (batch.size < 20) break
         }
@@ -722,7 +725,7 @@ class PlaybackConnection @Inject constructor(
             // a collection keeps the offset it was tapped at.
             val first = if (station) 0 else startIndex
             val casting = cast.state.value.isConnected
-            val start = resolveAt(first, skipDrm = casting, proposed = list)
+            val start = resolveAt(first, skipDrm = casting && cast.state.value.device?.protocol != CastProtocol.GOOGLE_CAST, proposed = list)
             if (controller !== c || casting != cast.state.value.isConnected) {
                 _state.update { it.copy(preparing = false) }
                 return@launch
@@ -795,7 +798,7 @@ class PlaybackConnection @Inject constructor(
             return
         }
         val under = generation
-        val start = resolveAt(target, skipDrm = casting)
+        val start = resolveAt(target, skipDrm = casting && cast.state.value.device?.protocol != CastProtocol.GOOGLE_CAST)
         if (generation != under || casting != cast.state.value.isConnected ||
             (local != null && controller !== local)) return
         if (start == null) {
@@ -925,6 +928,14 @@ class PlaybackConnection @Inject constructor(
         if (selections.pending || cs.mediaGeneration == castEndHandledGeneration) return
         castEndHandledGeneration = cs.mediaGeneration
         if (queue.isEmpty() || sleep.trackEnded()) return
+        if (cs.error == CastError.PLAYBACK_FAILED) {
+            // Never wrap a queue of rejected tracks back onto itself.
+            val track = queue.getOrNull(index)?.takeIf { it.id == cs.trackId } ?: return
+            val more = index < queue.lastIndex
+            showMessage("Google Cast couldn't play “${track.title}”" + if (more) " — skipping" else "")
+            if (more) playAt(index + 1)
+            return
+        }
         advanceQueue(allowRecommendations = !recommenderExhausted)
     }
 
@@ -989,9 +1000,7 @@ class PlaybackConnection @Inject constructor(
                 showMessage("Couldn't find a playable stream")
                 return@launch
             }
-            if (stream.isDrm) {
-                // A default receiver has no Widevine CDM and the raw cast protocols cannot drive a
-                // licence request, so licensed tracks stay local.
+            if (stream.isDrm && device.protocol != CastProtocol.GOOGLE_CAST) {
                 _state.update { it.copy(preparing = false) }
                 showMessage("“${track.title}” is licensed and can't be cast")
                 return@launch
@@ -1216,6 +1225,19 @@ class PlaybackConnection @Inject constructor(
     fun playNext(track: Track) = enqueue(track, next = true)
     fun addToQueue(track: Track) = enqueue(track, next = false)
 
+    fun addToQueue(tracks: List<Track>) {
+        val known = queue.mapTo(hashSetOf()) { it.id }
+        val added = tracks.filter { known.add(it.id) }
+        if (added.isEmpty()) return showMessage("Already in the queue")
+        val c = controller
+        if (c == null || queue.isEmpty()) return play(added)
+        val needsNext = index == queue.lastIndex
+        logicalQueue.appendTracks(added)
+        refreshUpcoming(c)
+        if (needsNext) prepareNext()
+        showMessage("Added ${added.size} to the queue")
+    }
+
     private fun enqueue(track: Track, next: Boolean) {
         val c = controller
         if (c == null || queue.isEmpty()) return play(listOf(track))
@@ -1309,4 +1331,5 @@ fun Track.toCastMedia(stream: PlayableStream): CastMedia =
         streamUrl = stream.url,
         mimeType = if (stream.hls) "application/vnd.apple.mpegurl" else "audio/mpeg",
         hls = stream.hls,
+        licenseUri = stream.licenseUri,
     )

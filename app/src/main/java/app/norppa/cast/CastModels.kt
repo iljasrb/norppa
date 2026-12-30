@@ -51,6 +51,7 @@ data class CastMedia(
     val streamUrl: String,
     val mimeType: String,
     val hls: Boolean,
+    val licenseUri: String? = null,
 )
 
 data class CastState(

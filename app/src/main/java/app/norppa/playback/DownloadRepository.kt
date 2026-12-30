@@ -178,6 +178,8 @@ class DownloadRepository @Inject constructor(
         // download again.
         if (music.isDownloaded(track.id)) return@withContext true
         val stream = music.resolveStream(track) ?: return@withContext false
+        // The cache holds encrypted segments, but we have no persistent offline license.
+        if (stream.isDrm) return@withContext false
         val request = DownloadRequest.Builder(track.id.toString(), Uri.parse(stream.url))
             .setMimeType(if (stream.hls) MimeTypes.APPLICATION_M3U8 else MimeTypes.AUDIO_MPEG)
             .setData(json.encodeToString(Track.serializer(), track).toByteArray())

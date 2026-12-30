@@ -42,7 +42,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.norppa.data.LastPlayed
 import app.norppa.data.model.ArtworkUrls
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
@@ -206,32 +205,32 @@ fun Posters(playlists: List<Playlist>, onOpen: (String) -> Unit) {
     }
 }
 
-/**
- * The song, mix, playlist or album that was played last, as large as Home gets. The button goes on
- * from the track it stopped at; the card opens it, or does the same as the button for a song, which
- * has no page. [onOpen] is null for those.
- */
 @Composable
-fun LastPlayedCard(last: LastPlayed, isPlaying: Boolean, onOpen: (() -> Unit)?, onPlay: () -> Unit) {
+fun DailyPickCard(track: Track, isPlaying: Boolean, onPlay: () -> Unit) {
     val openMenu = LocalTrackMenu.current
     val haptics = rememberHaptics()
     val pixels = with(LocalDensity.current) { 480.dp.roundToPx() }
-    val playlist = last.playlist
-    val track = last.track
     Box(
         Modifier
             .padding(horizontal = Dimens.screenPadding)
             .fillMaxWidth()
             .height(if (isWide()) Dimens.homeHeroWide else Dimens.homeHero)
-            .springyClickable(onLongClick = { openMenu(track) }, onClick = onOpen ?: onPlay)
+            .springyClickable(onLongClick = { openMenu(track) }, onClick = onPlay)
             .clip(MaterialTheme.shapes.extraLarge)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         AsyncImage(
-            model = ArtworkUrls.at(playlist?.artwork_url ?: track.artwork_url, pixels),
+            model = ArtworkUrls.at(track.artwork_url, pixels),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
+        )
+        Text(
+            "Go deeper",
+            modifier = Modifier.padding(16.dp).clip(MaterialTheme.shapes.large)
+                .background(Color.Black.copy(alpha = 0.68f)).padding(horizontal = 12.dp, vertical = 6.dp),
+            color = Color.White,
+            style = MaterialTheme.typography.labelLarge,
         )
         // White on black in either theme: what is behind the words is the cover, not the page.
         Row(
@@ -244,7 +243,7 @@ fun LastPlayedCard(last: LastPlayed, isPlaying: Boolean, onOpen: (() -> Unit)?, 
         ) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(
-                    playlist?.title ?: track.title,
+                    track.title,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Medium,
                     color = Color.White,
@@ -252,7 +251,7 @@ fun LastPlayedCard(last: LastPlayed, isPlaying: Boolean, onOpen: (() -> Unit)?, 
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    if (playlist == null) track.artist else track.title,
+                    track.artist,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.8f),
                     maxLines = 1,
@@ -268,7 +267,7 @@ fun LastPlayedCard(last: LastPlayed, isPlaying: Boolean, onOpen: (() -> Unit)?, 
             ) {
                 Icon(
                     if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Continue",
+                    contentDescription = if (isPlaying) "Pause" else "Play daily pick",
                     modifier = Modifier.size(28.dp),
                 )
             }

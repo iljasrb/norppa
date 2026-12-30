@@ -21,6 +21,15 @@ class LyricsTest {
     private fun entry(title: String = "Song", artist: String = "Maker", seconds: Double = 200.0, lrc: String? = "x", instrumental: Boolean = false) =
         LrcLibEntry(title, artist, seconds, instrumental, lrc)
 
+    @Test fun fuzzyTitleKeepsArtistTimingAndVersionChecks() {
+        fun find(vararg hits: LrcLibEntry) = bestLyrics(hits.toList(), "Maker", "Nightfall (Official Audio)", 200_000)
+        val typo = entry(title = "Nightfal")
+        assertEquals("x", find(typo))
+        assertEquals("exact", find(typo, entry(title = "Nightfall", seconds = 201.0, lrc = "exact")))
+        assertNull(find(typo.copy(artistName = "Other"), typo.copy(duration = 204.0), entry(title = "Nightfall Live")))
+        assertNull(best(entry(title = "Sang")))
+    }
+
     private fun best(vararg found: LrcLibEntry, artist: String = "Maker & Other") = bestLyrics(found.toList(), artist, "Song", 200_000)
 
     @Test fun `the closest length wins`() =

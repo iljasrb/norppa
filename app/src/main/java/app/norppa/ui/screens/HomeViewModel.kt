@@ -2,8 +2,12 @@ package app.norppa.ui.screens
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import app.norppa.data.LastPlayed
-import app.norppa.data.LastPlayedStore
+import app.norppa.data.BlockedArtists
+import app.norppa.data.DailyPick
+import app.norppa.data.model.Track
+import java.time.LocalDate
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import app.norppa.data.SettingsStore
 import app.norppa.data.local.NorppaDb
 import app.norppa.data.model.Shelf
@@ -27,7 +31,7 @@ import kotlinx.coroutines.withContext
 data class HomeUiState(
     val loading: Boolean = true,
     val shelves: List<Shelf> = emptyList(),
-    val lastPlayed: LastPlayed? = null,
+    val dailyPick: Track? = null,
     val message: String? = null,
 )
 
@@ -37,7 +41,8 @@ class HomeViewModel @Inject constructor(
     private val session: SessionStore,
     private val settings: SettingsStore,
     private val db: NorppaDb,
-    private val lastPlayed: LastPlayedStore,
+    dailyPick: DailyPick,
+    blocked: BlockedArtists,
     private val network: NetworkMonitor,
 ) : ViewModel() {
 
@@ -55,6 +60,9 @@ class HomeViewModel @Inject constructor(
      */
     private var serverRecents: List<PlayedTrack> = emptyList()
 
+    private val recentTracks = MutableStateFlow<List<Track>>(emptyList())
+    val today = MutableStateFlow(LocalDate.now())
+
     private var refreshJob: Job? = null
     private var failed = false
 
@@ -64,7 +72,14 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             network.soundCloud.collect { ready -> if (ready && failed) refresh() }
         }
-        viewModelScope.launch { lastPlayed.last.collect { rebuild() } }
+        viewModelScope.launch {
+            combine(today, recentTracks, blocked.ids, network.soundCloud) { date, tracks, ids, _ ->
+                Triple(date, tracks, ids)
+            }.collectLatest { (date, tracks, ids) ->
+                val pick = attempt { dailyPick.forDay(date, tracks, ids) }
+                _state.update { it.copy(dailyPick = pick) }
+            }
+        }
         viewModelScope.launch {
             db.recentHistory(RECENTS).collect { rows ->
                 localRecents = withContext(Dispatchers.Default) {
@@ -162,6 +177,7 @@ class HomeViewModel @Inject constructor(
         val recents = if (useDevice) localRecents else (serverRecents + localRecents)
             .sortedByDescending { it.playedAt }
             .distinctBy { it.track.id }
+        recentTracks.value = recents.take(RECENTS).map { it.track }
         val shelves = serverShelves
             .filterNot { it.key.startsWith(URN_RECENTS) }
             .sortedBy { shelf -> SHELF_ORDER.indexOfFirst { shelf.key.startsWith(it) }.let { if (it < 0) SHELF_ORDER.size else it } }
@@ -172,7 +188,7 @@ class HomeViewModel @Inject constructor(
                 Shelf(
                     key = if (useDevice) "device-recents" else "server-recents",
                     title = "Recently played",
-                    tracks = recents.take(RECENTS).map { it.track },
+                    tracks = recentTracks.value,
                 ),
             )
         }
@@ -180,7 +196,6 @@ class HomeViewModel @Inject constructor(
             it.copy(
                 loading = loading,
                 shelves = shelves,
-                lastPlayed = latest(recents.firstOrNull()),
                 message = if (!loading && shelves.isEmpty()) {
                     when {
                         !network.online.value -> "You’re offline."
@@ -194,15 +209,7 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    /**
-     * What was played last here, unless something was played elsewhere since, or before the app
-     * started to remember what a track was played from.
-     */
-    private fun latest(recent: PlayedTrack?): LastPlayed? {
-        val here = lastPlayed.last.value
-        if (recent == null || here != null && (recent.playedAt <= here.at || recent.track.id == here.track.id)) return here
-        return LastPlayed(recent.track, at = recent.playedAt)
-    }
+
 }
 
 private const val RECENTS = 20

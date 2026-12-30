@@ -182,10 +182,10 @@ class DevicePlaylists @Inject constructor(@ApplicationContext context: Context) 
     }
     suspend fun rename(route: String, name: String) = change(route) { it.copy(name = name.trim()) }
     suspend fun delete(route: String) = change(route) { null }
-    suspend fun remove(route: String, id: Long) = change(route) { it.copy(tracks = it.tracks.filterNot { t -> t.id == id }) }
-    suspend fun move(route: String, id: Long, by: Int) = change(route) { list ->
+    suspend fun remove(route: String, ids: Set<Long>) = change(route) { it.copy(tracks = it.tracks.filterNot { t -> t.id in ids }) }
+    suspend fun move(route: String, expected: List<Long>, at: Int, by: Int) = change(route) { list ->
         val tracks = list.tracks.toMutableList()
-        val at = tracks.indexOfFirst { it.id == id }
+        require(tracks.map { it.id } == expected)
         require(at >= 0 && at + by in tracks.indices)
         tracks.add(at + by, tracks.removeAt(at))
         list.copy(tracks = tracks)

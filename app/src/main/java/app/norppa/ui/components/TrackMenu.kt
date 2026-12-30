@@ -18,7 +18,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Share
@@ -53,7 +52,6 @@ fun TrackMenuSheet(
     track: Track,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
-    onPlayNow: () -> Unit,
     onStartStation: () -> Unit,
     onAddToPlaylist: (() -> Unit)?,
     onOpenArtist: (() -> Unit)?,
@@ -99,7 +97,6 @@ fun TrackMenuSheet(
             }
             MenuAction(Icons.AutoMirrored.Filled.PlaylistPlay, "Play next", onPlayNext)
             MenuAction(Icons.AutoMirrored.Filled.QueueMusic, "Add to queue", onAddToQueue)
-            MenuAction(Icons.Filled.PlayArrow, "Play now", onPlayNow)
             MenuAction(Icons.Filled.Radio, "Start station", onStartStation)
             onLike?.let {
                 MenuAction(
@@ -115,7 +112,7 @@ fun TrackMenuSheet(
                     it,
                 )
             }
-            onDownload?.let {
+            if (downloaded || !track.requiresOnlineLicense) onDownload?.let {
                 MenuAction(
                     Icons.Filled.Download,
                     if (downloaded) "Remove offline download" else "Save offline",
