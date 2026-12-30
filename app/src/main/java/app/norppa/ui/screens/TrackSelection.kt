@@ -3,12 +3,13 @@ package app.norppa.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -74,7 +75,9 @@ internal fun SelectionActions(
         }
         return
     }
-    TextButton(onClick = selection::finish) { Text("Done (${selection.ids.size})") }
+    IconButton(onClick = selection::finish) {
+        Icon(Icons.Filled.Check, contentDescription = "Finish editing")
+    }
     Box {
         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Selection actions") }
         AppMenu(expanded = menu, onDismiss = { menu = false }) {
