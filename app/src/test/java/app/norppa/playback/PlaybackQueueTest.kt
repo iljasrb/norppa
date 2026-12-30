@@ -4,6 +4,7 @@ import app.norppa.cast.CastState
 import app.norppa.cast.CastConnectionStatus
 import app.norppa.data.model.Playlist
 import app.norppa.data.model.Track
+import app.norppa.data.model.User
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -98,5 +99,14 @@ class PlaybackQueueTest {
             assertEquals(original.take(11), queue.tracks.take(11))
             assertEquals(original, queue.tracks.sortedBy { it.id })
         }
+    }
+
+    @Test fun aStationKeepsTracksOfOneUploaderApart() {
+        fun by(id: Long, user: Long) = Track(id = id, user = User(id = user))
+        val tracks = listOf(by(1, 7), by(2, 7), by(3, 8), by(4, 8), by(5, 9))
+        val spread = spreadArtists(tracks, after = by(0, 7))
+        assertEquals(tracks.toSet(), spread.toSet())
+        assertEquals(listOf(8L, 7L, 8L, 7L, 9L), spread.map { it.user?.id })
+        assertEquals(tracks.take(2), spreadArtists(tracks.take(2), after = by(0, 7)))
     }
 }

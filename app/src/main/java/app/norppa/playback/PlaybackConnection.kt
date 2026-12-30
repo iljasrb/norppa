@@ -41,6 +41,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -181,6 +183,9 @@ class PlaybackConnection @Inject constructor(
 
     /** Where the next page of recommender results for a seed starts; see [similarCandidates]. */
     private val relatedOffset = mutableMapOf<Long, Int>()
+
+    /** The track the running station was started from, so that what is added later still fits it. */
+    private var stationSeed: Long? = null
 
     /** One re-resolve per track per session; a track that keeps failing should not loop. */
     private val retried = mutableSetOf<Long>()
@@ -587,12 +592,13 @@ class PlaybackConnection @Inject constructor(
         )
     }
 
-    /** Ask the recommender what follows the playing track and append it. */
+    /** Ask the recommender what fits the station, or else the playing track, and append it. */
     private suspend fun appendRecommendations(): Boolean {
         val seed = queue.getOrNull(index) ?: return false
         val extendingUnder = generation
         val known = queue.mapTo(mutableSetOf()) { it.id }
-        val next = similarCandidates(seed.id, want = 6, exclude = known)
+        val next = stationSeed?.let { similarCandidates(it, want = 6, exclude = known) }.orEmpty()
+            .ifEmpty { similarCandidates(seed.id, want = 6, exclude = known) }
         if (generation != extendingUnder) return false
         if (next.isEmpty()) {
             recommenderExhausted = true
@@ -632,6 +638,14 @@ class PlaybackConnection @Inject constructor(
         }
         offsets[seedId] = offset
         return out.take(want)
+    }
+
+    /** SoundCloud's station of [seedId] and its similar tracks. Both hardly ever change, so they are mixed and shuffled. */
+    private suspend fun stationTracks(seed: Track, offsets: MutableMap<Long, Int>): List<Track> = coroutineScope {
+        val station = async(Dispatchers.IO) { attempt { music.trackStation(seed.id) }.orEmpty() }
+        val similar = similarCandidates(seed.id, want = 40, exclude = setOf(seed.id), offsets = offsets)
+        val fitting = station.await().filter { it.id != seed.id && music.canAttempt(it) && blocked.allows(it) }
+        spreadArtists((fitting + similar).distinctBy { it.id }.shuffled(), after = seed)
     }
 
     /**
@@ -717,7 +731,7 @@ class PlaybackConnection @Inject constructor(
             val station = seed != null && (forceStation || (asStation && settings.stationMode.value))
             val offsets = mutableMapOf<Long, Int>()
             val list = if (station) {
-                listOf(seed) + similarCandidates(seed.id, want = 12, exclude = setOf(seed.id), offsets = offsets)
+                listOf(seed) + stationTracks(seed, offsets)
             } else {
                 tracks
             }
@@ -757,6 +771,7 @@ class PlaybackConnection @Inject constructor(
             retried.clear()
             relatedOffset.clear()
             relatedOffset.putAll(offsets)
+            stationSeed = seed?.id?.takeIf { station }
             nextAttemptAt = 0L
             autoExtend = station || endless || settings.continueAfterQueue.value
             logicalQueue.start(list, start.at, from, station, shuffle)
@@ -1366,3 +1381,13 @@ internal fun canHandOff(
     selecting: Boolean,
 ): Boolean = requested != null && requested === playing && !selecting &&
     before.mediaGeneration == now.mediaGeneration && before.device == now.device && before.status == now.status
+
+/** Keeps the order of [tracks], but moves a track back while the one before it is by the same uploader. */
+internal fun spreadArtists(tracks: List<Track>, after: Track): List<Track> {
+    val left = tracks.toMutableList()
+    var last = after
+    return List(tracks.size) {
+        val next = left.indexOfFirst { it.user?.id != last.user?.id }.coerceAtLeast(0)
+        left.removeAt(next).also { last = it }
+    }
+}

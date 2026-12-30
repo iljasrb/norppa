@@ -268,6 +268,10 @@ class MusicRepository @Inject constructor(
         api.searchPlaylists(query).collection
     }
 
+    /** SoundCloud's own station of a track: about fifty, the same ones in the same order whenever it is asked. */
+    suspend fun trackStation(trackId: Long): List<Track> =
+        playlist("soundcloud:system-playlists:track-stations:$trackId")?.tracks.orEmpty()
+
     suspend fun related(trackId: Long, limit: Int = 20, offset: Int = 0): List<Track> =
         answers.get("related/$trackId/$limit/$offset", PAGE_TTL_MS) { api.relatedTracks(trackId, limit, offset).collection }
             .orEmpty()
