@@ -104,9 +104,10 @@ internal fun QueuePane(
         }
     }
 
+    val topFade by animateFloatAsState(if (listState.canScrollBackward) 0.06f else 0f, Motion.effects(), label = "Queue top edge")
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize().fadedEdges(bottom = 0.06f),
+        modifier = modifier.fillMaxSize().fadedEdges(top = topFade, bottom = 0.06f),
         contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
     ) {
         if (current != null) {

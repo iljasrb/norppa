@@ -41,6 +41,9 @@ internal class PlaybackQueue {
 
     private var restoring: QueueEntry? = null
 
+    /** The queue as it was before shuffling. */
+    private var ordered = emptyList<QueueEntry>()
+
     fun resume(entry: QueueEntry, state: PlaybackUiState): Long? {
         if (current !== entry || state.preparing || state.current?.id != entry.track.id) return null
         restoring = entry
@@ -101,11 +104,24 @@ internal class PlaybackQueue {
 
     fun start(list: List<Track>, at: Int, from: Playlist?, station: Boolean, shuffle: Boolean) {
         index = at
+        ordered = emptyList()
         replace(list.mapIndexed { i, track -> QueueEntry(track, from.takeUnless { station }, station && i > 0) })
         if (shuffle) shuffleUpcoming()
     }
 
-    fun shuffleUpcoming() = replace(entries.take(index + 1) + entries.drop(index + 1).shuffled())
+    fun shuffleUpcoming() {
+        ordered = entries
+        replace(entries.take(index + 1) + entries.drop(index + 1).shuffled())
+    }
+
+    /** Puts the shuffled tracks back in order. Those added since then keep their places. */
+    fun unshuffleUpcoming() {
+        val places = ordered.withIndex().associate { (at, entry) -> entry to at }
+        ordered = emptyList()
+        val upcoming = entries.drop(index + 1)
+        val sorted = upcoming.filter { it in places }.sortedBy { places.getValue(it) }.iterator()
+        replace(entries.take(index + 1) + upcoming.map { if (it in places) sorted.next() else it })
+    }
 
     fun appendTracks(list: List<Track>) = replace(entries + list.map { QueueEntry(it) })
 

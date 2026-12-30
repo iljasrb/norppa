@@ -1184,7 +1184,7 @@ class PlaybackConnection @Inject constructor(
     fun toggleShuffle() {
         val c = controller ?: return
         shuffle = !shuffle
-        if (shuffle) logicalQueue.shuffleUpcoming()
+        if (shuffle) logicalQueue.shuffleUpcoming() else logicalQueue.unshuffleUpcoming()
         refreshUpcoming(c)
     }
 
@@ -1228,9 +1228,11 @@ class PlaybackConnection @Inject constructor(
         generation++
         nextAttemptAt = 0L
         val firstUpcoming = controller.currentMediaItemIndex + 1
-        if (firstUpcoming in 0 until controller.mediaItemCount) {
-            controller.removeMediaItems(firstUpcoming, controller.mediaItemCount)
-        }
+        // An edit further down leaves the loaded next track, and a mix into it, alone.
+        val keep = firstUpcoming < controller.mediaItemCount &&
+            controller.getMediaItemAt(firstUpcoming).mediaId == queue.getOrNull(index + 1)?.id?.toString()
+        val stale = if (keep) firstUpcoming + 1 else firstUpcoming
+        if (stale in 0 until controller.mediaItemCount) controller.removeMediaItems(stale, controller.mediaItemCount)
         _state.update { it.copy(shuffle = shuffle, queue = queue) }
     }
 

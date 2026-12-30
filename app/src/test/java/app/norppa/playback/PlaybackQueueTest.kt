@@ -37,6 +37,18 @@ class PlaybackQueueTest {
         assertSame(album, queue.sourceAt(1))
     }
 
+    @Test fun turningShuffleOffRestoresTheOrderAndKeepsAdditions() {
+        val tracks = (1L..12L).map { a.copy(id = it) }
+        queue.start(tracks, 2, null, station = false, shuffle = true)
+        val added = a.copy(id = 99)
+        queue.insert(3, QueueEntry(added))
+        queue.unshuffleUpcoming()
+        assertEquals(tracks.take(3) + added + tracks.drop(3), queue.tracks)
+        queue.start(tracks, 0, null, station = false, shuffle = false)
+        queue.unshuffleUpcoming()
+        assertEquals(tracks, queue.tracks)
+    }
+
     @Test fun replacingQueueWithSameTrackStartsADifferentPlay() {
         queue.start(listOf(a, a), 0, null, false, false)
         val first = queue.current
