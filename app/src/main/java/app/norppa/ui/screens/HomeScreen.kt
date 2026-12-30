@@ -3,10 +3,7 @@ package app.norppa.ui.screens
 import app.norppa.ui.components.Posters
 import app.norppa.ui.components.StationShelf
 import androidx.compose.foundation.layout.Box
-import app.norppa.ui.components.DailyPickCard
-import androidx.compose.runtime.LaunchedEffect
-import java.time.LocalDate
-import kotlinx.coroutines.delay
+import app.norppa.ui.components.GoDeeperCard
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -50,12 +47,6 @@ import app.norppa.ui.theme.itemMotion
 @Composable
 fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LaunchedEffect(viewModel) {
-        while (true) {
-            viewModel.today.value = LocalDate.now()
-            delay(60_000)
-        }
-    }
     val actions = LocalAppActions.current
     val playback = LocalPlayback.current
     val playbackState by playback.nowPlaying.collectAsStateWithLifecycle()
@@ -91,11 +82,11 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
                     },
                 ) { SettingsButton(actions.openSettings) }
             }
-            state.dailyPick?.let { track ->
-                item(key = "daily-pick") {
+            state.recommendation?.let { track ->
+                item(key = "go-deeper") {
                     val isCurrent = playbackState.current?.id == track.id
                     Box(itemMotion().padding(bottom = Dimens.shelfGap)) {
-                        DailyPickCard(
+                        GoDeeperCard(
                             track = track,
                             isPlaying = isCurrent && playbackState.isPlaying,
                             onPlay = { if (isCurrent) playback.togglePlayPause() else actions.play(listOf(track), 0, true) },

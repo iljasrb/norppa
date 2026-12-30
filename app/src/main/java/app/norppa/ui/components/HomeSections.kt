@@ -206,7 +206,7 @@ fun Posters(playlists: List<Playlist>, onOpen: (String) -> Unit) {
 }
 
 @Composable
-fun DailyPickCard(track: Track, isPlaying: Boolean, onPlay: () -> Unit) {
+fun GoDeeperCard(track: Track, isPlaying: Boolean, onPlay: () -> Unit) {
     val openMenu = LocalTrackMenu.current
     val haptics = rememberHaptics()
     val pixels = with(LocalDensity.current) { 480.dp.roundToPx() }
@@ -267,7 +267,7 @@ fun DailyPickCard(track: Track, isPlaying: Boolean, onPlay: () -> Unit) {
             ) {
                 Icon(
                     if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play daily pick",
+                    contentDescription = if (isPlaying) "Pause" else "Play recommendation",
                     modifier = Modifier.size(28.dp),
                 )
             }

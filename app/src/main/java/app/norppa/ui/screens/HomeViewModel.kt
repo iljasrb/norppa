@@ -3,9 +3,8 @@ package app.norppa.ui.screens
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.norppa.data.BlockedArtists
-import app.norppa.data.DailyPick
+import app.norppa.data.GoDeeper
 import app.norppa.data.model.Track
-import java.time.LocalDate
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import app.norppa.data.SettingsStore
@@ -31,7 +30,7 @@ import kotlinx.coroutines.withContext
 data class HomeUiState(
     val loading: Boolean = true,
     val shelves: List<Shelf> = emptyList(),
-    val dailyPick: Track? = null,
+    val recommendation: Track? = null,
     val message: String? = null,
 )
 
@@ -41,8 +40,8 @@ class HomeViewModel @Inject constructor(
     private val session: SessionStore,
     private val settings: SettingsStore,
     private val db: NorppaDb,
-    dailyPick: DailyPick,
-    blocked: BlockedArtists,
+    private val goDeeper: GoDeeper,
+    private val blocked: BlockedArtists,
     private val network: NetworkMonitor,
 ) : ViewModel() {
 
@@ -61,24 +60,20 @@ class HomeViewModel @Inject constructor(
     private var serverRecents: List<PlayedTrack> = emptyList()
 
     private val recentTracks = MutableStateFlow<List<Track>>(emptyList())
-    val today = MutableStateFlow(LocalDate.now())
+    private val profile = session.profile.value
 
     private var refreshJob: Job? = null
     private var failed = false
 
     init {
-        refresh()
+        loadHome()
         // Opened without a connection: the shelves come in as soon as there is one.
         viewModelScope.launch {
-            network.soundCloud.collect { ready -> if (ready && failed) refresh() }
+            network.soundCloud.collect { ready -> if (ready && failed) loadHome() }
         }
         viewModelScope.launch {
-            combine(today, recentTracks, blocked.ids, network.soundCloud) { date, tracks, ids, _ ->
-                Triple(date, tracks, ids)
-            }.collectLatest { (date, tracks, ids) ->
-                val pick = attempt { dailyPick.forDay(date, tracks, ids) }
-                _state.update { it.copy(dailyPick = pick) }
-            }
+            combine(recentTracks, blocked.ids, network.soundCloud) { tracks, ids, _ -> tracks to ids }
+                .collectLatest { (tracks, ids) -> updatePick(tracks, ids, rotate = false) }
         }
         viewModelScope.launch {
             db.recentHistory(RECENTS).collect { rows ->
@@ -100,11 +95,22 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun refresh() {
+    private suspend fun updatePick(tracks: List<Track>, ids: Set<Long>, rotate: Boolean) {
+        val pick = attempt { goDeeper.pick(profile, tracks, ids, rotate) }
+        if (session.profile.value == profile) _state.update { it.copy(recommendation = pick) }
+    }
+
+    fun refresh() = loadHome(rotate = true)
+
+    private fun loadHome(rotate: Boolean = false) {
         if (refreshJob?.isActive == true) return
         _state.update { it.copy(loading = true, message = null) }
         refreshJob = viewModelScope.launch {
+            val rotation = if (rotate) launch {
+                updatePick(recentTracks.value, blocked.ids.value, rotate = true)
+            } else null
             val selections = attempt { music.homeSelections() }.orEmpty()
+            rotation?.join()
             failed = selections.isEmpty()
             // A refresh that got nothing keeps the shelves that are already there.
             if (failed) {
