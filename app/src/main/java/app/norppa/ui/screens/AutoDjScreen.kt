@@ -22,6 +22,11 @@ internal fun AutoDjScreen(onBack: () -> Unit, viewModel: SettingsViewModel = hil
         SettingsGroup {
             BlendPreview(dj.enabled)
             SettingSwitch("Mix tracks", dj.enabled, { viewModel.setAutoDj(dj.copy(enabled = it)) })
+            SettingSwitch(
+                "Wild mode", dj.wild, { viewModel.setAutoDj(dj.copy(wild = it)) },
+                description = "Swap drops, trade basslines and cut between tempos. Can skip up to 80 seconds of an intro and 55 seconds of an ending.",
+                enabled = dj.enabled,
+            )
         }
         Text("Mixing uses extra data and battery. It pauses while casting or using a sleep timer.",
             Modifier.padding(horizontal = Dimens.screenPadding), style = MaterialTheme.typography.bodySmall,

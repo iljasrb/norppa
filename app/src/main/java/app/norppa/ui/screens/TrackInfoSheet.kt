@@ -11,18 +11,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.Icon
-import androidx.compose.ui.res.painterResource
-import app.norppa.R
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,9 +31,10 @@ import app.norppa.data.model.TrackLinks
 import app.norppa.data.scrobble.ScrobblePreview
 import app.norppa.playback.PathStep
 import app.norppa.ui.components.Artwork
+import app.norppa.ui.components.formatCount
 import app.norppa.ui.components.formatDuration
 import app.norppa.ui.theme.Dimens
-import java.text.NumberFormat
+import app.norppa.playback.DjPreview
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -51,6 +45,7 @@ internal fun TrackInfoSheet(
     audioPath: List<PathStep>,
     audioLoading: Boolean,
     djStatus: String?,
+    djPlan: DjPreview?,
     onJumpToTransition: (() -> Unit)?,
     djProgress: StateFlow<Float?>,
     commentCount: Long?,
@@ -120,6 +115,8 @@ internal fun TrackInfoSheet(
             }
         }
 
+        if (djStatus != null) DjInfo(djStatus, djPlan, djProgress, onJumpToTransition)
+
         key(track.id) {
             if (scrobble != null) {
                 ScrobbleInfo(
@@ -146,33 +143,12 @@ internal fun TrackInfoSheet(
                     )
                 }
             }
-            InfoRows(
-                listOf(
-                    "Availability" to when {
-                        track.isGoPlusLocked -> "SoundCloud Go+"
-                        !track.streamable -> "Not available to stream"
-                        else -> null
-                    },
-                ),
-            )
-        }
-
-        if (djStatus != null) {
-            InfoSection("Auto DJ (Beta)") {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(djStatus, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    if (onJumpToTransition != null) {
-                        FilledTonalIconButton(onClick = onJumpToTransition, shape = CircleShape) {
-                            Icon(painterResource(R.drawable.ic_double_chevron), "Jump to transition")
-                        }
-                    }
-                }
-                val progress = djProgress.collectAsStateWithLifecycle()
-                if (progress.value != null) {
-                    LinearProgressIndicator(progress = { progress.value ?: 1f }, modifier = Modifier.fillMaxWidth())
-                }
+            val availability = when {
+                track.isGoPlusLocked -> "SoundCloud Go+"
+                !track.streamable -> "Not available to stream"
+                else -> null
             }
+            if (availability != null) InfoRows(listOf("Availability" to availability))
         }
 
         val credits = listOf(
@@ -183,26 +159,18 @@ internal fun TrackInfoSheet(
             "Uploaded" to displayDate(track.created_at),
         )
         val description = track.description?.trim()?.takeIf(String::isNotEmpty)
-        if (description != null || credits.any { !it.second.isNullOrBlank() }) {
-            InfoSection("About this track") {
-                description?.let {
-                    SelectionContainer {
-                        Text(it, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                InfoRows(credits)
-            }
-        }
-
-        InfoSection("Identifiers") {
+        InfoSection("About this track") {
             SelectionContainer {
-                InfoRows(
-                    listOf(
-                        "Track ID" to track.id.toString(),
-                        "ISRC" to (track.isrc?.takeIf(String::isNotBlank) ?: track.publisher_metadata?.isrc),
-                        "Permalink" to TrackLinks.permalink(track),
-                    ),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    description?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    InfoRows(
+                        credits + listOf(
+                            "ISRC" to (track.isrc?.takeIf(String::isNotBlank) ?: track.publisher_metadata?.isrc),
+                            "Track ID" to track.id.toString(),
+                            "Link" to TrackLinks.permalink(track)?.removePrefix("https://"),
+                        ),
+                    )
+                }
             }
         }
     }
@@ -221,27 +189,45 @@ private fun AudioPath(steps: List<PathStep>) {
                     .fillMaxWidth()
                     .drawBehind {
                         val x = if (layoutDirection == LayoutDirection.Rtl) size.width - 5.dp.toPx() else 5.dp.toPx()
-                        val y = 8.dp.toPx()
+                        val y = 10.dp.toPx()
                         if (at > 0) drawLine(line, Offset(x, 0f), Offset(x, y), 2.dp.toPx())
                         if (!last) drawLine(line, Offset(x, y), Offset(x, size.height), 2.dp.toPx())
                         drawCircle(dot, 5.dp.toPx(), Offset(x, y))
                     }
-                    .padding(start = 24.dp, bottom = if (last) 0.dp else 20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(start = 24.dp, bottom = if (last) 0.dp else 12.dp)
+                    .semantics(mergeDescendants = true) {},
             ) {
-                Column(Modifier.semantics(mergeDescendants = true) {}) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         step.stage,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(step.summary, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        step.summary,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.End,
+                    )
                 }
-                if (step.details.any { !it.second.isNullOrBlank() }) InfoRows(step.details)
+                val details = step.details.filter { !it.second.isNullOrBlank() }.joinToString(" · ") { (label, value) ->
+                    if (label in SelfEvident || label == step.summary) value.orEmpty() else "$label $value"
+                }
+                if (details.isNotEmpty()) {
+                    Text(
+                        details,
+                        Modifier.fillMaxWidth(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.End,
+                    )
+                }
             }
         }
     }
 }
+
+private val SelfEvident = setOf("Format", "Delivery", "Name", "Type", "Connection")
 
 @Composable
 internal fun InfoSection(title: String, content: @Composable ColumnScope.() -> Unit) {
@@ -265,13 +251,12 @@ internal fun InfoRows(rows: List<Pair<String, String?>>) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     label,
-                    modifier = Modifier.weight(0.42f),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     value,
-                    modifier = Modifier.weight(0.58f),
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.End,
                 )
@@ -281,8 +266,7 @@ internal fun InfoRows(rows: List<Pair<String, String?>>) {
 }
 
 private fun statLabel(count: Long, singular: String): String {
-    val number = NumberFormat.getIntegerInstance().format(count)
-    return "$number ${if (count == 1L) singular else "${singular}s"}"
+    return "${formatCount(count)} ${if (count == 1L) singular else "${singular}s"}"
 }
 
 private fun displayDate(timestamp: String?): String? =

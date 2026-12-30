@@ -4,6 +4,8 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.FormatHolder
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.SampleStream
@@ -64,6 +66,24 @@ private class DjStream(val source: SampleStream, val id: String, val bus: DjBus)
         }
         val result = source.readData(formatHolder, buffer, readFlags)
         if (result == C.RESULT_BUFFER_READ && readFlags and SampleStream.FLAG_PEEK == 0) read = true
+        if (result == C.RESULT_BUFFER_READ && !buffer.isEndOfStream && buffer.timeUs >= (bus.endUs(id) ?: Long.MAX_VALUE)) {
+            buffer.clear()
+            buffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM)
+        }
         return result
+    }
+}
+
+/** Media3 normally stops loading well before a deep drop. A negative period
+ * position is the time left on the previous deck, included in bufferedDurationUs. */
+internal fun needsDjBuffer(positionUs: Long, bufferedUs: Long, resumeUs: Long): Boolean =
+    positionUs < 0 && resumeUs > 0 && bufferedUs + positionUs < resumeUs + 3_000_000L
+
+internal class DjLoadControl(private val bus: DjBus) : DefaultLoadControl() {
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+        if (super.shouldContinueLoading(parameters)) return true
+        // The next song only starts loading once the rest of this one is in.
+        if (bus.preloadUs > 0 && parameters.playbackPositionUs >= 0) return true
+        return needsDjBuffer(parameters.playbackPositionUs, parameters.bufferedDurationUs, bus.preloadUs)
     }
 }

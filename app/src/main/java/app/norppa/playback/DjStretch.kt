@@ -12,6 +12,8 @@ private fun tempoOffset(at: Int, length: Int, rate: Int, speed: Float): Int {
     return ((speed.toDouble() - 1) * effective).roundToInt()
 }
 
+internal fun Blend.sourceAt(elapsed: Long) = cueMs + sourceElapsed(elapsed, syncMs ?: lengthMs, speed)
+
 internal fun sourceElapsed(elapsed: Long, length: Long, speed: Float) =
     elapsed + tempoOffset(elapsed.toInt(), length.toInt(), 1000, speed)
 
@@ -38,7 +40,7 @@ internal fun stretchIntro(input: ShortArray, rate: Int, channels: Int, originMs:
     val hop = rate / 50
     val overlap = rate / 100
     val radius = rate / 125
-    val length = (plan.lengthMs * rate / 1000).toInt()
+    val length = ((plan.syncMs ?: plan.lengthMs) * rate / 1000).toInt()
     val delta = plan.speed.toDouble() - 1
     fun offset(at: Int) = tempoOffset(at, length, rate, plan.speed)
     val finish = start + frames + offset(frames)

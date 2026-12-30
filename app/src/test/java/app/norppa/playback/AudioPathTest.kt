@@ -43,29 +43,29 @@ class AudioPathTest {
     fun aLocalPathRunsFromTheSourceToTheOutput() {
         val path = localPath(AudioStats(protocol = "HLS"), reading, downloaded = false)
         assertEquals(
-            listOf("Source", "Decoder", "Processing", "Player output", "Android mixer", "Output"),
+            listOf("Source", "Decoder", "Mixer", "Output"),
             path.map { it.stage },
         )
         assertEquals("AAC-LC, 160 kbps", path.first().summary)
         assertEquals("HLS", path.first().detail("Delivery"))
         assertEquals("16-bit PCM, 44.1 kHz, Stereo", path.stage("Decoder").summary)
-        assertEquals("None", path.stage("Processing").summary)
-        assertEquals("44.1 kHz to 48 kHz", path.stage("Android mixer").detail("Resampling"))
+        assertEquals("44.1 kHz to 48 kHz", path.stage("Mixer").summary)
         assertEquals("Headphones", path.last().summary)
     }
 
     @Test
     fun onlyProcessingThatHappensIsListed() {
-        val step = localPath(null, reading.copy(trimStart = 1_024, volume = 0.5f), false).stage("Processing")
-        assertEquals("Gapless trim, Volume", step.summary)
+        val step = localPath(null, reading.copy(trimStart = 1_024, volume = 0.5f, matched = 0.708f), false).stage("Processing")
+        assertEquals("Gapless trim, Volume, Auto DJ volume", step.summary)
+        assertEquals("−3.0 dB", step.detail("Auto DJ volume"))
         assertEquals("1,024 + 0 samples", step.detail("Gapless trim"))
         assertEquals("50%", step.detail("Volume"))
     }
 
     @Test
     fun aMatchingMixerDoesNotResample() {
-        val step = localPath(null, reading.copy(mixerRateHz = 44_100), false).stage("Android mixer")
-        assertEquals("None", step.detail("Resampling"))
+        val step = localPath(null, reading.copy(mixerRateHz = 44_100), false).stage("Mixer")
+        assertEquals("44.1 kHz", step.summary)
     }
 
     @Test

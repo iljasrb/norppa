@@ -7,7 +7,15 @@ import kotlin.math.roundToLong
 import kotlinx.serialization.Serializable
 
 @Serializable
-internal data class DjWindow(val grid: BeatGrid?, val edge: AudioEdge?, val exitLeadMs: Long = 0, val structure: Arrangement? = null)
+internal data class DjWindow(
+    val grid: BeatGrid?,
+    val edge: AudioEdge?,
+    val exitLeadMs: Long = 0,
+    val structure: Arrangement? = null,
+    val sourceDurationMs: Long = 0L,
+    val phrases: Phrases? = null,
+    val loudness: Double? = null,
+)
 
 /** The outer eight audible seconds. Times run inward from the file boundary. */
 @Serializable

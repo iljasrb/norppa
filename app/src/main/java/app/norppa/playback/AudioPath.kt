@@ -5,6 +5,8 @@ import app.norppa.cast.CastState
 import app.norppa.cast.castVolumePercent
 import java.text.NumberFormat
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.log10
 
 /** One stop of the sound on its way from SoundCloud to the ear. */
 data class PathStep(val stage: String, val summary: String, val details: List<Pair<String, String?>> = emptyList())
@@ -41,6 +43,8 @@ data class AudioPathReading(
     val mixerRateHz: Int?,
     val mediaVolume: Int,
     val mediaVolumeMax: Int,
+    /** Auto DJ volume matching. */
+    val matched: Float = 1f,
 )
 
 /** The path through this phone. */
@@ -55,13 +59,6 @@ internal fun localPath(
         source,
         reading.decoder?.let { PathStep("Decoder", reading.decoded?.label() ?: "Starting", listOf("Name" to it)) },
         reading.decoded?.let { processingStep(reading, it) },
-        reading.track?.let {
-            PathStep(
-                "Player output",
-                it.signal.label() ?: "Open",
-                listOf("Buffer" to "${it.bufferMs} ms", "Dropouts" to number(it.underruns)),
-            )
-        },
         reading.track?.let { mixerStep(reading, it) },
         reading.track?.deviceType?.let { type ->
             PathStep(
@@ -69,7 +66,7 @@ internal fun localPath(
                 reading.track.deviceName ?: type,
                 listOf(
                     "Type" to type.takeIf { reading.track.deviceName != null },
-                    "Supports up to" to reading.track.deviceMaxRateHz?.let(::rateLabel),
+                    "Volume" to "${reading.mediaVolume} of ${reading.mediaVolumeMax}",
                 ),
             )
         },
@@ -124,7 +121,7 @@ private fun sourceStep(stats: AudioStats?, reading: AudioPathReading?, downloade
     )
 }
 
-private fun processingStep(reading: AudioPathReading, decoded: Signal): PathStep {
+private fun processingStep(reading: AudioPathReading, decoded: Signal): PathStep? {
     val out = reading.track?.signal
     val details = listOfNotNull(
         // Media3 drops the silence an encoder pads a file with, which is what makes albums gapless.
@@ -134,26 +131,24 @@ private fun processingStep(reading: AudioPathReading, decoded: Signal): PathStep
             .takeIf { decoded.bits != null && out?.bits != null && decoded.bits != out.bits },
         ("Speed" to String.format(Locale.getDefault(), "%.2f×", reading.speed)).takeIf { reading.speed != 1f },
         ("Volume" to "${(reading.volume * 100).toInt()}%").takeIf { reading.volume != 1f },
+        ("Auto DJ volume" to decibels(20 * log10(reading.matched.toDouble())))
+            .takeIf { abs(reading.matched - 1f) > .006f },
     )
-    return PathStep(
-        "Processing",
-        if (details.isEmpty()) "None" else details.joinToString(", ") { it.first },
-        details,
-    )
+    return PathStep("Processing", details.joinToString(", ") { it.first }, details).takeIf { details.isNotEmpty() }
 }
 
 private fun mixerStep(reading: AudioPathReading, track: TrackReading): PathStep? {
     val mixer = reading.mixerRateHz ?: return null
     val from = track.signal.rateHz
     return PathStep(
-        "Android mixer",
-        rateLabel(mixer),
-        listOf(
-            "Resampling" to from?.let { if (it == mixer) "None" else "${rateLabel(it)} to ${rateLabel(mixer)}" },
-            "Media volume" to "${reading.mediaVolume} of ${reading.mediaVolumeMax}",
-        ),
+        "Mixer",
+        if (from == null || from == mixer) rateLabel(mixer) else "${rateLabel(from)} to ${rateLabel(mixer)}",
+        listOf("Buffer" to "${track.bufferMs} ms", "Dropouts" to number(track.underruns)),
     )
 }
+
+internal fun decibels(value: Double): String =
+    String.format(Locale.getDefault(), "%+.1f dB", value).replace('-', '−')
 
 /** SoundCloud names the preset in the address (`/aac_160k/`, `.128.mp3/`), and its manifests carry no bitrate. */
 internal fun nominalKbps(url: String): Int? {

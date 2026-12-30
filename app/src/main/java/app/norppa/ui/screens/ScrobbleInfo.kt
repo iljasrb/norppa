@@ -110,8 +110,10 @@ internal fun ScrobbleInfo(
             if (!trace.corrected) {
                 Subheading("How it was read")
                 Timeline(trace)
-                Subheading("What decided it")
-                Weights(trace)
+                if (trace.rival != null) {
+                    Subheading("What decided it")
+                    Weights(trace)
+                }
             }
         }
     }
@@ -221,8 +223,10 @@ private fun TimelineRow(stop: Stop, first: Boolean, last: Boolean) {
     val link = stop.url?.let { url ->
         Modifier.clickable(onClickLabel = "Open recording on MusicBrainz") {
             if (!openExternal(context, url)) Toast.makeText(context, "Could not open browser", Toast.LENGTH_SHORT).show()
-        }.padding(vertical = 12.dp)
+        }
     } ?: Modifier
+    // A taller touch target, inside the rail so that the line stays whole.
+    val space = if (stop.url != null) 12.dp else 0.dp
     val rail = MaterialTheme.colorScheme.outlineVariant
     val accent = MaterialTheme.colorScheme.primary
     Row(
@@ -231,7 +235,7 @@ private fun TimelineRow(stop: Stop, first: Boolean, last: Boolean) {
             .then(link)
             .drawBehind {
                 val x = RailWidth.toPx() / 2
-                val centre = MarkCentre.toPx()
+                val centre = (MarkCentre + space).toPx()
                 val radius = MarkRadius.toPx()
                 val stroke = 2.dp.toPx()
                 // The rail stops at the edge of each mark: through a hollow ring it reads as a scratch.
@@ -244,7 +248,7 @@ private fun TimelineRow(stop: Stop, first: Boolean, last: Boolean) {
                     Mark.ASKING -> Unit
                 }
             }
-            .padding(bottom = if (last) 0.dp else 10.dp),
+            .padding(top = space, bottom = if (last) space else 10.dp),
     ) {
         Box(Modifier.width(RailWidth)) { if (stop.mark == Mark.ASKING) AskingWave() }
         Spacer(Modifier.width(12.dp))
@@ -296,7 +300,7 @@ private fun AskingWave() {
 // Weights
 // ---------------------------------------------------------------------------------------------
 
-private const val MAX_BARS = 6
+private const val MAX_BARS = 4
 private val BarArea = 112.dp
 
 /**
@@ -305,12 +309,7 @@ private val BarArea = 112.dp
  */
 @Composable
 private fun Weights(trace: ScrobbleTrace) {
-    val rival = trace.rival
-    if (rival == null) {
-        Quiet("The title can only be read one way, so there was nothing to weigh.")
-        return
-    }
-    val (artist, title) = rival
+    val (artist, title) = trace.rival ?: return
     Quiet("Next best reading: " + if (artist.isBlank()) "“$title”, with no artist" else "“$title” by $artist")
     if (trace.clues.isEmpty()) {
         Quiet("Nothing told the two apart.")

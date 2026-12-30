@@ -42,6 +42,7 @@ class AudioPathMonitor @Inject constructor(@ApplicationContext private val conte
     @Volatile private var audioTrack = WeakReference<AudioTrack>(null)
     @Volatile private var volume = 1f
     @Volatile private var speed = 1f
+    @Volatile private var matched = 1f
 
     val listener = object : AnalyticsListener {
         override fun onAudioInputFormatChanged(
@@ -106,6 +107,7 @@ class AudioPathMonitor @Inject constructor(@ApplicationContext private val conte
             trimEnd = decoded?.encoderPadding ?: 0,
             speed = speed,
             volume = volume,
+            matched = matched,
             track = audioTrack.get()?.let(::readTrack),
             mixerRateHz = AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC).known(),
             mediaVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC),
@@ -135,11 +137,16 @@ class AudioPathMonitor @Inject constructor(@ApplicationContext private val conte
         private var streamOffsetUs = 0L
 
         override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
-            if (streamOffsetUs != outputStreamOffsetUs) bus.nextStream()
+            if (streamOffsetUs != outputStreamOffsetUs) {
+                bus.nextStream()
+                moved = true
+            }
             streamOffsetUs = outputStreamOffsetUs
             super.setOutputStreamOffsetUs(outputStreamOffsetUs)
         }
 
+        private val deck = DeckGain()
+        private var moved = true
         private var pendingTime = 0L
         private var pending: java.nio.ByteBuffer? = null
 
@@ -157,8 +164,11 @@ class AudioPathMonitor @Inject constructor(@ApplicationContext private val conte
                     super.handleDiscontinuity()
                     bus.discontinuity = false
                 }
-                pending = bus.mixer?.render(buffer, format.sampleRate, format.channelCount,
-                    pendingTime - streamOffsetUs) ?: buffer
+                matched = bus.gain.toFloat()
+                val leveled = deck.apply(buffer, format.sampleRate, format.channelCount, bus.gain, moved, bus.slope)
+                moved = false
+                pending = bus.mixer?.render(leveled, format.sampleRate, format.channelCount,
+                    pendingTime - streamOffsetUs) ?: leveled
             }
             val processed = pending!!
             val consumed = super.handleBuffer(processed, pendingTime, encodedAccessUnitCount)
@@ -170,6 +180,7 @@ class AudioPathMonitor @Inject constructor(@ApplicationContext private val conte
         override fun flush() {
             pending = null
             bus.reset()
+            moved = true
             super.flush()
         }
 

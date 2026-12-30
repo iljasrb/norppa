@@ -137,7 +137,12 @@ internal fun PlaybackSettingsScreen(
     SettingsPage(title = "Playback", onBack = onBack) {
         SettingsGroup {
             val dj by viewModel.autoDj.collectAsStateWithLifecycle()
-            SettingLink("Auto DJ (Beta)", onAutoDj, if (dj.enabled) "On" else "Off", icon = Icons.Filled.GraphicEq)
+            val mode = when {
+                !dj.enabled -> "Off"
+                dj.wild -> "Wild"
+                else -> "On"
+            }
+            SettingLink("Auto DJ (Beta)", onAutoDj, mode, icon = Icons.Filled.GraphicEq)
             SettingSwitch(
                 title = "Autoplay similar tracks",
                 icon = Icons.Filled.Radio,

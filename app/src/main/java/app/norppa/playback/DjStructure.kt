@@ -56,6 +56,13 @@ internal fun arrangement(start: Long, size: Int, level: DoubleArray, bass: Doubl
  * Every candidate shares the same audible end and respects the listener's caps. */
 internal fun musicalBlend(out: DjWindow?, into: DjWindow?, duration: Long, remaining: Long,
                           options: DjSettings): Blend? {
+    val standard = standardBlend(out, into, duration, remaining, options) ?: return null
+    if (!options.wild || options.bars != 0 || out == null || into == null) return standard
+    return wildBlend(standard, out, into, duration, remaining, options)
+}
+
+private fun standardBlend(out: DjWindow?, into: DjWindow?, duration: Long, remaining: Long,
+                          options: DjSettings): Blend? {
     val base = edgeBlend(out, into, duration, remaining, options) ?: return null
     val a = out?.structure ?: return base.styled(out, into)
     val b = into?.structure ?: return base.styled(out, into)

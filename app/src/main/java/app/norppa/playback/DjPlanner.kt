@@ -26,7 +26,7 @@ internal data class BeatGrid(
     val steady get() = confidence >= .58 && accent >= .08
 }
 
-internal enum class DjStyle { BLEND, EQ, ECHO, SWEEP, VOCAL, DROP, ROLL, BRAKE }
+internal enum class DjStyle { BLEND, EQ, ECHO, SWEEP, VOCAL, DROP, ROLL, BRAKE, BASS_SWAP, CUT, DROP_SWAP, SURPRISE, LONG }
 
 @Serializable
 internal data class Blend(
@@ -42,7 +42,13 @@ internal data class Blend(
     val swapMs: Long? = null,
     val style: DjStyle = DjStyle.BLEND,
     val rollBeatMs: Long? = null,
-)
+    /** Where the pitch-preserving tempo change ends, when it is earlier than the overlap. */
+    val syncMs: Long? = null,
+    val clash: Boolean = false,
+) {
+    /** The next song takes over as soon as the overlap is done, whatever is left of the old one. */
+    val endsEarly get() = style == DjStyle.DROP_SWAP || style == DjStyle.SURPRISE || style == DjStyle.LONG
+}
 
 internal const val FRAME_MS = 5
 internal const val DJ_MIN_MS = 45_000L

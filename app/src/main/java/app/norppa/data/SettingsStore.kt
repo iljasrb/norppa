@@ -14,12 +14,13 @@ import javax.inject.Singleton
 
 internal enum class PlaylistSource { Local, SoundCloud, Liked }
 
-// Only the switch persists. Older records also contain manual mix overrides.
+// Only the two switches persist. Older records also contain manual mix overrides.
 internal val djJson = Json { ignoreUnknownKeys = true }
 
 @kotlinx.serialization.Serializable
 data class DjSettings(
     val enabled: Boolean = false,
+    val wild: Boolean = false,
     @kotlinx.serialization.Transient internal val tempoPercent: Int = 10,
     @kotlinx.serialization.Transient internal val bars: Int = 0,
     @kotlinx.serialization.Transient internal val trimSeconds: Int = 15,

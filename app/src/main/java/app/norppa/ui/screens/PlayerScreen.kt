@@ -198,6 +198,7 @@ fun PlayerScreen(
             TrackInfoSheet(
                 onJumpToTransition = cue?.let { plan -> { playback.seekToTransition(plan) } },
                 djStatus = djStatus,
+                djPlan = preview?.takeIf { it.from == track.id.toString() },
                 djProgress = playback.djProgress,
                 alternatives = variants,
                 track = track,

@@ -8,13 +8,16 @@ import kotlin.math.*
  * the prepared intro, so UI scheduling and output latency cannot skew a swap. */
 internal class DjMixer(
     pair: DjTransition, val plan: Blend, private val intro: DjIntro, handover: Double, val nextId: String = "",
+    current: Double = 1.0, val fromId: String = "",
 ) {
+    /** Applied to the next track for as long as it plays. The outgoing samples already carry theirs. */
+    val gain = matchedGain(current, pair.tail, pair.head, plan.landingMs)
     private val a = DjEq(pair, plan, handover, false)
     private val b = DjEq(pair, plan, handover, true)
     private val left = Bands()
     private val right = Bands()
-    private val outLevel = pair.tail?.loudness(plan.startMs, plan.lengthMs) ?: .1
-    private val inLevel = pair.head?.loudness(plan.cueMs, sourceElapsed(plan.lengthMs, plan.lengthMs, plan.speed)) ?: .1
+    private val outLevel = (pair.tail?.loudness(plan.startMs, plan.lengthMs) ?: .1) * current
+    private val inLevel = (pair.head?.loudness(plan.cueMs, plan.sourceAt(plan.lengthMs) - plan.cueMs) ?: .1) * gain
     // Estimate loudness over the chosen musical passage. Ignore padding and
     // de-emphasize sub-bass, which otherwise dominates a kick-heavy RMS reading.
     private fun DjWindow.loudness(start: Long, length: Long): Double {
@@ -27,7 +30,6 @@ internal class DjMixer(
         val gate = max(.000001, power.average() * .1)
         return sqrt(power.filter { it >= gate }.average()).takeIf { it.isFinite() } ?: edge?.energy ?: .1
     }
-    private val balance = sqrt((outLevel + .001) / (inLevel + .001)).coerceIn(.72, 1.38)
     private val curve = BlendCurve(outLevel, inLevel, true)
     private val echoMs = a.echo(1.0)
     private var echo = DoubleArray(0)
@@ -40,7 +42,7 @@ internal class DjMixer(
             plan.rollBeatMs ?: exitBeat(pair.tail?.grid, pair.head?.grid),
             exitBeat(pair.head?.grid, pair.tail?.grid))
         else null
-    private val eq = if (throwEcho || plan.style == DjStyle.EQ || plan.style == DjStyle.DROP) BandHandoff(pair, plan) else null
+    private val eq = bandHandoff(pair, plan)
     private val overlay = plan.style == DjStyle.VOCAL
     private var leadPower = 0.0
     private var centerLow = 0.0
@@ -51,7 +53,8 @@ internal class DjMixer(
     private var lastFrame = 0.0
     var started = false
         private set
-    val plannedResumeUs get() = intro.resumeUs
+    val plannedResumeUs = intro.resumeUs - if (plan.endsEarly)
+        (intro.data.size / intro.channels * 1000000L / intro.rate - plan.lengthMs * 1000).coerceAtLeast(0) else 0
     val resumeUs get() = intro.resumeUs - ((intro.data.size / intro.channels - lastFrame)
         .coerceAtLeast(0.0) * 1000000 / intro.rate).roundToLong()
 
@@ -131,7 +134,7 @@ internal class DjMixer(
                     wet = .34 * (1.0 - smoothStep(progress, .82, 1.0))
                 }
                 if (eq != null) {
-                    eq.weights(progress * plan.lengthMs, weightsA, weightsB, balance)
+                    eq.weights(progress * plan.lengthMs, weightsA, weightsB)
                 } else {
                     val mix = a.mix(progress)
                     val gainA: Double
@@ -141,7 +144,7 @@ internal class DjMixer(
                         // detail around the vocal as the old rhythm falls away.
                         val rise = smoothStep(progress, 0.0, .13).toDouble()
                         val open = smoothStep(progress, .40, .96).toDouble()
-                        vocal = rise * (1 - open) * balance.coerceIn(.85, 1.08)
+                        vocal = rise * (1 - open)
                         gainA = 1.0 - smoothStep(progress, .88, 1.0)
                         gainB = open
                         cutsA.fill(0.0)
@@ -149,8 +152,8 @@ internal class DjMixer(
                         cutsB.fill(0.0)
                     } else {
                         val angle = curve.angle(mix)
-                        gainA = curve.outgoing(angle) * (1 - (1 - min(1.0, 1 / balance)) * mix)
-                        gainB = curve.incoming(angle) * (1 - (1 - min(1.0, balance)) * (1 - mix))
+                        gainA = curve.outgoing(angle).toDouble()
+                        gainB = curve.incoming(angle).toDouble()
                         cutsA[0] = a.bass(progress, mix).toDouble()
                         cutsB[0] = b.bass(progress, mix).toDouble()
                         cutsA[1] = a.mids(mix).toDouble()
@@ -180,8 +183,8 @@ internal class DjMixer(
             }
             var lead = 0.0
             if (overlay && vocal > 0) {
-                val center = sample(base, 0, true)
-                val next = sample(min(count - 1, base + 1), 0, true)
+                val center = sample(base, 0, true) * gain
+                val next = sample(min(count - 1, base + 1), 0, true) * gain
                 val mono = center + fraction * (next - center)
                 centerLow += vocalLow * (mono - centerLow)
                 centerHigh += vocalHigh * (mono - centerHigh)
@@ -201,6 +204,7 @@ internal class DjMixer(
                 val first = sample(base, c, channels == 1)
                 var y = if (index >= count) 0.0 else first +
                     fraction * (sample(min(count - 1, base + 1), c, channels == 1) - first)
+                y *= gain
                 // A deck cut has no EQ or loudness envelope. Keep only the
                 // common stereo limiter after the sample-accurate splice.
                 if (exit != null) {
@@ -259,7 +263,7 @@ internal fun leadExchange(pair: DjTransition, plan: Blend, hand: Double, beat: D
         for (i in -6..6) {
             val t = (hand + i * radius / 4).roundToLong()
             val left = a.at(plan.startMs + t) ?: return hand
-            val right = b.at(plan.cueMs + t) ?: return hand
+            val right = b.at(plan.sourceAt(t)) ?: return hand
             val x = max(0.0, left.lead - .4)
             val y = max(0.0, right.lead - .4)
             val share = smoothStep(t.toDouble(), candidate - beat * .6, candidate + beat * .6)
@@ -273,19 +277,33 @@ internal fun leadExchange(pair: DjTransition, plan: Blend, hand: Double, beat: D
     return at
 }
 
-/** Native-speed transition for unrelated rhythms. Give the incoming
+/** Time each band independently on the output clock. Give the incoming
  * texture room before transferring bass, then finish the midrange exchange.
  * The weights already include the fader, so no additional gate is applied. */
-private class BandHandoff(pair: DjTransition, plan: Blend) {
+internal fun bandHandoff(pair: DjTransition, plan: Blend): BandHandoff? = when (plan.style) {
+    DjStyle.ECHO, DjStyle.EQ, DjStyle.DROP, DjStyle.BASS_SWAP, DjStyle.CUT, DjStyle.LONG,
+    DjStyle.DROP_SWAP, DjStyle.SURPRISE -> BandHandoff(pair, plan)
+    else -> null
+}
+
+internal class BandHandoff(pair: DjTransition, plan: Blend) {
     private val start = DoubleArray(3)
     private val end = DoubleArray(3)
+    private val drop = plan.style == DjStyle.DROP_SWAP || plan.style == DjStyle.SURPRISE
+    private val hit = (plan.swapMs ?: plan.pivotMs ?: 0L).toDouble()
+    private val long = plan.style == DjStyle.LONG
+    private val beat = ((pair.tail?.phrases?.beatMs) ?: 500.0)
+    private val release = min(hit + 32 * beat, plan.lengthMs.toDouble())
+    private val clash = plan.clash
+    private val build = if (drop && plan.bars > 0) hit else 0.0
+    private val mids = if (plan.clash) .25 else .55
 
     init {
         val beat = ((pair.tail?.grid ?: pair.head?.grid)?.barMs?.div(4) ?: 500.0).coerceIn(300.0, 700.0)
         val hand = requireNotNull(plan.swapMs ?: plan.pivotMs).toDouble()
         val mid = if (plan.style == DjStyle.EQ) leadExchange(pair, plan, hand, beat) else hand
         val left = pair.tail?.structure?.at(plan.startMs + mid.toLong())
-        val right = pair.head?.structure?.at(plan.cueMs + mid.toLong())
+        val right = pair.head?.structure?.at(plan.sourceAt(mid.toLong()))
         val competing = (left?.lead ?: 0f) > .55 && (right?.lead ?: 0f) > .55
         val echo = plan.style == DjStyle.ECHO
         val landing = if (!echo && (left == null || right == null)) hand else plan.lengthMs.toDouble()
@@ -294,7 +312,21 @@ private class BandHandoff(pair: DjTransition, plan: Blend) {
             start[i] = max(0.0, center - before * beat)
             end[i] = min(landing, center + after * beat)
         }
-        if (plan.style == DjStyle.DROP) {
+        if (drop) {
+            // The new deck is fully open just before the click of its first kick.
+            end.fill(max(1.0, hit - 8))
+            start.fill(max(0.0, hit - 50))
+        } else if (plan.style == DjStyle.BASS_SWAP) {
+            // Let the incoming hats establish the groove, then trade kicks just before the one.
+            band(2, 12.0, -2.0)
+            band(1, 3.0, 3.0)
+            band(0, .35, -.02)
+        } else if (plan.style == DjStyle.CUT) {
+            // Keep unrelated kicks apart and finish the splice before the new attack.
+            band(2, .5, -.02)
+            band(1, .2, -.02)
+            band(0, .12, -.02)
+        } else if (plan.style == DjStyle.DROP) {
             // Tease the hats, open the mids, then clear the previous kick
             // just before the new one. All bands are fully open on impact.
             band(2, 6.0, -.5)
@@ -314,13 +346,45 @@ private class BandHandoff(pair: DjTransition, plan: Blend) {
         }
     }
 
-    fun weights(ms: Double, a: DoubleArray, b: DoubleArray, balance: Double) {
+    fun weights(ms: Double, a: DoubleArray, b: DoubleArray) {
+        if (long) {
+            // Hats, then mids, then the bass on the phrase line. The old song keeps its
+            // melody until then and leaves through the highs last.
+            val swap = smoothStep(ms, hit - beat, hit - 8).toDouble()
+            val rise = (ms / hit).coerceIn(0.0, 1.0)
+            val open = smoothStep(ms, hit, hit + 8 * beat).toDouble()
+            val away = smoothStep(ms, hit, if (clash) hit + 8 * beat else release).toDouble()
+            val hats = .8 * smoothStep(rise, 0.0, .5)
+            val tune = (if (clash) .3 else .65) * smoothStep(rise, .3, 1.0)
+            b[0] = sin(swap * PI / 2)
+            b[1] = tune + (1 - tune) * open
+            b[2] = hats + (1 - hats) * open
+            a[0] = cos(swap * PI / 2)
+            a[1] = (1 - .15 * rise) * (1 - away)
+            a[2] = (1 - .2 * rise) * (1 - smoothStep(ms, hit, release))
+            return
+        }
+        if (drop) {
+            // Tease the next buildup over the last bars. Its bass waits for the downbeat.
+            val swap = smoothStep(ms, start[0], end[0]).toDouble()
+            val rise = if (build > 0) (ms / build).coerceIn(0.0, 1.0) else 0.0
+            for (i in 0..2) {
+                val tease = when (i) {
+                    0 -> 0.0
+                    1 -> mids * smoothStep(rise, .25, 1.0)
+                    else -> .7 * smoothStep(rise, 0.0, .7)
+                }
+                a[i] = (1 - (if (i == 0) 0.0 else .2 * rise)) * (1 - swap)
+                b[i] = tease + (1 - tease) * swap
+            }
+            return
+        }
         for (i in 0..2) {
             val t = smoothStep(ms, start[i], end[i]).toDouble()
             val angle = t * PI / 2
             val room = 1 - .10 * sin(2 * angle)
-            a[i] = cos(angle) * room * (1 - (1 - min(1.0, 1 / balance)) * t)
-            b[i] = sin(angle) * room * (1 - (1 - min(1.0, balance)) * (1 - t))
+            a[i] = cos(angle) * room
+            b[i] = sin(angle) * room
         }
     }
 }
@@ -328,7 +392,34 @@ private class BandHandoff(pair: DjTransition, plan: Blend) {
 /** One producer on the main thread. The audio renderer owns all continuation state. */
 internal class DjBus(private val onResume: (String, Long) -> Unit = { _, _ -> }) {
     @Volatile var mixer: DjMixer? = null
+    @Volatile var preloadUs = 0L
     private var resumeUs = 0L
+
+    /** Volume match of the stream being rendered, which runs ahead of what the listener hears. */
+    @Volatile var gain = 1.0
+        private set
+    /** Decibels per second while easing down, zero to follow at once. */
+    @Volatile var slope = 0.0
+        private set
+    @Volatile private var heard = 1.0
+    @Volatile private var matched: Pair<String, Double>? = null
+
+    /** Main thread, as soon as the player moves to another item. */
+    fun itemChanged(id: String?, seek: Boolean) {
+        heard = matched?.takeIf { it.first == id }?.second ?: 1.0
+        if (seek) {
+            slope = 0.0
+            gain = heard
+        }
+    }
+
+    fun ease(target: Double, seconds: Double) {
+        if (target >= gain || seconds < 5) return
+        slope = 20 * log10(gain / target) / seconds
+        gain = target
+        heard = target
+    }
+
     var discontinuity = false
 
     fun preroll(id: String): Long {
@@ -336,9 +427,16 @@ internal class DjBus(private val onResume: (String, Long) -> Unit = { _, _ -> })
         return if (active.started && active.nextId == id) active.plannedResumeUs - 250000 else 0L
     }
 
+    /** Where the outgoing song stops being read, so that the player moves on with the mix. */
+    fun endUs(id: String): Long? =
+        mixer?.takeIf { it.started && it.plan.endsEarly && it.fromId == id }?.run { (plan.startMs + plan.lengthMs) * 1000 }
+
     fun nextStream() {
-        val active = mixer ?: return
-        if (!active.started) return
+        val active = mixer?.takeIf { it.started }
+        slope = 0.0
+        gain = active?.gain ?: 1.0
+        if (active == null) return
+        matched = active.nextId to active.gain
         resumeUs = active.resumeUs
         onResume(active.nextId, resumeUs / 1000)
         discontinuity = true
@@ -353,6 +451,8 @@ internal class DjBus(private val onResume: (String, Long) -> Unit = { _, _ -> })
     }
 
     fun reset() {
+        slope = 0.0
+        gain = heard
         mixer = null
         resumeUs = 0
         discontinuity = false

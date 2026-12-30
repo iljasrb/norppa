@@ -23,7 +23,7 @@ internal data class DjTransition(
 }
 
 internal fun transitionKey(from: String, to: String, duration: Long, options: DjSettings): String =
-    "$from>$to:$duration:${options.bars}:${options.trimSeconds}:${options.tempoPercent}"
+    "$from>$to:$duration:${options.bars}:${options.trimSeconds}:${options.tempoPercent}" + if (options.wild) ":wild2" else ""
 
 /** The master sample clock drives both sets of complementary EQ curves. */
 internal class DjEq(

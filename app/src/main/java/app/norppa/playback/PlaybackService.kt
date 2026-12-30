@@ -52,6 +52,7 @@ class PlaybackService : MediaSessionService() {
         val bus = DjBus { id, position -> analysis.continuation.set(id to position) }
         val player = ExoPlayer.Builder(this, audioPath.renderersFactory(bus))
             .setMediaSourceFactory(DjSourceFactory(mediaSourceFactory, bus))
+            .setLoadControl(DjLoadControl(bus))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -62,6 +63,10 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addAnalyticsListener(audioPath.listener)
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) =
+                bus.itemChanged(mediaItem?.mediaId, reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        })
 
         val sessionActivity = PendingIntent.getActivity(
             this,

@@ -73,9 +73,9 @@ class DjAnalysis @Inject constructor(
     internal val preview = MutableStateFlow<DjPreview?>(null)
     internal val progress = MutableStateFlow<Float?>(null)
     internal val status = MutableStateFlow<String?>(null)
-    private val cache by lazy { context.getSharedPreferences("dj_grids_v7", Context.MODE_PRIVATE) }
+    private val cache by lazy { context.getSharedPreferences("dj_grids_v8", Context.MODE_PRIVATE) }
 
-    private val transitions by lazy { context.getSharedPreferences("dj_transitions_v12", Context.MODE_PRIVATE) }
+    private val transitions by lazy { context.getSharedPreferences("dj_transitions_v14", Context.MODE_PRIVATE) }
 
     private fun variant(item: MediaItem): String {
         val length = item.mediaMetadata.extras?.getLong("sourceDuration")
@@ -90,16 +90,22 @@ class DjAnalysis @Inject constructor(
         if (cached != null) {
             withContext(Dispatchers.Default) { runCatching { Json.decodeFromString<DjTransition>(cached) }.getOrNull() }?.let { return it }
         }
+        val deep = options.wild && options.bars == 0
         val window = minOf(64000, 34000 + options.trimSeconds * 1000)
+        val incoming = to.mediaMetadata.extras?.getLong("sourceDuration") ?: 0L
+        val headWindow = if (deep && incoming > 0) (incoming / 2 + 3000).coerceIn(window.toLong(), 83000L).toInt() else window
         // Leave time to prepare the incoming PCM even when enabled late in a song.
         val measured = withTimeoutOrNull((duration - position() - 5500).coerceAtLeast(0)) {
             val left = { duration - position() - 5500 }
-            val tail = retry.read(left) { analyze(from, (duration - window).coerceAtLeast(0), window, true, it) }
-            val head = if (tail == null) null else retry.read(left) { analyze(to, 0, window, false, it) }
+            val tailWindow = if (deep) 75000 else window
+            val tail = retry.read(left) { analyze(from, (duration - tailWindow).coerceAtLeast(0), tailWindow, true, it, deep) }
+            val head = if (tail == null) null else retry.read(left) { analyze(to, 0, headWindow, false, it, deep) }
             tail to head
         }
         val tail = measured?.first?.withLocalPulse(duration, outro = true)
-        val head = measured?.second?.withLocalPulse(duration, outro = false)
+        val head = measured?.second?.withLocalPulse(duration, outro = false)?.let {
+            if (deep) it.copy(sourceDurationMs = incoming) else it
+        }
         val blend = withContext(Dispatchers.Default) {
             musicalBlend(tail, head, duration, duration, options)
         } ?: return null
@@ -116,11 +122,14 @@ class DjAnalysis @Inject constructor(
     // Decode only the bounded prefix required for this play. The disk cache
     // stores measurements and plans, never an extra copy of rendered PCM.
     internal suspend fun prime(item: MediaItem, plan: Blend, duration: Long, timeout: Long): DjIntro? {
-        val span = duration - plan.startMs + 100
-        val window = plan.cueMs + (span * maxOf(1f, plan.speed)).toLong() + 400
-        if (window !in 1..59000) return null
+        // An early end falls on a codec frame a little after the overlap.
+        val span = if (plan.endsEarly) plan.lengthMs + 500 else duration - plan.startMs + 100
+        val offset = plan.decodeOffsetMs()
+        val window = plan.cueMs - offset + (span * maxOf(1f, plan.speed)).toLong() + 400
+        if (window !in 1..DJ_PCM_MS) return null
         val scan = Scan(window.toInt(), capture = true)
-        if (!decode(item, 0, scan, timeout) || scan.size < scan.frameCount) return null
+        if (!decode(item, offset, scan, timeout) || scan.size < scan.frameCount) return null
+        if (offset > 0 && scan.startMs > plan.cueMs) return null
         val pcm = scan.pcm ?: return null
         return withContext(Dispatchers.Default) {
             stretchIntro(pcm, scan.rate, scan.channels, scan.startMs, plan, span)
@@ -177,8 +186,8 @@ class DjAnalysis @Inject constructor(
         }
     }
 
-    private suspend fun analyze(item: MediaItem, offset: Long, window: Int, outro: Boolean, timeout: Long): DjWindow? {
-        val key = "${variant(item)}:$offset:$window:$outro"
+    private suspend fun analyze(item: MediaItem, offset: Long, window: Int, outro: Boolean, timeout: Long, deep: Boolean): DjWindow? {
+        val key = "${variant(item)}:$offset:$window:$outro" + if (deep) ":phrases" else ""
         withContext(Dispatchers.IO) {
             cache.getString(key, null)?.let { runCatching { Json.decodeFromString<DjWindow>(it) }.getOrNull() }
         }?.let { return it }
@@ -188,14 +197,7 @@ class DjAnalysis @Inject constructor(
         if (!completed || scan.size < 12000 / FRAME_MS) return null
         val hint = bpmTag.find(item.mediaMetadata.title?.toString().orEmpty())?.groupValues?.get(1)?.toIntOrNull()
         val result = withContext(Dispatchers.Default) {
-            val energy = scan.level.copyOf(scan.size)
-            val bass = scan.bass.copyOf(scan.size)
-            val grid = analyzeBeats(energy, bass, scan.startMs, hint)?.copy(key = scan.tonal?.key(scan.rate))
-            val edge = audioEdge(energy, bass, outro)
-            val lead = if (outro && edge != null) {
-                exitLead(energy, bass, scan.treble, scan.size - (edge.quietMs / FRAME_MS).toInt(), grid)
-            } else 0L
-            DjWindow(grid, edge, lead, arrangement(scan.startMs, scan.size, energy, bass, scan.mid, scan.high))
+            scan.envelopes.window(scan.startMs, outro, hint, scan.rate, deep)
         }
         withContext(Dispatchers.IO) {
             val edit = cache.edit()
@@ -208,22 +210,73 @@ class DjAnalysis @Inject constructor(
 }
 
 /** Only retain 5 ms envelopes. No raw music is saved. */
+internal class DjEnvelopes(val frameCount: Int) {
+    val level = DoubleArray(frameCount)
+    val bass = DoubleArray(frameCount)
+    val treble = DoubleArray(frameCount)
+    val mid = DoubleArray(frameCount)
+    val high = DoubleArray(frameCount)
+    val loud = DoubleArray(frameCount)
+    val kick = DoubleArray(frameCount)
+    val tonal = TonalSample()
+    var size = 0
+        private set
+    private var samples = 0L
+    private var low = 0.0
+    private var upper = 0.0
+    private var previous = 0.0
+    private var weighting: DeckFilters? = null
+    private var alpha = 0.0
+    private var beta = 0.0
+
+    fun add(left: Double, right: Double, rate: Int) {
+        if (size >= frameCount) return
+        val weight = weighting?.takeIf { it.rate == rate } ?: DeckFilters(rate).also {
+            weighting = it
+            alpha = 1.0 - kotlin.math.exp(-2 * Math.PI * 150 / rate)
+            beta = 1.0 - kotlin.math.exp(-2 * Math.PI * 3200 / rate)
+        }
+        val mono = (left + right) / 2
+        low += alpha * (mono - low)
+        upper += beta * (mono - upper)
+        mid[size] += abs(upper - low)
+        high[size] += abs(mono - upper)
+        treble[size] += abs(mono - previous)
+        previous = mono
+        level[size] += abs(mono)
+        bass[size] += abs(low)
+        loud[size] += weight.power(left, right)
+        kick[size] += abs(weight.kick(mono))
+        tonal.add(mono, samples, rate)
+        samples++
+        if (samples * 1000 >= (size + 1L) * FRAME_MS * rate) {
+            for (band in arrayOf(level, bass, treble, mid, high, loud, kick)) band[size] /= rate * .005
+            size++
+        }
+    }
+
+    fun window(startMs: Long, outro: Boolean, hint: Int?, rate: Int, deep: Boolean): DjWindow {
+        val energy = level.copyOf(size)
+        val lows = bass.copyOf(size)
+        val grid = analyzeBeats(energy, lows, startMs, hint)?.copy(key = tonal.key(rate))
+        val edge = audioEdge(energy, lows, outro)
+        val lead = if (outro && edge != null) {
+            exitLead(energy, lows, treble, size - (edge.quietMs / FRAME_MS).toInt(), grid)
+        } else 0L
+        val phrases = grid?.takeIf { deep }?.let { findPhrases(energy, lows, mid.copyOf(size), high.copyOf(size), kick, loud, size, startMs, it.bpm) }
+        return DjWindow(grid, edge, lead, arrangement(startMs, size, energy, lows, mid, high),
+            phrases = phrases, loudness = sectionLoudness(loud, size))
+    }
+}
+
 private class Scan(private val window: Int, private val capture: Boolean = false) {
     var pcm: ShortArray? = null
     val done = CompletableDeferred<Boolean>()
     val frameCount = window / FRAME_MS
-    val level = DoubleArray(if (capture) 0 else frameCount)
-    val bass = DoubleArray(level.size)
-    val treble = DoubleArray(level.size)
-    val mid = DoubleArray(level.size)
-    val high = DoubleArray(level.size)
-    private var upper = 0.0
-    private var previous = 0.0
+    val envelopes = DjEnvelopes(if (capture) 0 else frameCount)
     var size = 0
     var startMs = 0L
-    private var low = 0.0
     private var samples = 0L
-    val tonal = if (capture) null else TonalSample()
     var rate = 0
     var channels = 0
 
@@ -267,28 +320,11 @@ private class Scan(private val window: Int, private val capture: Boolean = false
                 buffer.position(buffer.limit())
                 return true
             }
-            val alpha = 1.0 - kotlin.math.exp(-2 * Math.PI * 150 / rate)
-            val beta = 1.0 - kotlin.math.exp(-2 * Math.PI * 3200 / rate)
-            while (buffer.remaining() >= 2 * channels && size < level.size) {
-                val mono = if (channels == 1) buffer.short / 32768.0 else (buffer.short + buffer.short) / 65536.0
-                low += alpha * (mono - low)
-                upper += beta * (mono - upper)
-                mid[size] += abs(upper - low)
-                high[size] += abs(mono - upper)
-                treble[size] += abs(mono - previous)
-                previous = mono
-                level[size] += abs(mono)
-                bass[size] += abs(low)
-                tonal?.add(mono, samples, rate)
+            while (buffer.remaining() >= 2 * channels && size < frameCount) {
+                val left = buffer.short / 32768.0
+                envelopes.add(left, if (channels == 1) left else buffer.short / 32768.0, rate)
                 samples++
-                if (samples * 1000 >= (size + 1L) * FRAME_MS * rate) {
-                    level[size] /= rate * .005
-                    bass[size] /= rate * .005
-                    treble[size] /= rate * .005
-                    mid[size] /= rate * .005
-                    high[size] /= rate * .005
-                    size++
-                }
+                size = envelopes.size
             }
             if (size == frameCount) done.complete(true)
             buffer.position(buffer.limit())
